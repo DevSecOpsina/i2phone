@@ -354,6 +354,30 @@ test('required verified Caller ID blocks empty INVITE and is transmitted verbati
   assert.equal(emitted.some((entry) => entry.type === 'control-frame'), false);
   assert.equal(emitted.some((entry) => entry.type === 'error'), true);
 
+  for (const [formatted, expected] of [
+    ['+49 (0)30 26 30 00', '+4930263000'],
+    ['+49 30 26 30 00', '+4930263000'],
+    ['+7 (999) 123-45-67', '+79991234567'],
+    ['04930263000', '04930263000'],
+    ['9196', '9196'],
+  ]) {
+    const built = buildInvite({ callId: 'call-fmt', targetNumber: formatted, verifiedCallerId: ' +49 (0)30 123456 ' });
+    assert.equal(built.target_number, expected);
+    assert.equal(built.verified_caller_id, '+4930123456');
+  }
+  for (const invalid of ['+4930@evil.example', 'call-now', '1']) {
+    assert.throws(() => buildInvite({ callId: 'call-bad', targetNumber: invalid, verifiedCallerId: '+15550100000' }));
+  }
+
+  // Attempting to dial while the worker is still connecting does not fall back to loopback.
+  const connectingEmitted = [];
+  const connectingState = createWorkerState(DEMO_CARD, 'd'.repeat(32), { live: true, loopback: true });
+  connectingState.transport = 'connecting';
+  processMessage(connectingState, { type: 'invite', payload: invite }, (type, payload) => connectingEmitted.push({ type, payload }));
+  assert.equal(connectingEmitted.some((entry) => entry.type === 'control-frame'), false);
+  assert.equal(connectingEmitted.some((entry) => entry.type === 'invite-sent'), false);
+  assert.match(connectingEmitted.find((entry) => entry.type === 'error').payload.reason, /Still connecting/i);
+
   emitted.length = 0;
   processMessage(workerState, { type: 'invite', payload: invite }, (type, payload) => emitted.push({ type, payload }));
   const sent = emitted.find((entry) => entry.type === 'control-frame');

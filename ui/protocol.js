@@ -254,8 +254,21 @@ export function encodeCardCode(card) {
   return `${CARD_CODE_PREFIX}${base64urlEncode(utf8Encode(canonicalJson(raw)))}`;
 }
 
+function stripPhoneFormatting(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/^(\+\d{1,3})\s*\(0\)/, '$1')
+    .replace(/[\s().-]+/g, '');
+}
+
+export function normalizeTargetNumber(value) {
+  const target = stripPhoneFormatting(value);
+  if (!/^\+?[0-9*#]{2,20}$/.test(target)) throw new Error('Enter a valid target phone number or extension');
+  return target;
+}
+
 export function validateVerifiedCallerId(value) {
-  const callerId = String(value ?? '').trim();
+  const callerId = stripPhoneFormatting(value);
   if (!callerId) throw new Error('Your verified phone number* is required before dialing');
   if (!/^\+?[0-9]{6,15}$/.test(callerId)) {
     throw new Error('Your verified phone number* must contain 6 to 15 digits with an optional leading plus');
@@ -270,8 +283,7 @@ export function sanitizeCallerIdForSip(callerId) {
 // The exact Caller ID string from the required UI field is carried in INVITE.
 // The server/FreeSWITCH bridge applies sanitizeCallerIdForSip() later.
 export function buildInvite({ callId, targetNumber, verifiedCallerId, codec = 'PCMU', ptimeMs = 20, lanes = LANE_COUNT }) {
-  const target = String(targetNumber ?? '').trim();
-  if (!/^\+?[0-9*#]{2,20}$/.test(target)) throw new Error('Enter a valid target phone number or extension');
+  const target = normalizeTargetNumber(targetNumber);
   return {
     type: 'INVITE',
     call_id: String(callId),

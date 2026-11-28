@@ -207,9 +207,10 @@ function fallBackToLoopback(state, emit, reason, message = {}) {
 export async function connectLive(state, emit, message = {}) {
   // A later connect or disconnect supersedes this attempt while it is pending.
   state.connectGeneration += 1;
+  state.transport = 'connecting';
   const generation = state.connectGeneration;
   const current = () => generation === state.connectGeneration;
-  emit('transport', { mode: 'connecting', label: 'connecting to the 16-lane I2P gateway' });
+  emit('transport', { mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', ready: 0, total: state.lanes });
   let transport = null;
   try {
     let wasm = state.deps.wasm;
@@ -228,6 +229,9 @@ export async function connectLive(state, emit, message = {}) {
       retryBaseMs: state.deps.retryBaseMs,
       onControl: (control) => current() && handleGatewayControl(state, emit, control),
       onAudio: () => {},
+      onProgress: (ready, total) => current() && emit('transport', {
+        mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', ready, total,
+      }),
       onLaneClosed: () => current() && broadcast(state, emit, 'telemetry'),
       onClosed: (reason) => current() && fallBackToLoopback(state, emit, `gateway connection lost: ${reason}`),
     });
@@ -369,6 +373,10 @@ export function processMessage(state, message, emit) {
       const callerId = message.payload?.verified_caller_id;
       if (!callerId) {
         emit('error', { reason: 'Your verified phone number* is required before dialing' });
+        return;
+      }
+      if (state.wantLive && !state.live && state.transport === 'connecting') {
+        emit('error', { reason: 'Still connecting to the phone network. Please wait until Ready.' });
         return;
       }
       if (state.live && processLiveMessage(state, message, emit)) return;

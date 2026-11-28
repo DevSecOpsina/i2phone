@@ -256,14 +256,19 @@ function startWorker(card) {
       case 'transport':
         renderTransport(message);
         if (message.mode === 'connecting') {
-          setCompactStatus('Connecting...');
-          setStatusDetail('');
+          const progress = Number.isInteger(message.ready) && message.ready > 0
+            ? `Connecting (${message.ready}/${message.total ?? LANE_COUNT})...` : 'Connecting...';
+          setCompactStatus(progress);
+          setStatusDetail('Connecting to the phone network...');
         } else if (message.mode === 'live') {
           if (!state.callId) setCompactStatus('Ready');
           setStatusDetail('Phone connected.');
         } else if (message.mode === 'loopback') {
-          if (!state.callId) setCompactStatus('Ready');
-          setStatusDetail('Offline preview: no phone network connection.');
+          if (!state.callId) setCompactStatus('Offline', 'error');
+          setStatusDetail(
+            `Offline: no phone network connection${message.reason ? ` (${message.reason})` : ''}.`,
+            'error',
+          );
         }
         break;
       case 'connected':
@@ -560,6 +565,10 @@ function hangUp() {
 
 async function placeCall() {
   if (state.callId) return;
+  if (ui.transportMode?.dataset.mode === 'connecting') {
+    setStatusDetail('Still connecting to the phone network. Please wait until Ready.');
+    return;
+  }
   const targetNumber = ui.targetNumber.value.trim();
   if (!targetNumber) {
     setStatusDetail('Enter a phone number first.', 'error');

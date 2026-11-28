@@ -70,7 +70,7 @@ export class FrameReader {
 export class LiveTransport {
   constructor({
     card, wasm, WebSocketClass, timeoutMs = OPEN_TIMEOUT_MS, openAttempts = OPEN_ATTEMPTS, retryBaseMs = RETRY_BASE_MS,
-    redundantLanes = true, onControl, onAudio, onLaneClosed, onClosed,
+    redundantLanes = true, onControl, onAudio, onProgress, onLaneClosed, onClosed,
   }) {
     if (!card?.forwarderUrl || !card?.forwarderCapability || !card?.cardCode) {
       throw new Error('Card has no forwarder endpoint');
@@ -85,6 +85,7 @@ export class LiveTransport {
     this.redundantLanes = Boolean(redundantLanes);
     this.onControl = onControl ?? (() => {});
     this.onAudio = onAudio ?? (() => {});
+    this.onProgress = onProgress ?? (() => {});
     this.onLaneClosed = onLaneClosed ?? (() => {});
     this.onClosed = onClosed ?? (() => {});
     this.engine = null;
@@ -240,6 +241,7 @@ export class LiveTransport {
     engineCall(() => this.engine.accept_auth_ok(laneId, frame));
     engineCall(() => this.engine.set_lane_rtt(laneId, Math.max(0, rttMs)));
     this.authenticated.add(laneId);
+    this.onProgress(this.authenticated.size, LANE_COUNT);
   }
 
   control(laneId, frame) {

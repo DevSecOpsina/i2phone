@@ -1093,3 +1093,44 @@ def test_default_password_guard_in_a_context_nested_inside_default_is_not_the_st
     cleaned, changed = strip(document(stock=guard, nested=guard, grouped=guard))
     assert changed and cleaned == document(nested=guard, grouped=guard)
     assert cleaned.count("${default_password}") == 2
+
+
+def test_update_outbound_dialplan_routes_international_and_trunk_numbers():
+    import xml.etree.ElementTree as ET
+    pbx = load_configure_pbx()
+    existing = """<include>
+  <extension name="i2phone_default_caller" continue="true">
+    <condition field="destination_number" expression="^0(\\d+)$">
+      <action application="set" data="effective_caller_id_number=4930000000" />
+      <action application="set" data="effective_caller_id_name=4930000000" />
+    </condition>
+  </extension>
+  <extension name="i2phone_verified_caller" continue="true">
+    <condition field="${sip_network_ip}" expression="^(?:127\\.0\\.0\\.1|203\\.0\\.113\\.10)$" />
+    <condition field="${sip_auth_username}" expression="^i2phone-[0-9]+$" />
+    <condition field="${sip_h_X-Verified-Caller-ID}" expression="^\\+?([0-9]{1,20})$">
+      <action application="set" data="effective_caller_id_number=$1" />
+      <action application="set" data="effective_caller_id_name=$1" />
+    </condition>
+  </extension>
+  <extension name="outbound_provider">
+    <condition field="destination_number" expression="^0(\\d+)$">
+      <action application="set" data="hangup_after_bridge=true" />
+      <action application="bridge" data="sofia/gateway/provider/$1" />
+    </condition>
+  </extension>
+</include>
+"""
+    updated, changed = pbx.update_outbound_dialplan(existing, "203.0.113.10", "4930000000")
+    assert changed is True
+    assert pbx.update_outbound_dialplan(updated, "203.0.113.10", "4930000000")[1] is False
+
+    tree = ET.fromstring(updated)
+    expr = tree.find("./extension[@name='outbound_provider']/condition[@field='destination_number']").get("expression")
+    assert expr == pbx.OUTBOUND_EXPR
+    for dialled in ("+4930263000", "004930263000", "04930263000", "4930263000"):
+        m = re.fullmatch(expr, dialled)
+        assert m is not None and m[1] == "4930263000", dialled
+    for local in ("9196", "1001", "5000"):
+        assert re.fullmatch(expr, local) is None, local
+

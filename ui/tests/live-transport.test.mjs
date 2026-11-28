@@ -190,8 +190,8 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
   processMessage(state, { type: 'connect' }, emit);
   assert.equal(await state.connecting, true);
 
-  assert.deepEqual(of('transport').map((entry) => entry.payload.mode), ['connecting', 'live']);
-  assert.equal(of('transport')[1].payload.label, TRANSPORT_LIVE);
+  assert.deepEqual(of('transport').map((entry) => entry.payload.mode), [...Array(17).fill('connecting'), 'live']);
+  assert.equal(of('transport').at(-1).payload.label, TRANSPORT_LIVE);
   assert.equal(of('auth-frame').length, 0, 'placeholder AUTH frames must not be produced in live mode');
   assert.deepEqual([...gateway.protocols], [`i2phone.v1.${CARD.forwarderCapability}`]);
   assert.equal(gateway.sockets.length, 16);
@@ -207,6 +207,10 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
   assert.deepEqual(gateway.controls, [{ laneId: 0, message: { type: 'REGISTER' } }]);
   assert.equal(laneTelemetry(state).activeLanes, 16);
   assert.equal(laneTelemetry(state).transport, 'live');
+  const progress = emitted.filter((entry) => entry.type === 'transport' && entry.payload.mode === 'connecting');
+  assert.equal(progress[0].payload.ready, 0);
+  assert.equal(progress.at(-1).payload.ready, 16);
+  assert.equal(progress.at(-1).payload.total, 16);
 
   // The required Caller ID gate still applies before anything reaches the gateway.
   processMessage(state, { type: 'invite', payload: { type: 'INVITE', call_id: 'call-live-1' } }, emit);

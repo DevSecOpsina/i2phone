@@ -195,6 +195,68 @@ def harden_logging(esl, conf=FS, backups=ETC, log=Path('/usr/local/freeswitch/lo
         log.chmod(0o640)
 
 
+        print('FreeSWITCH dialplan/logging hardened')
+
+
+OUTBOUND_EXPR = r'^(?:\+|00|0)?([1-9]\d{6,19})$'
+VERIFIED_CALLER_EXPR = r'^\+?([0-9]{1,20})$'
+
+
+def update_outbound_dialplan(xml_text, ip, default_cid_digits):
+    """Ensure 01_outbound_provider.xml routes international and trunk-prefixed calls via provider."""
+    tree = ET.fromstring(xml_text)
+    if tree.find(".//action[@application='bridge'][@data='sofia/gateway/provider/$1']") is None:
+        raise ValueError('unexpected provider dialplan; inspect before changing')
+    changed = False
+
+    def upgrade_outbound_condition(ext_name):
+        nonlocal changed
+        ext = tree.find(f"./extension[@name='{ext_name}']")
+        if ext is None:
+            return
+        cond = ext.find("./condition[@field='destination_number']")
+        if cond is not None and cond.get('expression') in (r'^0(\d+)$', None):
+            cond.set('expression', OUTBOUND_EXPR)
+            changed = True
+
+    upgrade_outbound_condition('outbound_provider')
+    upgrade_outbound_condition('i2phone_default_caller')
+
+    header = tree.find("./extension[@name='i2phone_verified_caller']/condition[@field='${sip_h_X-Verified-Caller-ID}']")
+    if header is not None and header.get('expression') != VERIFIED_CALLER_EXPR:
+        header.set('expression', VERIFIED_CALLER_EXPR)
+        changed = True
+
+    if tree.find("./extension[@name='i2phone_verified_caller']") is None:
+        extension = tree.find("./extension[@name='outbound_provider']")
+        cond = extension.find('condition')
+        # Preserve the original destination capture and every provider bridge option.
+        defaults = ET.Element('extension', name='i2phone_default_caller', **{'continue': 'true'})
+        fallback = ET.SubElement(defaults, 'condition', field='destination_number', expression=cond.get('expression'))
+        for key in ('effective_caller_id_number', 'effective_caller_id_name'):
+            action = next((a for a in cond.findall('action') if a.get('application') == 'set'
+                           and a.get('data', '').startswith(key + '=')), None)
+            if action is None:
+                raise ValueError('expected existing provider caller ID defaults')
+            cond.remove(action)
+            ET.SubElement(fallback, 'action', application='set', data=key + f'={default_cid_digits}')
+        idx = list(tree).index(extension)
+        tree.insert(idx, defaults)
+        dynamic = ET.Element('extension', name='i2phone_verified_caller', **{'continue': 'true'})
+        ET.SubElement(dynamic, 'condition', field='${sip_network_ip}', expression=r'^(?:127\.0\.0\.1|' + re.escape(ip) + r')$')
+        ET.SubElement(dynamic, 'condition', field='${sip_auth_username}', expression=r'^i2phone-[0-9]+$')
+        condition = ET.SubElement(dynamic, 'condition', field='${sip_h_X-Verified-Caller-ID}', expression=VERIFIED_CALLER_EXPR)
+        for key in ('effective_caller_id_number', 'effective_caller_id_name'):
+            ET.SubElement(condition, 'action', application='set', data=key + '=$1')
+        tree.insert(idx + 1, dynamic)
+        changed = True
+
+    if not changed:
+        return xml_text, False
+    ET.indent(tree)
+    return ET.tostring(tree, encoding='unicode') + '\n', True
+
+
 def deploy():
     ip = os.environ.get('PBX_IP', '').strip()
     if not ip:
@@ -258,49 +320,15 @@ def deploy():
         registry.chmod(0o640)
         dialplan = FS / 'dialplan/default/01_outbound_provider.xml'
         old = dialplan.read_text()
-        tree = ET.fromstring(old)
-        if tree.find(".//action[@application='bridge'][@data='sofia/gateway/provider/$1']") is None:
-            raise ValueError('unexpected provider dialplan; inspect before changing')
-        # $1 excludes the optional leading plus: the provider expects bare digits.
-        verified = r'^\+?([0-9]{1,20})$'
-        header = tree.find("./extension[@name='i2phone_verified_caller']/condition[@field='${sip_h_X-Verified-Caller-ID}']")
-        if header is not None and header.get('expression') != verified:
+        needs_backup = ET.fromstring(old).find("./extension[@name='i2phone_verified_caller']") is None
+        new, changed = update_outbound_dialplan(old, ip, default_cid_digits)
+        if changed:
+            if needs_backup:
+                backup = ETC / '01_outbound_provider.xml.original'
+                if not backup.exists():
+                    shutil.copy2(dialplan, backup)
             st = dialplan.stat()
-            header.set('expression', verified)
-            ET.indent(tree)
-            write_config(dialplan, ET.tostring(tree, encoding='unicode') + '\n', st.st_uid, st.st_gid, st.st_mode & 0o777)
-            if '+OK' not in esl.api('reloadxml'):
-                write_config(dialplan, old, st.st_uid, st.st_gid, st.st_mode & 0o777)
-                esl.api('reloadxml')
-                raise RuntimeError('FreeSWITCH declined the dialplan')
-        if tree.find("./extension[@name='i2phone_verified_caller']") is None:
-            extension = tree.find("./extension[@name='outbound_provider']")
-            cond = extension.find('condition')
-            # Preserve the original destination capture and every provider bridge option.
-            defaults = ET.Element('extension', name='i2phone_default_caller', **{'continue':'true'})
-            fallback = ET.SubElement(defaults, 'condition', field='destination_number', expression=cond.get('expression'))
-            for key in ('effective_caller_id_number', 'effective_caller_id_name'):
-                action = next((a for a in cond.findall('action') if a.get('application') == 'set'
-                               and a.get('data','').startswith(key + '=')), None)
-                if action is None:
-                    raise ValueError('expected existing provider caller ID defaults')
-                cond.remove(action)
-                ET.SubElement(fallback, 'action', application='set', data=key + f'={default_cid_digits}')
-            idx = list(tree).index(extension)
-            tree.insert(idx, defaults)
-            dynamic = ET.Element('extension', name='i2phone_verified_caller', **{'continue':'true'})
-            ET.SubElement(dynamic, 'condition', field='${sip_network_ip}', expression=r'^(?:127\.0\.0\.1|' + re.escape(ip) + r')$')
-            ET.SubElement(dynamic, 'condition', field='${sip_auth_username}', expression=r'^i2phone-[0-9]+$')
-            condition = ET.SubElement(dynamic, 'condition', field='${sip_h_X-Verified-Caller-ID}', expression=verified)
-            for key in ('effective_caller_id_number','effective_caller_id_name'):
-                ET.SubElement(condition, 'action', application='set', data=key + '=$1')
-            tree.insert(idx + 1, dynamic)
-            backup = ETC / '01_outbound_provider.xml.original'
-            if not backup.exists():
-                shutil.copy2(dialplan, backup)
-            st = dialplan.stat()
-            ET.indent(tree)
-            write_config(dialplan, ET.tostring(tree, encoding='unicode') + '\n', st.st_uid, st.st_gid, st.st_mode & 0o777)
+            write_config(dialplan, new, st.st_uid, st.st_gid, st.st_mode & 0o777)
             try:
                 if '+OK' not in esl.api('reloadxml'):
                     raise RuntimeError('FreeSWITCH declined the dialplan')

@@ -1,10 +1,11 @@
 :root {
   color-scheme: light;
-  --bg: #f7f7f5;
+  --bg: #e3e3de;
   --panel: #ffffff;
+  --surface-subtle: #f3f3ef;
   --ink: #0a0a0a;
   --text: #0a0a0a;
-  --muted: #5b6068;
+  --muted: #4d525a;
   --line: #d5d8dc;
   --grey: #eceef0;
   --call: #157347;
@@ -141,6 +142,7 @@ h1 {
   min-width: 0;
   background: var(--panel);
   border: 2px solid var(--ink);
+  box-shadow: 0 8px 24px rgba(10, 10, 10, 0.08);
   padding: clamp(1rem, 2.5vw, 1.6rem);
 }
 
@@ -211,7 +213,15 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.85; 
 
 input:user-invalid, textarea:user-invalid { border-color: var(--danger); }
 
-textarea { min-height: 96px; resize: vertical; }
+textarea {
+  min-height: 44px;
+  height: auto;
+  padding: 0.5rem 0.75rem;
+  line-height: 1.35;
+  resize: vertical;
+  field-sizing: content;
+  max-block-size: 6lh;
+}
 
 .field-help { color: var(--muted); font-size: 0.82rem; overflow-wrap: anywhere; }
 
@@ -220,7 +230,7 @@ textarea { min-height: 96px; resize: vertical; }
   gap: 0.5rem;
   padding: 1rem;
   border: 2px dashed var(--ink);
-  background: var(--bg);
+  background: var(--surface-subtle);
   cursor: pointer;
 }
 
@@ -288,6 +298,7 @@ textarea { min-height: 96px; resize: vertical; }
   padding: 0.9rem 1.1rem;
   background: var(--panel);
   border: 2px solid var(--ink);
+  box-shadow: 0 8px 24px rgba(10, 10, 10, 0.08);
 }
 
 .status-block { display: grid; gap: 0.25rem; min-width: 0; }
@@ -316,7 +327,7 @@ textarea { min-height: 96px; resize: vertical; }
 .operator-badge {
   padding: 0.35rem 0.7rem;
   border: 2px solid var(--ink);
-  background: var(--bg);
+  background: var(--surface-subtle);
   font-size: 0.95rem;
   font-weight: 800;
   letter-spacing: 0.06em;
@@ -464,7 +475,7 @@ textarea { min-height: 96px; resize: vertical; }
 .lane[data-state="healthy"] { border-left-color: var(--ink); }
 .lane[data-state="busy"] { border-left-color: var(--warning); }
 .lane[data-state="degraded"] { border-left-color: var(--danger); }
-.lane[data-state="idle"] { border-color: var(--line); border-left-color: var(--line); background: var(--bg); }
+.lane[data-state="idle"] { border-color: var(--line); border-left-color: var(--line); background: var(--surface-subtle); }
 
 .lane strong { display: block; font-size: 0.95rem; letter-spacing: 0.06em; }
 .lane span { display: block; color: var(--muted); overflow-wrap: anywhere; }

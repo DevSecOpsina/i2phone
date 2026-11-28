@@ -8,7 +8,6 @@ import { encodeCardCode, LANE_COUNT, parseUserCard } from './protocol.js';
 import {
   callProgressView, createInviteForDial, sendInviteWhenAudioReady, validateVerifiedCallerId,
 } from './call-controller.js';
-import { DEMO_CARD_CODE } from './demo-card.js';
 import {
   createStorageQueue, loadRecentCalls, profileNameFor, queueCardOpen, queueCardRemoval, queueCardUpdate,
   rememberRecentCall, takeLegacySession,
@@ -26,7 +25,6 @@ const ui = {
   cardFile: element('card-file'),
   cardCode: element('card-code'),
   dropZone: element('card-drop-zone'),
-  demoButton: element('demo-card-button'),
   importButton: element('import-card-button'),
   onboardingStatus: element('onboarding-status'),
   callStatus: element('call-status'),
@@ -639,11 +637,6 @@ function wireEvents() {
       event.preventDefault();
       ui.cardFile.click();
     }
-  });
-  ui.demoButton?.addEventListener('click', () => {
-    ui.cardCode.value = DEMO_CARD_CODE;
-    setStatus(ui.onboardingStatus, 'Opening the demo card...', 'success');
-    openCard(DEMO_CARD_CODE);
   });
   ui.onboardingForm?.addEventListener('submit', (event) => {
     event.preventDefault();

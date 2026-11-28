@@ -151,7 +151,7 @@ test('slogan and light three-stripe theme are applied without brand marks', asyn
   assert.match(index, /`i2phone-wasm`[^\n]*wasm-core/);
   assert.match(index, /`i2phone-forwarder`[^\n]*forwarder/);
   assert.match(html, /<meta name="color-scheme" content="light">/);
-  assert.match(css, /--bg: #f7f7f5;/);
+  assert.match(css, /--bg: #e3e3de;/);
   assert.match(css, /--ink: #0a0a0a;/);
   assert.doesNotMatch(css, /prefers-color-scheme/);
   assert.match(css, /\.site-header \{[^}]*var\(--bars-x\)/);
@@ -173,7 +173,10 @@ test('first screen has no passwords or profiles and the softphone keeps a clean 
   assert.match(html, /placeholder="Paste I2CARD2-\.\.\. card code here"/);
   assert.match(html, /autocorrect="off" autocapitalize="none" spellcheck="false"/);
   assert.match(html, /id="import-card-button"[^>]*>Open Phone<\/button>/);
-  assert.match(html, /id="demo-card-button"[^>]*>Try demo card<\/button>/);
+  assert.doesNotMatch(html, /id="demo-card-button"|Try demo card/i);
+  assert.doesNotMatch(app, /demoButton|DEMO_CARD_CODE/);
+  assert.match(html, /<textarea id="card-code"[^>]*rows="1"/);
+  assert.doesNotMatch(css, /textarea \{[^}]*min-height:\s*96px/);
   assert.match(html, /id="lock-profile-button"[^>]*>Change card<\/button>/);
   assert.match(html, /<div id="card-drop-zone"[^>]*id="card-file"|id="card-file"/);
 

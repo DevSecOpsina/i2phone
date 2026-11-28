@@ -21,6 +21,9 @@ const element = (id) => document.getElementById(id);
 const ui = {
   onboarding: element('onboarding'),
   console: element('console'),
+  softphoneShell: element('softphone-shell'),
+  popoutButton: element('popout-button'),
+  popoutNote: element('popout-note'),
   onboardingForm: element('onboarding-form'),
   cardFile: element('card-file'),
   cardCode: element('card-code'),
@@ -331,7 +334,7 @@ function syncCallControls() {
   const inCall = Boolean(state.callId);
   if (ui.callButton) ui.callButton.disabled = connecting || inCall;
   if (ui.hangupButton) ui.hangupButton.disabled = !inCall;
-  for (const button of document.querySelectorAll('#recent-calls .recent-call')) button.disabled = connecting || inCall;
+  for (const button of ui.recentCalls?.querySelectorAll('.recent-call') ?? []) button.disabled = connecting || inCall;
 }
 
 function startCallTimer() {
@@ -714,6 +717,42 @@ async function verifyCardWithCore(text, card) {
   }
 }
 
+// Detaches the handset into a Document Picture-in-Picture window, which the
+// browser keeps above every other window. Only the DOM moves: the worker, the
+// audio graph and every event listener stay with this page.
+let popoutWindow = null;
+
+async function togglePopout() {
+  if (popoutWindow) {
+    popoutWindow.close();
+    return;
+  }
+  try {
+    const pip = await globalThis.documentPictureInPicture.requestWindow({ width: 420, height: 780 });
+    popoutWindow = pip;
+    pip.document.documentElement.lang = 'en';
+    pip.document.title = document.title;
+    for (const sheet of document.querySelectorAll('link[rel="stylesheet"]')) {
+      const link = pip.document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = sheet.href;
+      pip.document.head.append(link);
+    }
+    pip.document.body.classList.add('popout');
+    pip.document.body.append(ui.softphoneShell);
+    ui.popoutButton.textContent = 'Dock';
+    ui.popoutNote.hidden = false;
+    pip.addEventListener('pagehide', () => {
+      popoutWindow = null;
+      ui.popoutNote.hidden = true;
+      ui.popoutNote.after(ui.softphoneShell);
+      ui.popoutButton.textContent = 'Pop out';
+    });
+  } catch (error) {
+    setStatusDetail(`Floating window unavailable: ${error.message}`, 'error');
+  }
+}
+
 // sessionGen is the generation the caller already claimed for this card; when
 // it is omitted a new one is started here. originCardEpoch is the origin-wide
 // epoch under which this tab may keep saving the card.
@@ -726,6 +765,7 @@ function showConsole(card, profileName, { savedCallerId = null, saved = true, se
   state.callId = '';
   ui.onboarding.hidden = true;
   ui.console.hidden = false;
+  document.body.classList.add('phone-open');
   ui.verifiedCallerId.value = savedCallerId || card.defaultVerifiedCallerId;
   ui.targetNumber.value = '';
   ui.operatorExtension.textContent = `Ext ${card.operatorExtension}`;
@@ -1009,6 +1049,10 @@ function wireEvents() {
     state.worker?.postMessage({ type: 'mute', muted });
     state.audioNode?.port.postMessage({ type: 'mute', muted });
   });
+  if (ui.popoutButton && globalThis.documentPictureInPicture) {
+    ui.popoutButton.hidden = false;
+    ui.popoutButton.addEventListener('click', togglePopout);
+  }
   ui.reconnectButton?.addEventListener('click', () => {
     state.worker?.postMessage({ type: 'reconnect' });
   });
@@ -1078,8 +1122,10 @@ function wireEvents() {
     state.worker = null;
     Object.assign(state, { card: null, profileName: '', originCardEpoch: null, earlyMedia: false, answered: false });
     renderRecentCalls();
+    popoutWindow?.close();
     ui.console.hidden = true;
     ui.onboarding.hidden = false;
+    document.body.classList.remove('phone-open');
     ui.cardCode.value = '';
     ui.targetNumber.value = '';
     // Queued behind any save that is still running for this card.

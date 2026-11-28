@@ -15,7 +15,7 @@
   <header class="site-header">
     <div class="header-inner">
       <div class="brand-mark" aria-hidden="true"></div>
-      <div>
+      <div class="header-copy">
         <h1>i2phone</h1>
         <p class="slogan">In Rust We Trust (c) Don't snitch on your own crew — nobody's clocking you.</p>
         <p class="lead">Next-generation open-source softphone powered by cutting-edge I2P garlic routing and 16-lane parallel tunnel streaming. Runs 100% locally in your browser.</p>
@@ -56,7 +56,8 @@
     </section>
 
     <section id="console" class="console" aria-labelledby="console-title" hidden>
-      <div class="softphone-shell">
+      <p id="popout-note" class="status-line" hidden>The phone is in a floating window. Close that window to bring it back here.</p>
+      <div id="softphone-shell" class="softphone-shell">
         <div class="console-heading zoiper-bar" aria-labelledby="console-title">
           <div class="status-block">
             <div class="status-title-row">
@@ -70,6 +71,7 @@
           </div>
           <div class="console-actions">
             <button type="button" id="reconnect-button" class="button button-secondary button-compact" hidden>Reconnect</button>
+            <button type="button" id="popout-button" class="button button-secondary button-compact" hidden>Pop out</button>
             <button type="button" id="lock-profile-button" class="button button-ghost button-compact">Change card</button>
           </div>
         </div>

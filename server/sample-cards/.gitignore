@@ -1,0 +1,5 @@
+# Provisioned credentials are local files. CI uses disposable operator identities.
+/usercard-*.txt
+/usercard-*.pin
+/*.crt
+

@@ -1,0 +1,4 @@
+cryptography
+websockets>=14
+argon2-cffi
+

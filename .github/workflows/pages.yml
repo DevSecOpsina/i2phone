@@ -1,0 +1,86 @@
+name: GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  NODE_VERSION: '24'
+  PYTHON_VERSION: '3.14'
+
+jobs:
+  build:
+    name: Build the offline softphone site
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the freshest repository state
+        uses: actions/checkout@v7
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Fetch the latest upstream Emissary router
+        run: python3 scripts/prepare_emissary.py
+
+      - name: Set up stable Rust with the WebAssembly target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install wasm-pack from upstream
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      - name: Build the WebAssembly router
+        run: wasm-pack build --target web --release wasm-core
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Run English-only and UI verification suite
+        run: npm test --prefix ui
+
+      - name: Build the browser distribution
+        run: npm run build --prefix ui
+
+      - name: Package the static site
+        run: |
+          mkdir -p _site
+          cp -a ui/dist/. _site/
+          cp README.md SECURITY.md NOTICE _site/
+
+      - name: Upload the Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site/
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy the uploaded Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@v5

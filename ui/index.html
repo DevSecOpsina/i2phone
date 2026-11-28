@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="i2phone is an open-source browser softphone using I2P garlic routing and 16-lane parallel tunnel streaming.">
+  <title>i2phone - Local I2P Browser Softphone</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23ffffff'/%3E%3Cpath d='M16 50 24 14h8l-8 36zM28 50l8-36h8l-8 36zM40 50l8-36h8l-8 36z' fill='%230a0a0a'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand-mark" aria-hidden="true"></div>
+      <div>
+        <h1>i2phone</h1>
+        <p class="slogan">In Rust We Trust (c) Don't snitch on your own crew — nobody's clocking you.</p>
+        <p class="lead">Next-generation open-source softphone powered by cutting-edge I2P garlic routing and 16-lane parallel tunnel streaming. Runs 100% locally in your browser.</p>
+      </div>
+    </div>
+  </header>
+
+  <main id="main" class="page-shell">
+    <section id="onboarding" class="panel onboarding" aria-labelledby="onboarding-title">
+      <div class="panel-heading">
+        <p class="eyebrow">Step 1 of 1</p>
+        <h2 id="onboarding-title">Insert your virtual phone card</h2>
+      </div>
+      <p class="prompt">Insert your virtual phone card (<code>usercard.txt</code>) or enter card code</p>
+
+      <form id="onboarding-form" novalidate>
+        <div class="field-grid">
+          <div class="field field-wide">
+            <span class="field-label" id="drop-label">Virtual phone card file</span>
+            <div id="card-drop-zone" class="drop-zone" role="button" tabindex="0" aria-labelledby="drop-label" aria-describedby="drop-help">
+              <input type="file" id="card-file" accept=".txt,text/plain" aria-label="Choose usercard.txt file">
+              <p id="drop-help">Drag and drop <code>usercard.txt</code> here, or use the file picker.</p>
+            </div>
+          </div>
+
+          <div class="field field-wide">
+            <label for="card-code">Card code</label>
+            <textarea id="card-code" rows="3" spellcheck="false" placeholder="I2CARD2-... or I2CARD1-..." aria-describedby="card-code-help"></textarea>
+            <p class="field-help" id="card-code-help">Paste the single-line encrypted <code>I2CARD2-...</code> (or legacy <code>I2CARD1-...</code>) code from your card.</p>
+          </div>
+
+          <div class="field">
+            <label for="card-pin">Card PIN / unlock key</label>
+            <input type="password" id="card-pin" autocomplete="off" placeholder="Required for PIN-encrypted I2CARD2 cards" aria-describedby="card-pin-help">
+            <p class="field-help" id="card-pin-help">Leave blank for self-contained demo cards; never stored in plaintext.</p>
+          </div>
+
+          <div class="field">
+            <label for="vault-passphrase">Vault passphrase</label>
+            <input type="password" id="vault-passphrase" minlength="8" autocomplete="new-password" required aria-describedby="passphrase-help">
+            <p class="field-help" id="passphrase-help">At least 8 characters. The passphrase never leaves this browser.</p>
+          </div>
+
+          <div class="field">
+            <label for="profile-select">Existing encrypted profile</label>
+            <select id="profile-select" aria-describedby="profile-help">
+              <option value="">No profile selected</option>
+            </select>
+            <p class="field-help" id="profile-help">Unlock a profile saved in the local OPFS vault.</p>
+          </div>
+        </div>
+
+        <div class="button-row">
+          <button type="button" id="demo-card-button" class="button button-secondary">Load built-in demo card</button>
+          <button type="button" id="unlock-profile-button" class="button button-secondary">Unlock selected profile</button>
+          <button type="submit" id="import-card-button" class="button button-primary">Import card and save profile</button>
+        </div>
+        <p id="onboarding-status" class="status-line" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section id="console" class="console" aria-labelledby="console-title" hidden>
+      <div class="panel-heading console-heading">
+        <div>
+          <p class="eyebrow">Step 2 of 2</p>
+          <h2 id="console-title">Softphone console</h2>
+        </div>
+        <button type="button" id="lock-profile-button" class="button button-ghost">Lock profile</button>
+      </div>
+
+      <div class="console-grid">
+        <section class="panel" aria-labelledby="identity-title">
+          <h3 id="identity-title">Outbound identity</h3>
+          <div class="field">
+            <label for="verified-caller-id">Your verified phone number*</label>
+            <input type="tel" id="verified-caller-id" required autocomplete="tel" placeholder="+15550100000" aria-describedby="verified-caller-id-help">
+            <p class="field-help" id="verified-caller-id-help">Passed to FreeSWITCH and sent to the SIP provider as your outbound Caller ID during testing</p>
+          </div>
+          <dl class="identity-facts">
+            <dt>Operator extension</dt>
+            <dd id="operator-extension">-</dd>
+            <dt>Card identifier</dt>
+            <dd id="card-id">-</dd>
+            <dt>Vault status</dt>
+            <dd id="vault-status">Locked</dd>
+          </dl>
+        </section>
+
+        <section class="panel" aria-labelledby="server-title">
+          <h3 id="server-title">Derived I2P server</h3>
+          <p class="field-help">Computed from the card destination with SHA-256 and lowercase Base32.</p>
+          <output id="server-b32" class="mono break-all" aria-label="Derived server I2P address">-</output>
+          <dl class="identity-facts">
+            <dt>Active tunnel pool</dt>
+            <dd id="tunnel-pool">16 in / 16 out</dd>
+            <dt>Tunnel length</dt>
+            <dd id="tunnel-length">1 hop</dd>
+            <dt>Router mode</dt>
+            <dd id="router-mode">Loading</dd>
+            <dt>Transport</dt>
+            <dd id="transport-mode">Connecting</dd>
+          </dl>
+        </section>
+
+        <section class="panel lane-panel" aria-labelledby="lanes-title">
+          <div class="panel-heading">
+            <h3 id="lanes-title">16-Lane I2P Parallel Stream Matrix</h3>
+            <p id="lane-summary" class="field-help">16 lanes ready - 0 frames striped</p>
+          </div>
+          <div id="lane-matrix" class="lane-matrix" aria-label="Sixteen I2P stream lanes"></div>
+        </section>
+
+        <section class="panel" aria-labelledby="dialer-title">
+          <h3 id="dialer-title">Dialpad</h3>
+          <div class="field">
+            <label for="target-number">Target phone number or extension</label>
+            <input type="tel" id="target-number" inputmode="tel" autocomplete="tel" placeholder="049301234567" aria-describedby="target-help">
+            <p class="field-help" id="target-help">The number to call through the I2P FreeSWITCH bridge.</p>
+          </div>
+          <div id="dialpad" class="dialpad" aria-label="Dialpad">
+            <button type="button" class="key" data-digit="1">1</button>
+            <button type="button" class="key" data-digit="2">2</button>
+            <button type="button" class="key" data-digit="3">3</button>
+            <button type="button" class="key" data-digit="4">4</button>
+            <button type="button" class="key" data-digit="5">5</button>
+            <button type="button" class="key" data-digit="6">6</button>
+            <button type="button" class="key" data-digit="7">7</button>
+            <button type="button" class="key" data-digit="8">8</button>
+            <button type="button" class="key" data-digit="9">9</button>
+            <button type="button" class="key" data-digit="*">*</button>
+            <button type="button" class="key" data-digit="0">0</button>
+            <button type="button" class="key" data-digit="#">#</button>
+            <button type="button" class="key key-wide" data-digit="+">+</button>
+          </div>
+          <div class="button-row call-controls">
+            <button type="button" id="call-button" class="button button-primary">Call</button>
+            <button type="button" id="hangup-button" class="button button-danger" disabled>Hangup</button>
+            <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false">Mute microphone</button>
+          </div>
+
+          <div id="dtmf-section" class="dtmf-section" hidden>
+            <h4 id="dtmf-title">DTMF tones</h4>
+            <div id="dtmf-pad" class="dialpad dtmf-pad" aria-labelledby="dtmf-title">
+              <button type="button" class="key" data-dtmf="1">1</button>
+              <button type="button" class="key" data-dtmf="2">2</button>
+              <button type="button" class="key" data-dtmf="3">3</button>
+              <button type="button" class="key" data-dtmf="4">4</button>
+              <button type="button" class="key" data-dtmf="5">5</button>
+              <button type="button" class="key" data-dtmf="6">6</button>
+              <button type="button" class="key" data-dtmf="7">7</button>
+              <button type="button" class="key" data-dtmf="8">8</button>
+              <button type="button" class="key" data-dtmf="9">9</button>
+              <button type="button" class="key" data-dtmf="*">*</button>
+              <button type="button" class="key" data-dtmf="0">0</button>
+              <button type="button" class="key" data-dtmf="#">#</button>
+            </div>
+          </div>
+
+          <button type="button" id="export-vault-button" class="button button-ghost export-button">Export encrypted profile backup (.i2vault)</button>
+        </section>
+      </div>
+
+      <p id="call-status" class="status-line" role="status" aria-live="polite">Ready.</p>
+      <p id="jitter-status" class="status-line" aria-live="polite">Jitter buffer: idle.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p class="slogan">In Rust We Trust (c) Don't snitch on your own crew — nobody's clocking you.</p>
+    <p>100% local browser client. No signaling data leaves your device except through your own I2P tunnels.</p>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+[Unit]
+Description=i2phone 16-lane SIP and RTP gateway
+After=network.target freeswitch.service
+
+[Service]
+User=i2phone
+Group=i2phone
+WorkingDirectory=/opt/i2phone
+EnvironmentFile=/etc/i2phone/gateway.env
+ExecStart=/opt/i2phone/venv/bin/python /opt/i2phone/i2phone_server.py --server-b32 ${SERVER_B32} --sip-host ${SIP_HOST} --sip-domain ${SIP_DOMAIN}
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

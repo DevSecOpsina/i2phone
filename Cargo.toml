@@ -1,0 +1,22 @@
+# i2phone is Rust first. The project's own crates:
+#   wasm-core  (i2phone-wasm)       browser core: card parser, vault, Ed25519 lane
+#                                   authentication, G.711 and the 16-lane engine
+#   forwarder  (i2phone-forwarder)  native WebSocket to TCP entry forwarder; it keeps
+#                                   its own manifest and lockfile for native builds
+# Upstream sources (i2pd, FreeSWITCH, Emissary) are used unmodified.
+[workspace]
+members = ["wasm-core"]
+resolver = "3"
+exclude = ["forwarder", "wasm-core/upstream"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[profile.release.package.argon2]
+opt-level = 3
+
+[profile.release.package.blake2]
+opt-level = 3

@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  NODE_VERSION: '24'
+  PYTHON_VERSION: '3.14'
+
+jobs:
+  build-release:
+    name: Build signed release artifacts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the freshest tagged source
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Fetch the latest upstream Emissary router
+        run: python3 scripts/prepare_emissary.py
+
+      - name: Set up stable Rust with release targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown, x86_64-unknown-linux-gnu
+
+      - name: Install wasm-pack from upstream
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      - name: Build the WebAssembly router
+        run: wasm-pack build --target web --release wasm-core
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Verify and build the browser application
+        run: |
+          npm test --prefix ui
+          npm run build --prefix ui
+
+      - name: Build the Linux x86_64 NTCP2 entry forwarder
+        run: cargo build --release --manifest-path forwarder/Cargo.toml --target x86_64-unknown-linux-gnu
+
+      - name: Package release artifacts
+        run: |
+          mkdir -p release
+          tar -czf release/i2phone-pwa-dist.tar.gz -C ui/dist .
+          cp forwarder/target/x86_64-unknown-linux-gnu/release/i2phone-forwarder release/i2phone-forwarder-linux-x86_64
+          tar -czf release/i2phone-server-bundle.tar.gz server scripts protocol README.md SECURITY.md LICENSE NOTICE
+          cd release
+          sha256sum i2phone-pwa-dist.tar.gz i2phone-forwarder-linux-x86_64 i2phone-server-bundle.tar.gz > SHA256SUMS
+
+      - name: Upload release artifacts to the workflow run
+        uses: actions/upload-artifact@v7
+        with:
+          name: i2phone-release
+          path: release/
+          if-no-files-found: error
+
+      - name: Publish the GitHub release for version tags
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            release/i2phone-pwa-dist.tar.gz
+            release/i2phone-forwarder-linux-x86_64
+            release/i2phone-server-bundle.tar.gz
+            release/SHA256SUMS
+          generate_release_notes: true

@@ -1,0 +1,244 @@
+//! Opaque NTCP2 or framed I2PHONE/1 bytes. The operator explicitly configures every TCP endpoint.
+use axum::{
+    Router,
+    extract::{
+        Query, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use std::{collections::HashSet, net::SocketAddr, sync::Arc, time::Duration};
+use subtle::ConstantTimeEq;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    sync::Semaphore,
+    time::{sleep, timeout},
+};
+
+pub struct Policy {
+    hosts: HashSet<String>,
+    origins: HashSet<String>,
+    token: String,
+    targets: HashSet<SocketAddr>,
+    gateway: SocketAddr,
+    permits: Arc<Semaphore>,
+}
+
+impl Policy {
+    pub fn new(
+        hosts: Vec<String>,
+        origins: Vec<String>,
+        token: String,
+        targets: Vec<SocketAddr>,
+        gateway: SocketAddr,
+        limit: usize,
+    ) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            !hosts.is_empty() && !origins.is_empty() && limit > 0,
+            "missing access policy"
+        );
+        anyhow::ensure!(
+            token.len() == 43
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "invalid capability"
+        );
+        anyhow::ensure!(
+            gateway.ip().is_loopback() && gateway.port() > 0,
+            "gateway must be an explicit loopback endpoint"
+        );
+        Ok(Self {
+            hosts: hosts.into_iter().collect(),
+            origins: origins.into_iter().collect(),
+            token,
+            targets: targets.into_iter().collect(),
+            gateway,
+            permits: Arc::new(Semaphore::new(limit)),
+        })
+    }
+
+    fn authorize(
+        &self,
+        headers: &HeaderMap,
+        target: Option<&str>,
+    ) -> Result<(SocketAddr, String), StatusCode> {
+        let single = |name| {
+            let mut values = headers.get_all(name).iter();
+            let value = values.next()?.to_str().ok()?;
+            values.next().is_none().then_some(value)
+        };
+        if !single("host").is_some_and(|s| self.hosts.contains(s))
+            || !single("origin").is_some_and(|s| self.origins.contains(s))
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let protocol = single("sec-websocket-protocol").ok_or(StatusCode::FORBIDDEN)?;
+        let (name, token) = protocol.rsplit_once('.').ok_or(StatusCode::FORBIDDEN)?;
+        if !matches!(name, "gipny.ntcp2.v1" | "i2phone.ntcp2.v1" | "i2phone.v1")
+            || !bool::from(token.as_bytes().ct_eq(self.token.as_bytes()))
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let address = match target {
+            None => self.gateway,
+            Some(value) => {
+                let addr: SocketAddr = value.parse().map_err(|_| StatusCode::FORBIDDEN)?;
+                if !self.targets.contains(&addr) {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                addr
+            }
+        };
+        Ok((address, protocol.to_owned()))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dial {
+    target: Option<String>,
+}
+
+async fn open(
+    State(policy): State<Arc<Policy>>,
+    Query(query): Query<Dial>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Result<Response, StatusCode> {
+    let (address, protocol) = policy.authorize(&headers, query.target.as_deref())?;
+    let permit = policy
+        .permits
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    // Carry the permit across the upgrade. Acquire it before allocating a TCP socket.
+    let tcp = timeout(Duration::from_secs(5), TcpStream::connect(address))
+        .await
+        .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    tcp.set_nodelay(true).map_err(|_| StatusCode::BAD_GATEWAY)?;
+    Ok(ws
+        .protocols([protocol])
+        .max_frame_size(65536)
+        .max_message_size(65536)
+        .on_upgrade(move |socket| async move {
+            let _permit = permit;
+            relay(socket, tcp).await;
+        })
+        .into_response())
+}
+
+async fn relay(socket: WebSocket, tcp: TcpStream) {
+    let (mut tx, mut rx) = socket.split();
+    let (mut reader, mut writer) = tcp.into_split();
+    let mut buf = [0; 16384];
+    let idle = sleep(Duration::from_secs(120));
+    tokio::pin!(idle);
+    loop {
+        tokio::select! {
+            packet = rx.next() => match packet {
+                Some(Ok(Message::Binary(bytes))) if !bytes.is_empty() => {
+                    if !matches!(timeout(Duration::from_secs(10), writer.write_all(&bytes)).await, Ok(Ok(()))) { break }
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                _ => break,
+            },
+            read = reader.read(&mut buf) => match read {
+                Ok(n) if n > 0 => {
+                    let frame = Message::Binary(buf[..n].to_vec().into());
+                    if !matches!(timeout(Duration::from_secs(10), tx.send(frame)).await, Ok(Ok(()))) { break }
+                }
+                _ => break,
+            },
+            _ = &mut idle => break,
+        }
+        idle.as_mut()
+            .reset(tokio::time::Instant::now() + Duration::from_secs(120));
+    }
+}
+
+pub fn router(policy: Policy) -> Router {
+    Router::new()
+        .route("/stream", get(open))
+        .with_state(Arc::new(policy))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::{
+        connect_async,
+        tungstenite::{Message as ClientMessage, client::IntoClientRequest},
+    };
+
+    fn policy(gateway: SocketAddr, host: &str) -> Policy {
+        Policy::new(
+            vec![host.into()],
+            vec!["https://phone.test".into()],
+            "a".repeat(43),
+            vec!["192.0.2.1:21334".parse().unwrap()],
+            gateway,
+            16,
+        )
+        .unwrap()
+    }
+
+    fn headers(host: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert("host", HeaderValue::from_str(host).unwrap());
+        h.insert("origin", HeaderValue::from_static("https://phone.test"));
+        h.insert(
+            "sec-websocket-protocol",
+            HeaderValue::from_str(&format!("gipny.ntcp2.v1.{}", "a".repeat(43))).unwrap(),
+        );
+        h
+    }
+
+    #[test]
+    fn validates_all_boundaries_before_dial() {
+        let policy = policy("127.0.0.1:15060".parse().unwrap(), "phone.test");
+        let mut h = headers("phone.test");
+        assert!(policy.authorize(&h, Some("192.0.2.1:21334")).is_ok());
+        for target in ["127.0.0.1:22", "example.com:80", "192.0.2.1:22"] {
+            assert!(policy.authorize(&h, Some(target)).is_err());
+        }
+        for field in ["origin", "host", "sec-websocket-protocol"] {
+            let mut bad = h.clone();
+            bad.insert(field, HeaderValue::from_static("wrong"));
+            assert!(policy.authorize(&bad, None).is_err());
+        }
+        h.append("origin", HeaderValue::from_static("https://other.test"));
+        assert!(policy.authorize(&h, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn websocket_tcp_round_trip() {
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = tcp.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let app = router(policy(gateway, &host));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let echo = tokio::spawn(async move {
+            let (mut socket, _) = tcp.accept().await.unwrap();
+            let mut bytes = [0; 5];
+            socket.read_exact(&mut bytes).await.unwrap();
+            socket.write_all(&bytes).await.unwrap();
+        });
+        let mut request = format!("ws://{host}/stream").into_client_request().unwrap();
+        request.headers_mut().extend(headers(&host));
+        let (mut ws, _) = connect_async(request).await.unwrap();
+        ws.send(ClientMessage::binary(&b"voice"[..])).await.unwrap();
+        assert_eq!(ws.next().await.unwrap().unwrap().into_data(), &b"voice"[..]);
+        echo.await.unwrap();
+        server.abort();
+    }
+}

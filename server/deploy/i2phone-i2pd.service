@@ -1,0 +1,20 @@
+[Unit]
+Description=i2phone I2P router and server tunnel
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=i2pd
+Group=i2pd
+WorkingDirectory=/opt/i2phone/router
+ExecStart=/usr/bin/i2pd --datadir=/opt/i2phone/router --conf=/opt/i2phone/deploy/i2pd.conf --tunconf=/opt/i2phone/deploy/tunnels.conf
+Restart=on-failure
+RestartSec=4
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/i2phone/router
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

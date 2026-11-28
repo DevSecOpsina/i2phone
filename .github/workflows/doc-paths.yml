@@ -1,0 +1,25 @@
+name: Documentation paths
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-doc-paths:
+    name: Verify markdown links and file references
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the freshest repository state
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Check every local Markdown path
+        run: python3 scripts/check_doc_paths.py

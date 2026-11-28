@@ -1,0 +1,10 @@
+i2phone
+In Rust We Trust (c) Don't snitch on your own crew — nobody's clocking you.
+
+i2phone is free software: you can redistribute it and/or modify it under the
+terms of the GNU General Public License, version 3 only, as published by the
+Free Software Foundation. It is distributed WITHOUT ANY WARRANTY; see the
+LICENSE file for the full license text.
+
+Upstream projects (i2pd, FreeSWITCH, Emissary) are used unmodified and remain
+under their own licenses.

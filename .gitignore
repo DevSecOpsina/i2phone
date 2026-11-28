@@ -1,0 +1,13 @@
+# Build outputs and local caches
+node_modules/
+ui/dist/
+target/
+wasm-core/upstream/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+
+# Local secrets and enrollment material
+*.i2vault

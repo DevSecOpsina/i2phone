@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  NODE_VERSION: '24'
+  PYTHON_VERSION: '3.14'
+
+jobs:
+  wasm-and-ui:
+    name: WASM core and browser UI
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the freshest repository state
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Fetch the latest upstream Emissary router
+        run: python3 scripts/prepare_emissary.py
+
+      - name: Set up stable Rust with the WebAssembly target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt
+
+      - name: Install wasm-pack from upstream
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      - name: Check Rust formatting
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path forwarder/Cargo.toml -- --check
+
+      - name: Reject forbidden native dependencies in the WASM tree
+        run: |
+          cargo tree --manifest-path wasm-core/Cargo.toml --target wasm32-unknown-unknown --edges normal > wasm-tree.txt
+          if grep -Ei '(tokio|rusqlite|openssl-sys|ring) v[0-9]' wasm-tree.txt; then
+            echo "Forbidden native dependency found in the WASM dependency tree"
+            exit 1
+          fi
+
+      - name: Build the WebAssembly router
+        run: wasm-pack build --target web --release wasm-core
+
+      - name: Test the WebAssembly core
+        run: cargo test --manifest-path wasm-core/Cargo.toml
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Test the browser UI and English-only content
+        run: npm test --prefix ui
+
+      - name: Build the browser distribution
+        run: npm run build --prefix ui
+
+      - name: Upload the browser distribution
+        uses: actions/upload-artifact@v7
+        with:
+          name: i2phone-web-dist
+          path: ui/dist/
+          if-no-files-found: error
+
+  forwarder-and-server:
+    name: NTCP2 forwarder and FreeSWITCH server
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the freshest repository state
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Set up stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            forwarder -> forwarder/target
+
+      - name: Test the forwarder
+        run: cargo test --manifest-path forwarder/Cargo.toml
+
+      - name: Build the release forwarder
+        run: cargo build --release --manifest-path forwarder/Cargo.toml
+
+      - name: Install server test dependencies from upstream
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r server/requirements.txt
+          python3 -m pip install pytest
+
+      - name: Test the server including the 16-lane 2400-frame voice benchmark
+        run: python3 -m pytest server/tests/ -q

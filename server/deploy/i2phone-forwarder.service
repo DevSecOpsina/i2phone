@@ -1,0 +1,16 @@
+[Unit]
+Description=i2phone WebSocket NTCP2 and gateway byte forwarder
+After=network.target i2phone-server.service
+
+[Service]
+User=i2phone
+Group=i2phone
+EnvironmentFile=/etc/i2phone/forwarder.env
+ExecStart=/opt/i2phone/i2phone-forwarder --host ${FORWARDER_HOST} $ALLOWED_ORIGINS --capability-file /etc/i2phone/forwarder-capability --targets-file /etc/i2phone/ntcp2-targets
+Restart=on-failure
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,33 @@
+{
+  "name": "i2phone-ui",
+  "version": "1.0.0",
+  "private": true,
+  "description": "English-only browser softphone frontend for the I2PHONE/1 16-lane I2P voice protocol",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "files": [
+    "index.html",
+    "styles.css",
+    "app.js",
+    "worker.js",
+    "audio-worklet.js",
+    "protocol.js",
+    "encoding.js",
+    "hash.js",
+    "crypto.js",
+    "vault.js",
+    "demo-card.js",
+    "wasm-loader.js",
+    "live-transport.js",
+    "call-controller.js",
+    "build.mjs",
+    "tests/"
+  ]
+}

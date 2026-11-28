@@ -11,13 +11,21 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use std::{collections::HashSet, net::SocketAddr, sync::Arc, time::Duration};
+use std::{
+    collections::HashSet,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     sync::Semaphore,
-    time::{sleep, timeout},
+    time::timeout,
 };
 
 pub struct Policy {
@@ -134,32 +142,66 @@ async fn open(
         .into_response())
 }
 
+const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Both directions run concurrently: a peer that stops reading stalls only its
+/// own direction until the write timeout, never the opposite one. Either
+/// direction ending, or 120 s without payload in both, closes the pair.
 async fn relay(socket: WebSocket, tcp: TcpStream) {
     let (mut tx, mut rx) = socket.split();
     let (mut reader, mut writer) = tcp.into_split();
-    let mut buf = [0; 16384];
-    let idle = sleep(Duration::from_secs(120));
-    tokio::pin!(idle);
-    loop {
-        tokio::select! {
-            packet = rx.next() => match packet {
+    let started = tokio::time::Instant::now();
+    let last_payload = AtomicU64::new(0);
+    let touch = || last_payload.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+    let upstream = async {
+        loop {
+            match rx.next().await {
                 Some(Ok(Message::Binary(bytes))) if !bytes.is_empty() => {
-                    if !matches!(timeout(Duration::from_secs(10), writer.write_all(&bytes)).await, Ok(Ok(()))) { break }
+                    if !matches!(
+                        timeout(WRITE_TIMEOUT, writer.write_all(&bytes)).await,
+                        Ok(Ok(()))
+                    ) {
+                        break;
+                    }
+                    touch();
                 }
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                 _ => break,
-            },
-            read = reader.read(&mut buf) => match read {
+            }
+        }
+    };
+    let downstream = async {
+        let mut buf = [0; 16384];
+        loop {
+            match reader.read(&mut buf).await {
                 Ok(n) if n > 0 => {
                     let frame = Message::Binary(buf[..n].to_vec().into());
-                    if !matches!(timeout(Duration::from_secs(10), tx.send(frame)).await, Ok(Ok(()))) { break }
+                    if !matches!(timeout(WRITE_TIMEOUT, tx.send(frame)).await, Ok(Ok(()))) {
+                        break;
+                    }
+                    touch();
                 }
                 _ => break,
-            },
-            _ = &mut idle => break,
+            }
         }
-        idle.as_mut()
-            .reset(tokio::time::Instant::now() + Duration::from_secs(120));
+    };
+    let idle = async {
+        loop {
+            let deadline = started
+                + Duration::from_millis(last_payload.load(Ordering::Relaxed))
+                + IDLE_TIMEOUT;
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep_until(deadline).await;
+        }
+    };
+    // Dropping the other futures on the first exit is the shared cancellation.
+    tokio::select! {
+        _ = upstream => {}
+        _ = downstream => {}
+        _ = idle => {}
     }
 }
 
@@ -239,6 +281,47 @@ mod tests {
         ws.send(ClientMessage::binary(&b"voice"[..])).await.unwrap();
         assert_eq!(ws.next().await.unwrap().unwrap().into_data(), &b"voice"[..]);
         echo.await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn blocked_websocket_sink_does_not_stall_the_opposite_direction() {
+        let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gateway = tcp.local_addr().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let app = router(policy(gateway, &host));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (blocked_tx, blocked_rx) = tokio::sync::oneshot::channel();
+        let backend = tokio::spawn(async move {
+            let (socket, _) = tcp.accept().await.unwrap();
+            let (mut reader, mut writer) = socket.into_split();
+            // Flood the client, which never reads, until every buffer on the
+            // gateway to browser path is full and the relay sink is blocked.
+            let chunk = vec![0x55; 65536];
+            let mut flooded = 0usize;
+            while timeout(Duration::from_millis(500), writer.write_all(&chunk))
+                .await
+                .is_ok()
+            {
+                flooded += chunk.len();
+                assert!(flooded < 1 << 30, "the sink never blocked");
+            }
+            blocked_tx.send(flooded).unwrap();
+            let mut voice = [0; 5];
+            timeout(Duration::from_secs(3), reader.read_exact(&mut voice))
+                .await
+                .expect("browser to gateway audio stalled behind the blocked sink")
+                .unwrap();
+            voice
+        });
+        let mut request = format!("ws://{host}/stream").into_client_request().unwrap();
+        request.headers_mut().extend(headers(&host));
+        let (mut ws, _) = connect_async(request).await.unwrap();
+        assert!(blocked_rx.await.unwrap() > 0);
+        // Well inside the 10 s write timeout of the stalled direction.
+        ws.send(ClientMessage::binary(&b"voice"[..])).await.unwrap();
+        assert_eq!(&backend.await.unwrap(), b"voice");
         server.abort();
     }
 }

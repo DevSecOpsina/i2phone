@@ -4,7 +4,26 @@
 
 A virtual phone card is the only enrollment artifact a softphone user needs. It exists as an encrypted `usercard.txt` envelope (`I2PHONE-CARD-V2`) and as a single-line code beginning with `I2CARD2-` (or legacy plaintext `I2CARD1-`).
 
-In `I2PHONE-CARD-V2`, all endpoint URLs, gateway Destination bytes, SIP credentials, and Ed25519 keys are stored exclusively inside the XChaCha20-Poly1305 encrypted `card_code` (`mode=0x01` Argon2id PIN key or `mode=0x00` sealed demo envelope). Plaintext `usercard.txt` never contains the server IP address or credentials.
+In `I2PHONE-CARD-V2`, all endpoint URLs, gateway Destination bytes, SIP credentials, and Ed25519 keys are stored exclusively inside the XChaCha20-Poly1305 encrypted `card_code`. Plaintext `usercard.txt` never contains the server address or credentials.
+
+The file, or the `I2CARD2-...` code inside it, is everything a user needs: onboarding asks for no passphrase and no PIN. Operator cards issued by the gateway are **sealed** envelopes (`mode=0x00`).
+
+## Envelope modes
+
+`card_code` is `I2CARD2-` followed by the unpadded base64url of a 49-byte header and the ciphertext:
+
+```text
+magic "I2PHNC2\0" (8 bytes) | mode (1 byte) | salt (16 bytes) | nonce (24 bytes) | XChaCha20-Poly1305 ciphertext and tag
+```
+
+The header is authenticated as associated data, so the mode cannot be changed without failing decryption.
+
+| Mode | `encryption` line | Key | Use |
+| --- | --- | --- | --- |
+| `0x00` sealed | `sealed-xchacha20poly1305` | Derived from the envelope's own salt | Operator cards issued by `server/deploy/configure_pbx.py`, and the built-in demo card. Opens with the file alone. |
+| `0x01` PIN | `argon2id-xchacha20poly1305` | Argon2id over a PIN or passphrase and the salt | Optional, for operators who distribute a PIN out of band with `cardgen.py --pin`. Not used by the default deployment. |
+
+A sealed card keeps the gateway address, Destination, capability, SIP password, and Ed25519 seed out of plaintext, so they do not show up in a file listing, a search index, a screenshot, or a casual read of the file. It is not protection against someone who has the file: the file is the credential. Hand it over like a key, and reissue the card if it is lost.
 
 ## Text format
 
@@ -13,7 +32,7 @@ In `I2PHONE-CARD-V2`, all endpoint URLs, gateway Destination bytes, SIP credenti
 format = I2PHONE-CARD-V2
 card_id = card-1001
 operator_extension = 1001
-encryption = argon2id-xchacha20poly1305
+encryption = sealed-xchacha20poly1305
 card_code = I2CARD2-<unpadded base64url of 49-byte header + XChaCha20-Poly1305 ciphertext>
 ```
 
@@ -93,4 +112,4 @@ The browser implementation lives in `ui/protocol.js`; the server generator lives
 
 ## Issuing a card
 
-Use the server tooling described in [server-deployment.md](server-deployment.md) to generate Destination bytes, an Ed25519 keypair, and the matching card file. Add the public key to `/etc/i2phone/authorized-cards.json` for the operator extension before the first `AUTH` handshake.
+Use the server tooling described in [server-deployment.md](server-deployment.md) to generate Destination bytes, an Ed25519 keypair, and the matching sealed card file. A deployment that finds a PIN-encrypted card from an earlier release opens it once with the stored PIN, rewrites it sealed with the same Ed25519 key and SIP password, and deletes the PIN file. Add the public key to `/etc/i2phone/authorized-cards.json` for the operator extension before the first `AUTH` handshake.

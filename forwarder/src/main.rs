@@ -1,3 +1,4 @@
+use axum::serve::ListenerExt;
 use clap::Parser;
 use i2phone_forwarder::{Policy, router};
 use std::{fs, net::SocketAddr, path::PathBuf};
@@ -50,6 +51,10 @@ async fn main() -> anyhow::Result<()> {
         args.gateway,
         args.max_connections,
     )?;
-    axum::serve(TcpListener::bind(args.listen).await?, router(policy)).await?;
+    // Voice frames are small and periodic: never let Nagle hold them for an ACK.
+    let listener = TcpListener::bind(args.listen)
+        .await?
+        .tap_io(|tcp| drop(tcp.set_nodelay(true)));
+    axum::serve(listener, router(policy)).await?;
     Ok(())
 }

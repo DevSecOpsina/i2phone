@@ -15,12 +15,14 @@ The authoritative wire-level reference is [protocol/spec.md](../protocol/spec.md
 
 Next-generation open-source softphone powered by cutting-edge I2P garlic routing and 16-lane parallel tunnel streaming. Runs 100% locally in your browser.
 
-`i2phone` pairs an English-only browser softphone with a self-hosted FreeSWITCH gateway reachable only through I2P. The browser holds your virtual phone card in an encrypted OPFS vault, derives the server `.b32.i2p` destination deterministically, authenticates all 16 I2P lanes with Ed25519, and strips G.711 audio frames across those lanes. Outbound calls carry your verified Caller ID all the way to the SIP provider.
+`i2phone` pairs an English-only browser softphone with a self-hosted FreeSWITCH gateway reachable only through I2P. The browser opens your sealed virtual phone card without any password, keeps it encrypted under a device-only key, derives the server `.b32.i2p` destination deterministically, authenticates all 16 I2P lanes with Ed25519, and strips G.711 audio frames across those lanes. Outbound calls carry your verified Caller ID all the way to the SIP provider.
 
 ## Features
 
 - Virtual phone card onboarding from encrypted `usercard.txt` (`I2PHONE-CARD-V2`), a pasted `I2CARD2-...` or `I2CARD1-...` code, drag and drop, or a built-in offline demo card.
-- Encrypted OPFS profile vault with Argon2id key derivation and XChaCha20-Poly1305 authenticated encryption; exportable as `.i2vault`.
+- Password-free: the card file or its code is all a user needs. Operator cards are sealed `I2PHONE-CARD-V2` envelopes (`mode=0x00`) that keep the gateway address and every credential out of plaintext.
+- The opened card is kept as AES-256-GCM ciphertext in OPFS under a non-extractable WebCrypto key held in IndexedDB (`i2phone-keystore`); nothing about it is written to `localStorage`. Recent calls are kept per card and removed with it.
+- Offline shell with a content-hashed cache: a reload after an update always runs the new build.
 - Deterministic `.b32.i2p` server derivation from the card destination (SHA-256, lowercase Base32, no padding).
 - Live transport: 16 binary WebSocket lanes to the entry forwarder driven by the Rust `SoftphoneEngine`, with an automatic loopback fallback when the gateway cannot be reached.
 - 16 parallel I2P streams with authenticated handshakes on lanes `0..15`, per-lane packet striping counters, RTT, and jitter buffer health telemetry.

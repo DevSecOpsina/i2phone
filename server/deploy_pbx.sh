@@ -39,10 +39,11 @@ staging=$(mktemp -d "$base/sample-cards/.receive-XXXXXXXX")
 trap 'rm -rf "$staging"' EXIT
 for extension in 1001 1002; do
     cardfile="usercard-$extension.txt"
-    pinfile="usercard-$extension.pin"
     scp -q "${ssh_opts[@]}" "$host:/etc/i2phone/cards/$cardfile" "$staging/$cardfile"
-    scp -q "${ssh_opts[@]}" "$host:/etc/i2phone/cards/$pinfile" "$staging/$pinfile"
-    python3 "$base/cardgen.py" inspect "$staging/$cardfile" --pin-file "$staging/$pinfile"
+    # Sealed cards open without a PIN: the file is the whole credential.
+    python3 "$base/cardgen.py" inspect "$staging/$cardfile"
     install -m 600 "$staging/$cardfile" "$base/sample-cards/$cardfile"
-    install -m 600 "$staging/$pinfile" "$base/sample-cards/$pinfile"
+    # The PIN file of an earlier deployment of this extension is obsolete.
+    # Files of extensions this script does not manage are left alone.
+    rm -f "$base/sample-cards/usercard-$extension.pin"
 done

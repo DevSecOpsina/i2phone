@@ -20,7 +20,10 @@ import { LiveTransport, TRANSPORT_LIVE, TRANSPORT_LOOPBACK } from './live-transp
 import { loadWasmRouter } from './wasm-loader.js';
 
 const PLAYOUT_TICK_MS = 20;
-const ENGINE_JITTER_FRAMES = 32;
+const ENGINE_JITTER_FRAMES = 64;
+// Frames handed to the audio thread per 20 ms tick: enough to catch up after
+// a stalled lane recovers without flooding the playback ring.
+const PLAYOUT_FRAMES_PER_TICK = 4;
 
 export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}) {
   return {
@@ -36,8 +39,11 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     live: null,
     transport: 'loopback',
     callId: '',
-    mediaActive: false,
+    // earlyMedia opens playout only; answered also opens the microphone and DTMF.
+    earlyMedia: false,
+    answered: false,
     playoutTimer: null,
+    connectGeneration: 0,
     callActive: false,
     muted: false,
     jitter: new JitterBuffer(options.jitterWindowMs ?? 150),
@@ -56,7 +62,8 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
 // Mirrors the engine's per-lane counters into the UI telemetry records.
 function syncLiveStats(state) {
   const report = state.live.telemetry();
-  const fill = Math.min(1, report.queued_frames / ENGINE_JITTER_FRAMES);
+  const capacity = report.max_buffered_frames ?? ENGINE_JITTER_FRAMES;
+  const fill = Math.min(1, report.queued_frames / capacity);
   for (const lane of report.lanes) {
     const stats = state.laneStats[lane.lane_id];
     stats.frames = lane.sent_packets;
@@ -67,15 +74,22 @@ function syncLiveStats(state) {
     stats.state = lane.state === 'active' ? laneState(stats.rttMs, fill)
       : lane.state === 'authenticating' ? 'busy' : 'degraded';
   }
+  const lost = report.lost_frames ?? 0;
+  const dropped = report.dropped_frames ?? 0;
   return {
     activeLanes: report.active_lanes,
     totalFrames: report.next_sequence,
     jitter: {
       fill: Number(fill.toFixed(4)),
       pending: report.queued_frames,
-      windowFrames: ENGINE_JITTER_FRAMES,
-      reordered: report.lanes.reduce((sum, lane) => sum + lane.received_packets, 0),
-      late: report.lost_frames + report.dropped_frames,
+      windowFrames: capacity,
+      windowMs: report.jitter_window_ms ?? null,
+      // Straight from the engine: out-of-order arrivals that were recovered,
+      // holes that playout skipped, and frames it refused.
+      reordered: report.reordered_frames ?? 0,
+      lost,
+      dropped,
+      late: lost + dropped,
       state: fill > 0.9 ? 'congested' : 'healthy',
     },
   };
@@ -104,15 +118,26 @@ function broadcast(state, emit, type, payload = {}) {
 }
 
 function stopLiveMedia(state) {
-  state.mediaActive = false;
+  state.earlyMedia = false;
+  state.answered = false;
   if (state.playoutTimer) clearInterval(state.playoutTimer);
   state.playoutTimer = null;
 }
 
+// Paced hand-off to the audio thread. The engine jitter buffer must also be
+// polled when no frame arrives, so that holes expire.
 function playLiveAudio(state, emit) {
-  if (!state.live || !state.mediaActive) return;
-  const frames = state.live.drainAudio();
+  if (!state.live || !state.playoutTimer) return;
+  const frames = state.live.drainAudio(PLAYOUT_FRAMES_PER_TICK);
   if (frames.length > 0) emit('playback', { frames });
+}
+
+// Idempotent: early media starts playout and the later ANSWER keeps it,
+// together with the jitter buffer state.
+function startPlayout(state, emit) {
+  if (state.playoutTimer) return;
+  state.playoutTimer = setInterval(() => playLiveAudio(state, emit), PLAYOUT_TICK_MS);
+  state.playoutTimer.unref?.();
 }
 
 function endLiveCall(state, emit, reason) {
@@ -127,23 +152,29 @@ function handleGatewayControl(state, emit, message) {
   const ours = message.call_id === state.callId && state.callActive;
   switch (message.type) {
     case 'RINGING':
-      if (ours) emit('call-progress', { state: 'ringing', callId: state.callId });
+      if (!ours || state.answered) break;
+      if (message.early_media) {
+        state.earlyMedia = true;
+        startPlayout(state, emit);
+      }
+      emit('call-progress', {
+        state: state.earlyMedia ? 'early-media' : 'ringing', earlyMedia: state.earlyMedia, callId: state.callId,
+      });
       break;
     case 'ANSWER':
       if (!ours) break;
-      state.mediaActive = true;
-      // The engine jitter buffer must be polled even when no frame arrives.
-      state.playoutTimer ??= setInterval(() => playLiveAudio(state, emit), PLAYOUT_TICK_MS);
-      state.playoutTimer.unref?.();
-      emit('call-progress', { state: 'answered', callId: state.callId });
+      state.answered = true;
+      startPlayout(state, emit);
+      emit('call-progress', { state: 'answered', earlyMedia: state.earlyMedia, callId: state.callId });
       break;
     case 'BYE':
       if (ours) endLiveCall(state, emit, message.reason ?? 'hangup');
       break;
     case 'INVITE':
-      // Answering inbound operator calls is not part of this console yet.
+      // Answering inbound operator calls is not part of this console yet. The
+      // refusal names the incoming call and leaves any active call untouched.
       try {
-        state.live.bye(message.call_id);
+        state.live.decline(message.call_id);
       } catch {
         // The gateway times the unanswered call out.
       }
@@ -174,6 +205,10 @@ function fallBackToLoopback(state, emit, reason, message = {}) {
 
 // Opens the 16 forwarder lanes; any failure degrades to the loopback preview.
 export async function connectLive(state, emit, message = {}) {
+  // A later connect or disconnect supersedes this attempt while it is pending.
+  state.connectGeneration += 1;
+  const generation = state.connectGeneration;
+  const current = () => generation === state.connectGeneration;
   emit('transport', { mode: 'connecting', label: 'connecting to the 16-lane I2P gateway' });
   let transport = null;
   try {
@@ -183,20 +218,28 @@ export async function connectLive(state, emit, message = {}) {
       if (router.mode !== 'wasm') throw new Error('WebAssembly core is not available');
       wasm = router.module;
     }
+    if (!current()) return false;
     transport = new LiveTransport({
       card: state.card,
       wasm,
       WebSocketClass: state.deps.WebSocketClass ?? globalThis.WebSocket,
       timeoutMs: state.deps.timeoutMs,
-      onControl: (control) => handleGatewayControl(state, emit, control),
-      onAudio: () => playLiveAudio(state, emit),
-      onLaneClosed: () => broadcast(state, emit, 'telemetry'),
-      onClosed: (reason) => fallBackToLoopback(state, emit, `gateway connection lost: ${reason}`),
+      openAttempts: state.deps.openAttempts,
+      retryBaseMs: state.deps.retryBaseMs,
+      onControl: (control) => current() && handleGatewayControl(state, emit, control),
+      onAudio: () => {},
+      onLaneClosed: () => current() && broadcast(state, emit, 'telemetry'),
+      onClosed: (reason) => current() && fallBackToLoopback(state, emit, `gateway connection lost: ${reason}`),
     });
     await transport.open();
   } catch (error) {
     transport?.close();
+    if (!current()) return false;
     fallBackToLoopback(state, emit, error.message, message);
+    return false;
+  }
+  if (!current()) {
+    transport.close();
     return false;
   }
   state.live = transport;
@@ -210,6 +253,7 @@ export async function connectLive(state, emit, message = {}) {
 }
 
 export function disconnectLive(state) {
+  state.connectGeneration += 1;
   stopLiveMedia(state);
   state.live?.close();
   state.live = null;
@@ -249,14 +293,28 @@ function processLiveMessage(state, message, emit) {
     switch (message.type) {
       case 'invite': {
         const invite = message.payload;
-        live.invite(invite.call_id, invite.target_number, invite.verified_caller_id);
+        // The call exists before the INVITE leaves, so a fast RINGING or
+        // ERROR from the gateway is matched to it.
         state.callActive = true;
         state.callId = invite.call_id;
+        state.earlyMedia = false;
+        state.answered = false;
+        try {
+          live.invite(invite.call_id, invite.target_number, invite.verified_caller_id);
+        } catch (error) {
+          state.callActive = false;
+          state.callId = '';
+          throw error;
+        }
         emit('invite-sent', { callId: invite.call_id, verifiedCallerId: invite.verified_caller_id, transport: 'live' });
         broadcast(state, emit, 'telemetry');
         return true;
       }
       case 'dtmf':
+        if (!state.answered) {
+          emit('error', { reason: 'DTMF tones are available after the call is answered' });
+          return true;
+        }
         live.dtmf(message.callId || state.callId, String(message.digit));
         return true;
       case 'bye':
@@ -266,7 +324,8 @@ function processLiveMessage(state, message, emit) {
         }
         return true;
       case 'audio': {
-        if (!state.mediaActive || state.muted) return true;
+        // The microphone opens with the answer, never during early media.
+        if (!state.answered || state.muted) return true;
         const sent = live.sendAudio(message.payload ?? []);
         if (sent && sent.seq % 20 === 0) broadcast(state, emit, 'telemetry');
         return true;

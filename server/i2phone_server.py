@@ -1,6 +1,7 @@
 """I2PHONE/1 authenticated TCP and binary WebSocket voice gateway."""
 import argparse
 import asyncio
+from collections import deque
 from contextlib import suppress
 import json
 import math
@@ -37,22 +38,37 @@ def auth_bytes(auth):
 
 
 class Reorder:
-    """Release consecutive frames immediately. Age out a hole after 150 ms."""
-    def __init__(self, deliver):
+    """Release consecutive frames immediately. Age out a hole after the jitter window."""
+    CAPACITY = 128
+
+    def __init__(self, deliver, window_ms=450):
         self.deliver = deliver
+        self.window_ms = window_ms
         self.expected = 0
         self.frames = {}
         self.timer = None
+        self.duplicates = self.dropped = 0
         self.loop = asyncio.get_running_loop()
 
     def push(self, seq, *frame):
-        # Unwrap around the next sequence, rejecting duplicates and stale packets.
+        # Unwrap around the next sequence. Stale packets include redundant
+        # copies of frames that were already delivered.
         distance = (seq - self.expected) & 0xffffffff
-        if distance >= 0x80000000 or self.expected + distance in self.frames:
+        if distance >= 0x80000000:
             return
-        if len(self.frames) >= 128:
-            self.expire()
-        self.frames[self.expected + distance] = (self.loop.time(), (seq, *frame))
+        abs_seq = self.expected + distance
+        if abs_seq in self.frames:
+            self.duplicates += 1
+            return
+        # The frame that fills the hole is always admitted, so a full buffer
+        # drains instead of losing its base. Otherwise keep the nearest frames.
+        if abs_seq != self.expected and len(self.frames) >= self.CAPACITY:
+            farthest = max(self.frames)
+            self.dropped += 1
+            if abs_seq > farthest:
+                return
+            del self.frames[farthest]
+        self.frames[abs_seq] = (self.loop.time(), (seq, *frame))
         self.drain()
 
     def drain(self):
@@ -65,7 +81,7 @@ class Reorder:
             self.deliver(*args)
         if self.frames:
             first_seen = min(entry[0] for entry in self.frames.values())
-            self.timer = self.loop.call_at(first_seen + 0.150, self.expire)
+            self.timer = self.loop.call_at(first_seen + self.window_ms / 1000.0, self.expire)
 
     def expire(self):
         if self.frames:
@@ -75,6 +91,7 @@ class Reorder:
     def close(self):
         if self.timer:
             self.timer.cancel()
+            self.timer = None
         self.frames.clear()
 
 
@@ -126,27 +143,52 @@ class WebSocket:
 
 
 class Lane:
+    """Outbound queue of one lane. Control frames always leave before audio."""
+    AUDIO_CAPACITY = 128
+
     def __init__(self, transport):
         self.transport = transport
-        self.queue = asyncio.Queue(128)
+        self.control_queue = deque()
+        self.audio_queue = deque()
+        self.dropped_audio = 0
+        self.stopped = False
+        self.wake = asyncio.Event()
 
     def put(self, data):
-        try:
-            self.queue.put_nowait(data)
-        except asyncio.QueueFull:
-            self.stop()
+        if self.stopped:
+            return
+        if data[:1] == b"\x02":
+            # Late audio is worthless: shed the oldest frame, keep the lane.
+            if len(self.audio_queue) >= self.AUDIO_CAPACITY:
+                self.audio_queue.popleft()
+                self.dropped_audio += 1
+            self.audio_queue.append(data)
+        else:
+            self.control_queue.append(data)
+        self.wake.set()
+
+    def purge_audio(self):
+        self.audio_queue.clear()
 
     async def send(self):
         while True:
-            data = await self.queue.get()
-            if data is None:
+            if self.control_queue:
+                data = self.control_queue.popleft()
+            elif self.audio_queue:
+                data = self.audio_queue.popleft()
+            elif self.stopped:
                 return
+            else:
+                self.wake.clear()
+                await self.wake.wait()
+                continue
             await asyncio.wait_for(self.transport.write(data), 10)
 
     def stop(self):
-        if self.queue.full():
-            self.queue.get_nowait()
-        self.queue.put_nowait(None)
+        # Explicit close or the unregistered deadline. Pending control still leaves.
+        self.stopped = True
+        self.audio_queue.clear()
+        self.wake.set()
 
 
 def tone_payload(codec, seq):
@@ -168,19 +210,29 @@ def tone_payload(codec, seq):
 
 
 class Call:
-    def __init__(self, owner, cid, target, codec, peer):
+    def __init__(self, owner, cid, target, codec, peer, redundant=False, window_ms=450):
         self.owner, self.cid, self.target, self.codec, self.peer = owner, cid, target, codec, peer
-        self.answered = False
+        self.redundant, self.window_ms = redundant, window_ms
+        # early_media opens only the SIP to browser direction. answered opens
+        # the microphone path and DTMF.
+        self.early_media = self.answered = self.ended = False
+        self.ringing = None
         self.buffers = {}
-        self.task = None
+        self.task = self.dialog = None
 
     def start_media(self):
-        self.answered = True
+        # Idempotent: an ANSWER after early media keeps the reorder state.
         for member in (self.owner, self.peer):
-            if member:
-                self.buffers[member] = Reorder(lambda *args, m=member: self.route(m, *args))
+            if member and member not in self.buffers:
+                self.buffers[member] = Reorder(lambda *args, m=member: self.route(m, *args), self.window_ms)
+
+    def answer(self):
+        self.answered = True
+        self.start_media()
 
     def route(self, source, seq, timestamp, codec, payload):
+        if self.ended or source.call is not self:
+            return
         if self.peer:
             (self.peer if source is self.owner else self.owner).audio(seq, timestamp, codec, payload)
         elif self.target == "9196":
@@ -199,13 +251,20 @@ class Call:
             await asyncio.sleep(max(0, start + seq * .020 - loop.time()))
 
     def end(self, reason="hangup"):
+        if self.ended:
+            return
+        self.ended = True
         if self.task and self.task is not asyncio.current_task():
             self.task.cancel()
         for buffer in self.buffers.values():
             buffer.close()
+        self.buffers.clear()
         for member in (self.owner, self.peer):
             if member and member.call is self:
                 member.call = None
+                # Audio of the retired call must not trail into the next one.
+                for lane in member.lanes.values():
+                    lane.purge_audio()
                 member.control("BYE", call_id=self.cid, reason=reason)
 
 
@@ -228,10 +287,32 @@ class Session:
             self.lanes[0].put(message(dict(type=kind, **fields)))
 
     def audio(self, seq, timestamp, codec, payload):
-        if self.lanes:
-            ids = sorted(self.lanes)
-            lane = ids[seq % len(ids)]
+        if not self.lanes:
+            return
+        ids = sorted(self.lanes)
+        primary = seq % len(ids)
+        targets = [ids[primary]]
+        if self.call and self.call.redundant and len(ids) >= 2:
+            # The copy travels half the pool away so one stalled lane cannot hold both.
+            targets.append(ids[(primary + len(ids) // 2) % len(ids)])
+        for lane in targets:
             self.lanes[lane].put(AUDIO.pack(2, lane, seq & 0xffffffff, timestamp & 0xffffffff, codec) + payload)
+
+    def sip_audio(self, seq, timestamp, codec, payload):
+        # Checked on every RTP packet: the frame must belong to the SIP dialog
+        # of the current call. An echo, tone or operator call owns no dialog.
+        call = self.call
+        dialog = call.dialog if call else None
+        if (dialog is None or call.peer or not self.sip or dialog is not self.sip.dialog
+                or dialog.get("cancelled") or dialog.get("released")):
+            return
+        if call.answered or call.early_media:
+            self.audio(seq, timestamp, codec, payload)
+
+    def sip_bye(self, dialog):
+        call = self.call
+        if call and call.dialog is dialog:
+            call.end("FreeSWITCH hung up")
 
     async def register(self):
         if len(self.lanes) != LANES:
@@ -246,7 +327,7 @@ class Session:
             if self.gateway.sip_peer:
                 self.sip = SIP(self.gateway.sip_peer, self.gateway.sip_domain,
                                self.record.get("sip_user", self.ext), self.record["sip_password"],
-                               lambda: self.call and self.call.end("FreeSWITCH hung up"), self.audio)
+                               self.sip_bye, self.sip_audio)
                 await self.sip.register()
             self.registered = True
             self.deadline.cancel()
@@ -259,21 +340,31 @@ class Session:
             raise
 
     async def external(self, call, caller):
+        def ringing(early_media=False):
+            if self.call is not call or call.answered:
+                return
+            call.early_media = call.early_media or bool(early_media)
+            if call.ringing != call.early_media:
+                call.ringing = call.early_media
+                self.control("RINGING", call_id=call.cid, early_media=call.early_media)
+
+        sip, dialog = self.sip, call.dialog
         try:
-            await self.sip.invite(call.target, caller, call.codec,
-                                  lambda: self.control("RINGING", call_id=call.cid))
+            # The operator may have hung up before this task first ran: then
+            # no INVITE must leave at all.
+            if self.call is not call or dialog.get("cancelled"):
+                sip.release(dialog)
+                return
+            await sip.invite(call.target, caller, call.codec, ringing, dialog)
             if self.call is call:
-                call.start_media()
+                call.answer()
                 self.control("ANSWER", call_id=call.cid)
+            else:
+                await sip.hangup(dialog)
         except (ValueError, OSError, KeyError, asyncio.TimeoutError) as exc:
             if self.call is call:
                 self.control("ERROR", call_id=call.cid, reason=str(exc))
                 call.end("FreeSWITCH call failed")
-            if self.sip and self.sip.dialog and self.sip.dialog.get("answered"):
-                await self.sip.hangup()
-        finally:
-            if self.sip and self.sip.dialog and not self.sip.dialog.get("answered"):
-                self.sip.release()
 
     async def handle(self, msg):
         kind = msg["type"]
@@ -286,7 +377,7 @@ class Session:
         elif not self.registered:
             raise ValueError("REGISTER required")
         elif kind == "INVITE":
-            if self.call or (self.sip and self.sip.dialog):
+            if self.call:
                 raise ValueError("operator busy")
             target, caller, cid = number(msg["target_number"]), number(msg["verified_caller_id"]), msg["call_id"]
             if not isinstance(cid, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", cid):
@@ -294,24 +385,30 @@ class Session:
             if msg.get("ptime_ms", 20) != 20 or msg.get("lanes", 16) != LANES:
                 raise ValueError("unsupported media parameters")
             codec = ("PCMU", "PCMA").index(msg.get("codec", "PCMU"))
+            redundant = msg.get("redundant_lanes", False)
+            if not isinstance(redundant, bool):
+                raise ValueError("unsupported media parameters")
             peer = self.gateway.operators.get(target)
             if peer and (peer is self or peer.call or not peer.registered):
                 raise ValueError("operator busy")
             if not peer and target not in ("9196", "9197") and not self.sip:
                 raise ValueError("target unavailable")
-            call = self.call = Call(self, cid, target, codec, peer)
+            call = self.call = Call(self, cid, target, codec, peer, redundant, self.gateway.reorder_window_ms)
             if peer:
                 peer.call = call
                 peer.control("INVITE", **{k: v for k, v in msg.items() if k not in ("type", "from_extension")},
                              from_extension=self.ext)
-                self.control("RINGING", call_id=cid)
+                self.control("RINGING", call_id=cid, early_media=False)
             elif target in ("9196", "9197"):
-                self.control("RINGING", call_id=cid)
-                call.start_media()
+                self.control("RINGING", call_id=cid, early_media=False)
+                call.answer()
                 self.control("ANSWER", call_id=cid)
                 if target == "9197":
                     call.task = asyncio.create_task(call.tone())
             else:
+                # The dialog is bound to the call before anything is scheduled,
+                # so a BYE that follows immediately finds it and cancels it.
+                call.dialog = self.sip.dialog_for(target)
                 # A pending SIP INVITE must receive its final response even after CANCEL.
                 asyncio.create_task(self.external(call, caller))
         else:
@@ -320,8 +417,10 @@ class Session:
                 raise ValueError("unknown call")
             if kind in ("RINGING", "ANSWER") and call.peer is self and not call.answered:
                 if kind == "ANSWER":
-                    call.start_media()
-                call.owner.control(kind, call_id=call.cid)
+                    call.answer()
+                    call.owner.control(kind, call_id=call.cid)
+                else:
+                    call.owner.control(kind, call_id=call.cid, early_media=False)
             elif kind == "DTMF" and call.answered:
                 digit = msg.get("digit")
                 if not isinstance(digit, str) or not re.fullmatch(r"[0-9A-D*#]", digit):
@@ -333,8 +432,8 @@ class Session:
                     await self.sip.dtmf(digit)
             elif kind == "BYE":
                 call.end()
-                if self.sip:
-                    await self.sip.hangup()
+                if self.sip and call.dialog:
+                    await self.sip.hangup(call.dialog)
             else:
                 raise ValueError("unexpected call control")
 
@@ -355,8 +454,9 @@ class Session:
 
 
 class Gateway:
-    def __init__(self, registry, server_b32, sip_peer=None, sip_domain=None):
+    def __init__(self, registry, server_b32, sip_peer=None, sip_domain=None, reorder_window_ms=450):
         self.registry, self.b32, self.sip_peer, self.sip_domain = registry, server_b32, sip_peer, sip_domain
+        self.reorder_window_ms = reorder_window_ms
         self.nonces, self.sessions, self.operators = {}, {}, {}
         self.last_prune = 0
 
@@ -419,9 +519,11 @@ class Gateway:
                         _, stripe, seq, stamp, codec = AUDIO.unpack_from(body)
                         if stripe != index or codec not in (0, 1):
                             raise ValueError("invalid audio lane or codec")
+                        # Microphone audio is accepted only for the answered, current call.
                         call = session.call
-                        if call and call.answered and call.codec == codec:
-                            call.buffers[session].push(seq, stamp, codec, body[AUDIO.size:])
+                        buffer = call.buffers.get(session) if call and call.answered and call.codec == codec else None
+                        if buffer:
+                            buffer.push(seq, stamp, codec, body[AUDIO.size:])
                     else:
                         raise ValueError("unexpected frame on lane")
             tasks = [asyncio.create_task(consume()), asyncio.create_task(lane.send())]
@@ -459,12 +561,14 @@ async def main():
     parser.add_argument("--sip-host")
     parser.add_argument("--sip-port", type=int, default=5060)
     parser.add_argument("--sip-domain")
+    parser.add_argument("--reorder-window-ms", type=int, default=450,
+                        help="how long a missing audio frame is awaited before playout skips it")
     args = parser.parse_args()
     if not re.fullmatch("[a-z2-7]{52}\\.b32\\.i2p", args.server_b32):
         parser.error("invalid --server-b32")
     gateway = Gateway(args.authorized_cards, args.server_b32,
                       (args.sip_host, args.sip_port) if args.sip_host else None,
-                      args.sip_domain or args.sip_host)
+                      args.sip_domain or args.sip_host, args.reorder_window_ms)
     async with await asyncio.start_server(gateway.tcp, args.bind, args.port) as tcp:
         async with serve(gateway.ws, args.bind, args.ws_port, compression=None, max_size=65536):
             await tcp.serve_forever()

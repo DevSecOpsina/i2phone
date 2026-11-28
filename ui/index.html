@@ -26,160 +26,133 @@
   <main id="main" class="page-shell">
     <section id="onboarding" class="panel onboarding" aria-labelledby="onboarding-title">
       <div class="panel-heading">
-        <p class="eyebrow">Step 1 of 1</p>
-        <h2 id="onboarding-title">Insert your virtual phone card</h2>
+        <p class="eyebrow">Get started</p>
+        <h2 id="onboarding-title">Open your phone</h2>
       </div>
-      <p class="prompt">Insert your virtual phone card (<code>usercard.txt</code>) or enter card code</p>
+      <p class="prompt">Add your virtual phone card to start calling. Nothing to sign up for and nothing to remember.</p>
 
       <form id="onboarding-form" novalidate>
         <div class="field-grid">
           <div class="field field-wide">
             <span class="field-label" id="drop-label">Virtual phone card file</span>
             <div id="card-drop-zone" class="drop-zone" role="button" tabindex="0" aria-labelledby="drop-label" aria-describedby="drop-help">
-              <input type="file" id="card-file" accept=".txt,text/plain" aria-label="Choose usercard.txt file">
-              <p id="drop-help">Drag and drop <code>usercard.txt</code> here, or use the file picker.</p>
+              <input type="file" id="card-file" name="cardFile" accept=".txt,text/plain" aria-label="Choose usercard.txt file">
+              <p id="drop-help">Drag and drop <code>usercard.txt</code> here, or choose the file button. Your phone opens right away.</p>
             </div>
           </div>
 
           <div class="field field-wide">
             <label for="card-code">Card code</label>
-            <textarea id="card-code" rows="3" spellcheck="false" placeholder="I2CARD2-... or I2CARD1-..." aria-describedby="card-code-help"></textarea>
-            <p class="field-help" id="card-code-help">Paste the single-line encrypted <code>I2CARD2-...</code> (or legacy <code>I2CARD1-...</code>) code from your card.</p>
-          </div>
-
-          <div class="field">
-            <label for="card-pin">Card PIN / unlock key</label>
-            <input type="password" id="card-pin" autocomplete="off" placeholder="Required for PIN-encrypted I2CARD2 cards" aria-describedby="card-pin-help">
-            <p class="field-help" id="card-pin-help">Leave blank for self-contained demo cards; never stored in plaintext.</p>
-          </div>
-
-          <div class="field">
-            <label for="vault-passphrase">Vault passphrase</label>
-            <input type="password" id="vault-passphrase" minlength="8" autocomplete="new-password" required aria-describedby="passphrase-help">
-            <p class="field-help" id="passphrase-help">At least 8 characters. The passphrase never leaves this browser.</p>
-          </div>
-
-          <div class="field">
-            <label for="profile-select">Existing encrypted profile</label>
-            <select id="profile-select" aria-describedby="profile-help">
-              <option value="">No profile selected</option>
-            </select>
-            <p class="field-help" id="profile-help">Unlock a profile saved in the local OPFS vault.</p>
+            <textarea id="card-code" name="cardCode" rows="4" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Paste I2CARD2-... card code here" aria-describedby="card-code-help"></textarea>
+            <p class="field-help" id="card-code-help">Use the one-line code from your card. It stays on this device.</p>
           </div>
         </div>
 
-        <div class="button-row">
-          <button type="button" id="demo-card-button" class="button button-secondary">Load built-in demo card</button>
-          <button type="button" id="unlock-profile-button" class="button button-secondary">Unlock selected profile</button>
-          <button type="submit" id="import-card-button" class="button button-primary">Import card and save profile</button>
+        <div class="button-row onboarding-actions">
+          <button type="submit" id="import-card-button" class="button button-primary">Open Phone</button>
+          <button type="button" id="demo-card-button" class="button button-secondary">Try demo card</button>
         </div>
         <p id="onboarding-status" class="status-line" role="status" aria-live="polite"></p>
       </form>
     </section>
 
     <section id="console" class="console" aria-labelledby="console-title" hidden>
-      <div class="panel-heading console-heading">
-        <div>
-          <p class="eyebrow">Step 2 of 2</p>
-          <h2 id="console-title">Softphone console</h2>
+      <div class="console-heading" aria-labelledby="console-title">
+        <div class="status-block">
+          <p class="eyebrow">Softphone</p>
+          <h2 id="console-title">Phone</h2>
+          <p id="call-status" class="status-badge" role="status" aria-live="polite">Ready</p>
+          <p id="status-detail" class="status-detail" role="status" aria-live="polite"></p>
         </div>
-        <button type="button" id="lock-profile-button" class="button button-ghost">Lock profile</button>
+        <div class="console-actions">
+          <span id="operator-extension" class="operator-badge">Ext 1001</span>
+          <button type="button" id="lock-profile-button" class="button button-ghost">Change card</button>
+        </div>
       </div>
 
       <div class="console-grid">
-        <section class="panel" aria-labelledby="identity-title">
-          <h3 id="identity-title">Outbound identity</h3>
-          <div class="field">
+        <section class="panel dialer-panel" aria-labelledby="dialer-title">
+          <h3 id="dialer-title">Dialer</h3>
+          <div class="field caller-field">
             <label for="verified-caller-id">Your verified phone number*</label>
-            <input type="tel" id="verified-caller-id" required autocomplete="tel" placeholder="+15550100000" aria-describedby="verified-caller-id-help">
+            <input type="tel" id="verified-caller-id" name="verifiedCallerId" required autocomplete="tel" inputmode="tel" placeholder="+15550100000" aria-describedby="verified-caller-id-help">
             <p class="field-help" id="verified-caller-id-help">Passed to FreeSWITCH and sent to the SIP provider as your outbound Caller ID during testing</p>
           </div>
-          <dl class="identity-facts">
-            <dt>Operator extension</dt>
-            <dd id="operator-extension">-</dd>
-            <dt>Card identifier</dt>
-            <dd id="card-id">-</dd>
-            <dt>Vault status</dt>
-            <dd id="vault-status">Locked</dd>
-          </dl>
-        </section>
 
-        <section class="panel" aria-labelledby="server-title">
-          <h3 id="server-title">Derived I2P server</h3>
-          <p class="field-help">Computed from the card destination with SHA-256 and lowercase Base32.</p>
-          <output id="server-b32" class="mono break-all" aria-label="Derived server I2P address">-</output>
-          <dl class="identity-facts">
-            <dt>Active tunnel pool</dt>
-            <dd id="tunnel-pool">16 in / 16 out</dd>
-            <dt>Tunnel length</dt>
-            <dd id="tunnel-length">1 hop</dd>
-            <dt>Router mode</dt>
-            <dd id="router-mode">Loading</dd>
-            <dt>Transport</dt>
-            <dd id="transport-mode">Connecting</dd>
-          </dl>
-        </section>
-
-        <section class="panel lane-panel" aria-labelledby="lanes-title">
-          <div class="panel-heading">
-            <h3 id="lanes-title">16-Lane I2P Parallel Stream Matrix</h3>
-            <p id="lane-summary" class="field-help">16 lanes ready - 0 frames striped</p>
+          <div class="dial-display">
+            <label for="target-number" class="visually-hidden">Phone number to dial</label>
+            <input type="tel" id="target-number" name="targetNumber" inputmode="tel" autocomplete="tel" placeholder="Enter phone number" aria-describedby="target-help">
+            <button type="button" id="backspace-button" class="backspace" aria-label="Delete last digit">⌫</button>
           </div>
-          <div id="lane-matrix" class="lane-matrix" aria-label="Sixteen I2P stream lanes"></div>
-        </section>
+          <p class="field-help" id="target-help">Type a number or tap the keys. During a call, the keys send DTMF tones.</p>
 
-        <section class="panel" aria-labelledby="dialer-title">
-          <h3 id="dialer-title">Dialpad</h3>
-          <div class="field">
-            <label for="target-number">Target phone number or extension</label>
-            <input type="tel" id="target-number" inputmode="tel" autocomplete="tel" placeholder="049301234567" aria-describedby="target-help">
-            <p class="field-help" id="target-help">The number to call through the I2P FreeSWITCH bridge.</p>
-          </div>
           <div id="dialpad" class="dialpad" aria-label="Dialpad">
-            <button type="button" class="key" data-digit="1">1</button>
-            <button type="button" class="key" data-digit="2">2</button>
-            <button type="button" class="key" data-digit="3">3</button>
-            <button type="button" class="key" data-digit="4">4</button>
-            <button type="button" class="key" data-digit="5">5</button>
-            <button type="button" class="key" data-digit="6">6</button>
-            <button type="button" class="key" data-digit="7">7</button>
-            <button type="button" class="key" data-digit="8">8</button>
-            <button type="button" class="key" data-digit="9">9</button>
-            <button type="button" class="key" data-digit="*">*</button>
-            <button type="button" class="key" data-digit="0">0</button>
-            <button type="button" class="key" data-digit="#">#</button>
-            <button type="button" class="key key-wide" data-digit="+">+</button>
+            <button type="button" class="key" data-digit="1" aria-label="1"><span class="key-main">1</span></button>
+            <button type="button" class="key" data-digit="2" aria-label="2 ABC"><span class="key-main">2</span><span class="key-sub">ABC</span></button>
+            <button type="button" class="key" data-digit="3" aria-label="3 DEF"><span class="key-main">3</span><span class="key-sub">DEF</span></button>
+            <button type="button" class="key" data-digit="4" aria-label="4 GHI"><span class="key-main">4</span><span class="key-sub">GHI</span></button>
+            <button type="button" class="key" data-digit="5" aria-label="5 JKL"><span class="key-main">5</span><span class="key-sub">JKL</span></button>
+            <button type="button" class="key" data-digit="6" aria-label="6 MNO"><span class="key-main">6</span><span class="key-sub">MNO</span></button>
+            <button type="button" class="key" data-digit="7" aria-label="7 PQRS"><span class="key-main">7</span><span class="key-sub">PQRS</span></button>
+            <button type="button" class="key" data-digit="8" aria-label="8 TUV"><span class="key-main">8</span><span class="key-sub">TUV</span></button>
+            <button type="button" class="key" data-digit="9" aria-label="9 WXYZ"><span class="key-main">9</span><span class="key-sub">WXYZ</span></button>
+            <button type="button" class="key" data-digit="*" aria-label="Star"><span class="key-main">*</span></button>
+            <button type="button" class="key" data-digit="0" data-plus aria-label="0, hold for plus"><span class="key-main">0</span><span class="key-sub">+</span></button>
+            <button type="button" class="key" data-digit="#" aria-label="Hash"><span class="key-main">#</span></button>
           </div>
+
           <div class="button-row call-controls">
-            <button type="button" id="call-button" class="button button-primary">Call</button>
-            <button type="button" id="hangup-button" class="button button-danger" disabled>Hangup</button>
-            <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false">Mute microphone</button>
+            <button type="button" id="call-button" class="button button-call">Call</button>
+            <button type="button" id="hangup-button" class="button button-hangup" disabled>Hang Up</button>
+            <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false">Mute</button>
           </div>
+        </section>
 
-          <div id="dtmf-section" class="dtmf-section" hidden>
-            <h4 id="dtmf-title">DTMF tones</h4>
-            <div id="dtmf-pad" class="dialpad dtmf-pad" aria-labelledby="dtmf-title">
-              <button type="button" class="key" data-dtmf="1">1</button>
-              <button type="button" class="key" data-dtmf="2">2</button>
-              <button type="button" class="key" data-dtmf="3">3</button>
-              <button type="button" class="key" data-dtmf="4">4</button>
-              <button type="button" class="key" data-dtmf="5">5</button>
-              <button type="button" class="key" data-dtmf="6">6</button>
-              <button type="button" class="key" data-dtmf="7">7</button>
-              <button type="button" class="key" data-dtmf="8">8</button>
-              <button type="button" class="key" data-dtmf="9">9</button>
-              <button type="button" class="key" data-dtmf="*">*</button>
-              <button type="button" class="key" data-dtmf="0">0</button>
-              <button type="button" class="key" data-dtmf="#">#</button>
-            </div>
-          </div>
-
-          <button type="button" id="export-vault-button" class="button button-ghost export-button">Export encrypted profile backup (.i2vault)</button>
+        <section class="panel recent-panel" aria-labelledby="recent-title">
+          <h3 id="recent-title">Recent Calls</h3>
+          <ol id="recent-calls" class="recent-list" aria-label="Recent calls"></ol>
         </section>
       </div>
 
-      <p id="call-status" class="status-line" role="status" aria-live="polite">Ready.</p>
-      <p id="jitter-status" class="status-line" aria-live="polite">Jitter buffer: idle.</p>
+      <details class="tech-details">
+        <summary>Connection details</summary>
+        <div class="tech-grid">
+          <section class="panel" aria-labelledby="identity-title">
+            <h3 id="identity-title">Card and identity</h3>
+            <dl class="identity-facts">
+              <dt>Card identifier</dt>
+              <dd id="card-id">-</dd>
+              <dt>Vault status</dt>
+              <dd id="vault-status">Unlocked</dd>
+            </dl>
+          </section>
+
+          <section class="panel" aria-labelledby="server-title">
+            <h3 id="server-title">Connection</h3>
+            <p class="field-help">Computed from the card destination with SHA-256 and lowercase Base32.</p>
+            <output id="server-b32" class="mono break-all" aria-label="Derived server I2P address">-</output>
+            <dl class="identity-facts">
+              <dt>Active tunnel pool</dt>
+              <dd id="tunnel-pool">16 in / 16 out</dd>
+              <dt>Tunnel length</dt>
+              <dd id="tunnel-length">1 hop</dd>
+              <dt>Router mode</dt>
+              <dd id="router-mode">Loading</dd>
+              <dt>Transport</dt>
+              <dd id="transport-mode">Connecting</dd>
+            </dl>
+          </section>
+
+          <section class="panel lane-panel" aria-labelledby="lanes-title">
+            <div class="panel-heading">
+              <h3 id="lanes-title">16-Lane I2P Parallel Stream Matrix</h3>
+              <p id="lane-summary" class="field-help">16 lanes ready - 0 frames striped</p>
+            </div>
+            <div id="lane-matrix" class="lane-matrix" aria-label="Sixteen I2P stream lanes"></div>
+            <p id="jitter-status" class="status-line" aria-live="polite">Jitter buffer: idle.</p>
+          </section>
+        </div>
+      </details>
     </section>
   </main>
 

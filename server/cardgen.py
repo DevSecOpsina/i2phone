@@ -317,6 +317,10 @@ def provision(registry, output, card, sip_user=None, pin=None, sealed=False):
                     updated = True
             if existing_is_v1 and (pin is not None or sealed):
                 updated = True
+            # A card kept under another envelope is rewritten: PIN-encrypted to
+            # sealed (the PIN only opens the old file), or sealed to PIN.
+            if not existing_is_v1 and card_requires_pin(raw_existing) != (pin is not None and not sealed):
+                updated = True
             card = validate(merged)
         record = dict(client_pubkey_hex=card["client_ed25519_pubkey_hex"], sip_user=sip_user or ext,
                       sip_password=card["sip_password"], card_id=card["card_id"])

@@ -4,6 +4,8 @@
 const BIAS = 132;
 const CLIP = 32635;
 const FRAME_SAMPLES = 160;
+// 640 ms of playback: room for the burst released when a stalled lane recovers.
+const PLAYBACK_FRAMES = 32;
 
 function linearToMuLaw(sample) {
   let value = Math.max(-32768, Math.min(32767, Math.round(sample * 32767)));
@@ -40,10 +42,11 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
     this.frame = new Float32Array(FRAME_SAMPLES);
     this.frameIndex = 0;
     this.timestampSamples = 0;
-    // Sample FIFO: 20 ms frames do not align with the 128-sample render quantum.
-    this.playback = new Float32Array(FRAME_SAMPLES * 12);
-    this.playbackRead = 0;
-    this.playbackLength = 0;
+    // Frame FIFO read sample by sample: 20 ms frames do not align with the
+    // 128-sample render quantum.
+    this.playback = [];
+    this.playbackOffset = 0;
+    this.droppedFrames = 0;
     this.port.onmessage = (event) => {
       const message = event.data;
       if (message?.type === 'mute') this.muted = Boolean(message.muted);
@@ -55,17 +58,19 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
 
   // Live frames are Float32 PCM from the Rust engine; loopback frames are mu-law bytes.
   enqueue(frame) {
-    const pcm = frame instanceof Float32Array;
-    const size = this.playback.length;
-    for (let i = 0; i < frame.length; i += 1) {
-      if (this.playbackLength === size) {
-        // Overflow drops the oldest sample to bound latency.
-        this.playbackRead = (this.playbackRead + 1) % size;
-        this.playbackLength -= 1;
-      }
-      this.playback[(this.playbackRead + this.playbackLength) % size] = pcm ? frame[i] : muLawToLinear(frame[i]);
-      this.playbackLength += 1;
+    let samples = frame;
+    if (!(frame instanceof Float32Array)) {
+      samples = new Float32Array(frame.length);
+      for (let i = 0; i < frame.length; i += 1) samples[i] = muLawToLinear(frame[i]);
     }
+    if (samples.length === 0) return;
+    if (this.playback.length === PLAYBACK_FRAMES) {
+      // Overflow drops the whole oldest frame, never a slice of one.
+      this.playback.shift();
+      this.playbackOffset = 0;
+      this.droppedFrames += 1;
+    }
+    this.playback.push(samples);
   }
 
   process(inputs, outputs) {
@@ -92,12 +97,16 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
     }
     if (output) {
       for (let i = 0; i < output.length; i += 1) {
-        if (this.playbackLength === 0) {
+        const current = this.playback[0];
+        if (current === undefined) {
           output[i] = 0;
         } else {
-          output[i] = this.playback[this.playbackRead];
-          this.playbackRead = (this.playbackRead + 1) % this.playback.length;
-          this.playbackLength -= 1;
+          output[i] = current[this.playbackOffset];
+          this.playbackOffset += 1;
+          if (this.playbackOffset === current.length) {
+            this.playback.shift();
+            this.playbackOffset = 0;
+          }
         }
       }
     }

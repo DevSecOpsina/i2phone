@@ -90,6 +90,10 @@ server {{
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
+        # Voice lanes are small periodic frames: relay each one immediately.
+        proxy_buffering off;
+        proxy_request_buffering off;
+        tcp_nodelay on;
     }}
 
     location / {{

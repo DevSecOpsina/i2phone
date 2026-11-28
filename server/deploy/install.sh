@@ -18,7 +18,13 @@ done
 python3 deploy/open_ports.py
 venv/bin/python deploy/configure_pbx.py
 venv/bin/python deploy/configure_nginx.py
-if [[ -f i2phone-forwarder.new ]]; then mv -f i2phone-forwarder.new i2phone-forwarder; fi
+# The unit runs as the i2phone user: the binary must be world-executable.
+# Separate commands: a failed install must abort the deployment, not be skipped.
+if [[ -f i2phone-forwarder.new ]]; then
+    install -m 755 -o root -g root i2phone-forwarder.new i2phone-forwarder
+    rm -f i2phone-forwarder.new
+fi
+if [[ -f i2phone-forwarder ]]; then chmod 755 i2phone-forwarder; fi
 install -m644 deploy/{i2phone-server,i2phone-forwarder}.service /etc/systemd/system/
 cat > /etc/i2phone/forwarder.env <<CONFIG
 FORWARDER_HOST=$DOMAIN
@@ -26,6 +32,12 @@ ALLOWED_ORIGINS="--origin https://gluckdev.github.io --origin https://$DOMAIN --
 CONFIG
 systemctl daemon-reload
 systemctl enable i2phone-server i2phone-forwarder nginx
+systemctl reset-failed i2phone-forwarder 2>/dev/null || true
 systemctl restart i2phone-server i2phone-forwarder
-systemctl is-active freeswitch i2phone-i2pd i2phone-server i2phone-forwarder nginx
+# A unit that cannot exec fails a few milliseconds after the restart returns.
+sleep 1
+# Every unit is checked on its own, so one inactive unit cannot hide behind the others.
+for unit in freeswitch i2phone-i2pd i2phone-server i2phone-forwarder nginx; do
+    systemctl is-active --quiet "$unit" || { echo "service not active: $unit" >&2; exit 1; }
+done
 curl -fsS --retry 20 --retry-delay 3 --retry-all-errors "https://$DOMAIN/snapshot.tar.gz" | sha256sum

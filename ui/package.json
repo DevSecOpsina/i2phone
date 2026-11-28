@@ -25,6 +25,7 @@
     "vault.js",
     "demo-card.js",
     "wasm-loader.js",
+    "session.js",
     "live-transport.js",
     "call-controller.js",
     "build.mjs",

@@ -9,10 +9,10 @@
 | Layer | Files | Responsibility |
 | --- | --- | --- |
 | Rust core | `wasm-core/` | Authoritative card parser, vault, Ed25519 lane authentication, G.711 codecs, and the 16-lane `SoftphoneEngine` (WebAssembly) |
-| Onboarding and console | `ui/index.html`, `ui/app.js`, `ui/styles.css` | Card import, OPFS unlock, verified Caller ID field, dialpad, lane matrix |
+| Onboarding and console | `ui/index.html`, `ui/app.js`, `ui/styles.css` | Card import from the file or its code, softphone console with verified Caller ID field and dialpad, collapsed connection details |
 | Protocol core | `ui/protocol.js`, `ui/encoding.js`, `ui/hash.js` | Card parsing, `.b32.i2p` derivation, control and audio frames, jitter buffer |
 | Cryptography | `ui/crypto.js` | Argon2id, BLAKE2b, ChaCha20, HChaCha20, Poly1305, XChaCha20-Poly1305 |
-| Vault | `ui/vault.js` | Encrypted envelope format and OPFS persistence |
+| Device storage | `ui/vault.js`, `ui/session.js` | OPFS ciphertext under a non-extractable WebCrypto key in IndexedDB; per-card profile names and recent calls |
 | Media worker | `ui/worker.js` | Drives the live transport, or simulates lanes in the loopback preview; telemetry |
 | Live transport | `ui/live-transport.js` | 16 forwarder WebSockets, per-lane frame reassembly, and the `SoftphoneEngine` calls |
 | Audio thread | `ui/audio-worklet.js` | 8 kHz μ-law capture and playback ring buffer |
@@ -26,7 +26,7 @@
 flowchart LR
     subgraph Browser["Local browser origin"]
         UI["Softphone UI<br/>index.html + app.js"]
-        Vault["Encrypted OPFS vault<br/>Argon2id + XChaCha20-Poly1305"]
+        Vault["Device storage<br/>OPFS ciphertext, non-extractable AES-GCM key"]
         Worker["Dedicated Worker<br/>16-lane striping and signaling"]
         Audio["AudioWorklet<br/>8 kHz PCMU, 160-byte frames"]
         Router["I2P router<br/>Rust/WASM Emissary + JS fallback"]
@@ -64,8 +64,12 @@ Insert your virtual phone card (`usercard.txt`) or enter card code. A card conta
 
 1. Open the built UI or the deployed Pages site.
 2. Drop `usercard.txt` onto the card area, choose it with the file picker, paste the `I2CARD2-...` (or legacy `I2CARD1-...`) code, or choose **Load built-in demo card**.
-3. Enter a passphrase of at least 8 characters and select **Import card and save profile**. The encrypted envelope is stored in OPFS; no plaintext card data is written to disk.
-4. On later visits, select the profile and choose **Unlock selected profile** with the same passphrase.
+3. That is all. The softphone asks for no passphrase and no PIN: the card file, or the code inside it, is the whole credential. Live cards are sealed `I2PHONE-CARD-V2` envelopes (`mode=0x00`), so the gateway address and the keys never appear in plaintext in the file.
+4. On later visits the saved card opens the console directly.
+
+### Console layout
+
+The console follows the plain layout of a desktop softphone such as Zoiper 5: the number field and dialpad, the call, hangup, and mute buttons, the call status line, and the required **Your verified phone number*** field. Everything a caller does not need while dialing (the derived `.b32.i2p` address, tunnel pool and length, router and transport mode, the 16-lane matrix, and the jitter counters) is collapsed under **connection details** and can be opened for diagnostics.
 
 The card parser verifies `server_b32` when present and rejects non-canonical card codes, so a modified destination cannot silently reroute your calls.
 
@@ -91,15 +95,14 @@ Every outbound `INVITE` includes the exact field value as `verified_caller_id`:
 
 ## 16-lane parallel I2P streaming
 
-Each session opens lanes `0..15` with an Ed25519-signed `AUTH` frame. Control messages use lane 0; audio frames are binary frames containing the lane id, sequence number, timestamp, codec id, and a 160-byte μ-law payload. Sequence `n` is striped to lane `n % 16`, and the receiver reorders frames inside a 150 ms jitter window. The matrix in the console shows each lane's state, packet counter, byte counter, RTT, and jitter-buffer occupancy.
+Each session opens lanes `0..15` with an Ed25519-signed `AUTH` frame. Control messages use lane 0; audio frames are binary frames containing the lane id, sequence number, timestamp, codec id, and a 160-byte μ-law payload. Sequence `n` is striped to lane `n % 16` and, with `redundant_lanes`, mirrored on the lane half the pool away; the receiver reorders frames inside a 450 ms jitter window and plays each sequence once. The matrix in the console shows each lane's state, packet counter, byte counter, RTT, and jitter-buffer occupancy.
 
 ## Onboarding flow
 
-1. The user supplies a `usercard.txt` file, a `I2CARD1-...` code, or the built-in demo card.
-2. `parseUserCard()` normalizes fields and verifies `server_b32` against SHA-256 of the raw Destination bytes.
-3. `encryptProfile()` derives an Argon2id key from the passphrase and seals the profile with XChaCha20-Poly1305.
-4. `saveVaultProfile()` writes the envelope to OPFS and updates the profile index.
-5. Unlocking reverses the process, pre-fills the verified Caller ID, opens the console, and starts the worker.
+1. The user supplies a `usercard.txt` file, an `I2CARD2-...` code (or a legacy `I2CARD1-...` code), or the built-in demo card. Nothing else is asked: there is no passphrase or PIN prompt.
+2. `parseUserCard()` opens the sealed envelope, normalizes fields, and verifies `server_b32` against SHA-256 of the raw Destination bytes. When the WebAssembly core is loaded, `parse_usercard` repeats the check, including the Ed25519 keypair.
+3. The card and the verified Caller ID are sealed with AES-256-GCM under a non-extractable WebCrypto device key held in IndexedDB and written as ciphertext to the browser's origin-private storage (OPFS), so the next visit needs no new import. Nothing about the card is stored in `localStorage`; **Change card** deletes the saved profile and that card's recent calls.
+4. The console opens with the verified Caller ID pre-filled, and the worker starts the transport.
 
 ## Signaling flow
 
@@ -124,7 +127,8 @@ The browser gate in `ui/call-controller.js` refuses to build an `INVITE` when **
 - `codec_id = 1` is G.711 A-law (`PCMA`), 8000 Hz mono.
 - A 20 ms frame contains 160 payload bytes.
 - Outbound sequence numbers increase from zero; lane assignment is `seq % active_lanes`.
-- The receiver reorders frames by sequence number inside a 150 ms window before feeding the AudioWorklet playback ring.
+- The receiver reorders frames by sequence number inside a 450 ms window (64 frames in the browser, 128 at the gateway) before feeding the AudioWorklet playback ring, which holds 32 frames and drops whole oldest frames on overflow.
+- Live calls negotiate `redundant_lanes`: every frame is also sent on the writable lane half the pool away, so one stalled lane does not create a hole. A frame is encoded only when a lane is open and has at most 16 KiB queued.
 
 ## 16-lane telemetry
 
@@ -133,7 +137,8 @@ The worker keeps one statistics record per lane:
 - `frames` and `bytes` striped through the lane.
 - `lastSeq`, the most recently assigned sequence number.
 - `rttMs`, the `AUTH` to `AUTH_OK` round trip of the lane in live mode, or simulated loopback timing.
-- `jitterFill`, the occupancy of the 150 ms reorder window.
+- `jitterFill`, the occupancy of the reorder buffer (450 ms and 64 frames in live mode, 150 ms in the loopback preview).
+- In live mode the jitter line reports the engine counters unchanged: `reordered` (recovered out-of-order arrivals), `lost` (holes that playout skipped), and `dropped` (stale, conflicting, or overflowing frames). Redundant copies count as none of these.
 - `state`, one of `idle`, `healthy`, `busy`, or `degraded`.
 
 The console renders these values in a 16-cell matrix and reports the active tunnel pool as `16 in / 16 out`.
@@ -145,6 +150,8 @@ The browser creates an `AudioContext` at 8000 Hz and loads the `i2phone-audio` p
 ## Transport and router fallback
 
 After a profile is unlocked the worker tries the live transport: it opens one binary WebSocket per lane to the card's `forwarder_url` with the subprotocol `i2phone.v1.<forwarder_capability>`, sends the Ed25519-signed `AUTH` frame produced by `SoftphoneEngine.auth_frame(lane)`, and passes each `AUTH_OK` to `accept_auth_ok`. When all 16 lanes are authenticated it sends `REGISTER` on lane 0 and reports **live 16-lane I2P gateway** once the gateway answers `REGISTERED`. `INVITE` (with `verified_caller_id`), `DTMF`, and `BYE` then travel on lane 0, and `0x02` audio frames are striped over the lane sockets and reordered by the engine's jitter buffer. The forwarder relays raw bytes, so the client reassembles length-prefixed frames per lane.
+
+A lane socket that fails before `AUTH_OK` is reopened with backoff (three attempts) before the transport gives up. `RINGING` with `early_media: true` starts playout immediately so ringback and announcements are audible; the microphone path and the DTMF pad open on `ANSWER`, which keeps the running jitter buffer.
 
 If the WebAssembly package is missing, a socket fails (offline preview, the demo card's `.invalid` endpoint, an origin the forwarder does not allow, or an untrusted certificate), the gateway rejects a lane, or registration does not complete in time, the worker reports **loopback fallback** with the reason and keeps the console usable as a local preview. Loopback frames never leave the browser.
 

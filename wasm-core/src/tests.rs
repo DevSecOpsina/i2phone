@@ -225,3 +225,33 @@ fn v2_pin_encrypted_card_decrypts_only_with_correct_pin() {
     assert_eq!(view["operator_extension"], "1001");
     assert_eq!(view["default_verified_caller_id"], "+15550100000");
 }
+
+#[test]
+fn engine_reports_the_wan_jitter_budget_and_refuses_lanes_that_cannot_write() {
+    let mut engine = crate::lanes::SoftphoneEngine::from_card(&card()).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&engine.telemetry_json()).unwrap();
+    assert_eq!(report["max_buffered_frames"], 64);
+    assert_eq!(report["jitter_window_ms"], 450);
+    for counter in [
+        "reordered_frames",
+        "lost_frames",
+        "dropped_frames",
+        "queued_frames",
+    ] {
+        assert_eq!(report[counter], 0, "{counter}");
+    }
+    assert_eq!(report["redundant_lanes"], false);
+    // No lane is authenticated yet: nothing is encoded and no sequence is used.
+    assert_eq!(engine.next_audio_lane(u16::MAX), None);
+    assert!(
+        engine
+            .encode_audio_on_lanes(&[0.; 160], u16::MAX)
+            .unwrap()
+            .is_empty()
+    );
+    engine.skip_audio_frame();
+    engine.set_redundant_lanes(true);
+    let report: serde_json::Value = serde_json::from_str(&engine.telemetry_json()).unwrap();
+    assert_eq!(report["next_sequence"], 0);
+    assert_eq!(report["redundant_lanes"], true);
+}

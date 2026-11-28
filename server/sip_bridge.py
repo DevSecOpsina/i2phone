@@ -47,6 +47,24 @@ def digest_auth(challenge, user, password, method, uri):
     return "Digest " + ", ".join(f'{k}="{v}"' for k, v in items.items()) + extras
 
 
+def parse_sdp_audio(body, payload_type):
+    """Return the (IPv4, port) audio endpoint of an SDP answer, or None when it is absent or unusable."""
+    try:
+        sdp = bytes(body).decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    address = re.search(r"(?m)^c=IN IP4 ([0-9.]+)\s*$", sdp)
+    audio = re.search(r"(?m)^m=audio (\d+) RTP/AVP ([0-9 ]+)\s*$", sdp)
+    if not address or not audio or str(payload_type) not in audio[2].split():
+        return None
+    if not 1 <= int(audio[1]) <= 65535 or re.search(r"(?m)^a=inactive\s*$", sdp):
+        return None
+    try:
+        return str(ipaddress.IPv4Address(address[1])), int(audio[1])
+    except ValueError:
+        return None
+
+
 class Media(asyncio.DatagramProtocol):
     def __init__(self, codec, receive):
         self.codec = codec
@@ -157,24 +175,26 @@ class SIP:
                 method = lines[0].split()[0]
                 if method == "ACK":
                     continue
-                match = self.dialog and headers["call-id"] == self.dialog["id"]
+                dialog = self.dialog
+                match = dialog and headers["call-id"] == dialog["id"]
                 status = "200 OK" if method in ("OPTIONS", "NOTIFY") or (match and method == "BYE") else "481 Call Does Not Exist"
                 response = [f"SIP/2.0 {status}"] + [f"{h}: {headers[h.lower()]}" for h in
                                                     ("Via", "From", "To", "Call-ID", "CSeq")]
                 self.writer.write(("\r\n".join(response) + "\r\nContent-Length: 0\r\n\r\n").encode())
                 if method == "BYE" and match:
-                    self.release()
-                    self.on_bye()
+                    self.release(dialog)
+                    self.on_bye(dialog)
         except (OSError, ValueError, KeyError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
             pass
         finally:
             for queue in self.pending.values():
                 queue.put_nowait((503, {}, b""))
-            if self.dialog:
-                self.release()
-                self.on_bye()
+            dialog = self.dialog
+            if dialog:
+                self.release(dialog)
+                self.on_bye(dialog)
 
-    async def transaction(self, method, dialog, extra=(), body=b"", ringing=None):
+    async def transaction(self, method, dialog, extra=(), body=b"", provisional=None):
         auth = []
         for attempt in range(2):
             self.seq += 1
@@ -190,8 +210,8 @@ class SIP:
                     status, headers, data = await asyncio.wait_for(queue.get(), 90 if method == "INVITE" else 10)
                     if status >= 200:
                         break
-                    if status in (180, 183) and ringing:
-                        ringing()
+                    if provisional and status > 100:
+                        provisional(status, headers, data)
             finally:
                 self.pending.pop(key, None)
             if method == "INVITE" and "to" in headers:
@@ -204,6 +224,9 @@ class SIP:
                     branch = "z9hG4bK" + secrets.token_hex(10)
                 self.send("ACK", ack, seq, branch)
             if status in (401, 407) and not attempt:
+                if method == "INVITE" and dialog.get("cancelled"):
+                    # Cancelled before the authenticated INVITE was sent.
+                    raise ValueError("call ended")
                 proxy = status == 407
                 challenge = headers["proxy-authenticate" if proxy else "www-authenticate"]
                 value = digest_auth(challenge, self.user, self.password, method, dialog["uri"])
@@ -213,54 +236,112 @@ class SIP:
                 raise ValueError(f"FreeSWITCH {method} returned {status}")
             return data
 
-    async def invite(self, target, caller, codec, ringing):
-        uri = f"sip:{number(target)}@{self.domain}"
-        dialog = self.dialog = self.identity(uri)
-        media = self.media = Media(codec, self.on_audio)
-        sock, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-            lambda: media, local_addr=(self.host, 0))
-        port = sock.get_extra_info("sockname")[1]
-        encoding = ("PCMU", "PCMA")[codec]
-        pt = media.payload_type
-        sid = secrets.randbits(32)
-        offer = (f"v=0\r\no=- {sid} 1 IN IP4 {self.host}\r\ns=i2phone\r\nc=IN IP4 {self.host}\r\nt=0 0\r\n"
-                 f"m=audio {port} RTP/AVP {pt}\r\na=rtpmap:{pt} {encoding}/8000\r\na=ptime:20\r\na=sendrecv\r\n")
-        answer = await self.transaction("INVITE", dialog, [verified_header(caller), "Content-Type: application/sdp"],
-                                        offer.encode(), ringing)
-        if self.dialog is not dialog or dialog.get("cancelled"):
-            await self.hangup()
+    def dialog_for(self, target):
+        """Create the dialog of an outbound call. It becomes current when invite() starts."""
+        return self.identity(f"sip:{number(target)}@{self.domain}")
+
+    async def invite(self, target, caller, codec, on_ringing, dialog=None):
+        """Place a call. on_ringing(early_media=bool) reports 180/183; returns the answered dialog."""
+        dialog = dialog or self.dialog_for(target)
+        if dialog.get("cancelled") or dialog.get("released"):
+            # Hung up before the INVITE was built: nothing is sent.
+            self.release(dialog)
             raise ValueError("call ended")
-        sdp = answer.decode("ascii")
-        address = re.search(r"(?m)^c=IN IP4 ([0-9.]+)\s*$", sdp)
-        audio = re.search(r"(?m)^m=audio (\d+) RTP/AVP ([0-9 ]+)\s*$", sdp)
-        if not address or not audio or str(pt) not in audio[2].split() or not 1 <= int(audio[1]) <= 65535:
-            raise ValueError("unsupported FreeSWITCH SDP")
-        media.peer = str(ipaddress.IPv4Address(address[1])), int(audio[1])
+        self.dialog = dialog
+
+        def deliver(*frame):
+            # Only the media of the current, live dialog may reach the caller.
+            if self.media is media and self.dialog is dialog and not dialog.get("cancelled"):
+                self.on_audio(*frame)
+
+        media = self.media = dialog["media"] = Media(codec, deliver)
+        pt = media.payload_type
+        try:
+            sock, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+                lambda: media, local_addr=(self.host, 0))
+            if dialog.get("cancelled"):
+                raise ValueError("call ended")
+            port = sock.get_extra_info("sockname")[1]
+            encoding = ("PCMU", "PCMA")[codec]
+            sid = secrets.randbits(32)
+            offer = (f"v=0\r\no=- {sid} 1 IN IP4 {self.host}\r\ns=i2phone\r\nc=IN IP4 {self.host}\r\nt=0 0\r\n"
+                     f"m=audio {port} RTP/AVP {pt}\r\na=rtpmap:{pt} {encoding}/8000\r\na=ptime:20\r\na=sendrecv\r\n")
+
+            def provisional(status, headers, body):
+                if status not in (180, 183) or dialog.get("cancelled") or dialog.get("released"):
+                    return
+                # Early media: accept RTP from the announced endpoint before the
+                # answer. A later SDP that disables audio withdraws it.
+                if body:
+                    media.peer = parse_sdp_audio(body, pt)
+                on_ringing(early_media=media.peer is not None)
+
+            answer = await self.transaction("INVITE", dialog, [verified_header(caller), "Content-Type: application/sdp"],
+                                            offer.encode(), provisional)
+            if dialog.get("cancelled") or dialog.get("released"):
+                # A 200 crossed the CANCEL: the confirmed dialog needs exactly one BYE.
+                await self.hangup(dialog)
+                raise ValueError("call ended")
+            # A final answer may omit the SDP that a 183 already carried. An SDP
+            # that is present is authoritative: if it disables audio (port 0,
+            # a=inactive, another payload type) the call fails instead of
+            # being answered on the stale early-media endpoint.
+            if answer:
+                media.peer = parse_sdp_audio(answer, pt)
+            if media.peer is None:
+                await self.hangup(dialog)
+                raise ValueError("unsupported FreeSWITCH SDP")
+            return dialog
+        finally:
+            if not dialog.get("answered"):
+                self.release(dialog)
 
     async def dtmf(self, digit):
-        if self.dialog and self.dialog.get("answered"):
-            await self.transaction("INFO", self.dialog, ["Content-Type: application/dtmf-relay"],
+        dialog = self.dialog
+        if dialog and dialog.get("answered") and not dialog.get("released"):
+            await self.transaction("INFO", dialog, ["Content-Type: application/dtmf-relay"],
                                    f"Signal={digit}\r\nDuration=160\r\n".encode())
 
-    def release(self):
-        if self.media and self.media.sock:
-            self.media.sock.close()
-        self.media = self.dialog = None
+    def detach_media(self, dialog):
+        """Stop the RTP of one dialog at once: no peer, no socket, no current media."""
+        media = dialog.get("media")
+        if media:
+            media.peer = None
+            if media.sock:
+                media.sock.close()
+            if self.media is media:
+                self.media = None
 
-    async def hangup(self):
-        dialog = self.dialog
-        if not dialog:
+    def release(self, dialog=None):
+        """Close the media of one dialog. Another call that started meanwhile is left alone."""
+        dialog = self.dialog if dialog is None else dialog
+        if dialog is None:
             return
-        if not dialog.get("answered") and "invite_seq" in dialog:
+        self.detach_media(dialog)
+        dialog["released"] = True
+        if self.dialog is dialog:
+            self.dialog = None
+
+    async def hangup(self, dialog=None):
+        dialog = self.dialog if dialog is None else dialog
+        if not dialog or dialog.get("released"):
+            return
+        if not dialog.get("answered"):
+            # invite() releases the dialog when the final response arrives. Its
+            # media is detached now, so RTP that keeps coming is discarded.
             if not dialog.get("cancelled"):
                 dialog["cancelled"] = True
-                self.send("CANCEL", dialog, dialog["invite_seq"], dialog["branch"])
+                self.detach_media(dialog)
+                if "invite_seq" in dialog:
+                    self.send("CANCEL", dialog, dialog["invite_seq"], dialog["branch"])
             return
+        if dialog.get("bye_sent"):
+            return
+        dialog["bye_sent"] = True
         try:
-            if dialog.get("answered"):
-                await self.transaction("BYE", dialog)
+            await self.transaction("BYE", dialog)
         finally:
-            self.release()
+            self.release(dialog)
 
     async def close(self):
         if self.refresh_task:

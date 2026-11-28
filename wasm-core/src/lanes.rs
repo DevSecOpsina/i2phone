@@ -1,6 +1,6 @@
 //! The browser transport opens a stream per lane to server_b32. A lane becomes
 //! eligible for media only after the matching AUTH_OK arrives on that stream.
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 #[cfg(target_arch = "wasm32")]
@@ -19,8 +19,11 @@ use wasm_bindgen::prelude::*;
 
 pub const MAX_CONCURRENT_STREAMS: usize = 16;
 const FRAME_SIZE: usize = 15 + FRAME_SAMPLES;
-const JITTER_WINDOW: Duration = Duration::from_millis(150);
-const MAX_BUFFERED_FRAMES: usize = 32;
+// Sized for WAN paths where one lane can stall behind a TCP retransmission.
+const JITTER_WINDOW: Duration = Duration::from_millis(450);
+const MAX_BUFFERED_FRAMES: usize = 64;
+const RECENT_FRAMES: usize = 256;
+const ALL_LANES: u16 = u16::MAX;
 
 #[derive(Serialize, Default, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -42,23 +45,54 @@ struct Lane {
 
 struct Pending {
     codec: Codec,
+    timestamp: u32,
     payload: [u8; FRAME_SAMPLES],
     arrival: Instant,
+}
+
+impl Pending {
+    /// Identity of a frame. Redundant copies of one frame share it.
+    fn identity(&self) -> (u32, u8, u64) {
+        // FNV-1a over the payload.
+        let digest = self.payload.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+        });
+        (self.timestamp, self.codec as u8, digest)
+    }
 }
 
 #[derive(Default)]
 struct Jitter {
     next: u32,
     queued: HashMap<u32, Pending>,
+    // Frames already handed to playout, so a late redundant copy is recognized.
+    recent: VecDeque<(u32, (u32, u8, u64))>,
+    newest: Option<u32>,
+    reordered: u64,
     skipped: u64,
     dropped: u64,
 }
 
 impl Jitter {
     fn insert(&mut self, seq: u32, packet: Pending) {
+        // An identical copy of a queued or played frame is the redundant lane
+        // doing its job. It is not loss and not reordering.
+        let identity = packet.identity();
+        if let Some(queued) = self.queued.get(&seq) {
+            if queued.identity() != identity {
+                self.dropped += 1;
+            }
+            return;
+        }
+        if let Some((_, played)) = self.recent.iter().rev().find(|(s, _)| *s == seq) {
+            if *played != identity {
+                self.dropped += 1;
+            }
+            return;
+        }
         let distance = seq.wrapping_sub(self.next);
         // Serial number arithmetic also rejects packets older than playout.
-        if distance >= 1 << 31 || self.queued.contains_key(&seq) {
+        if distance >= 1 << 31 {
             self.dropped += 1;
             return;
         }
@@ -73,6 +107,10 @@ impl Jitter {
                 return;
             }
             self.queued.remove(&farthest);
+        }
+        match self.newest {
+            Some(newest) if newest.wrapping_sub(seq) < 1 << 31 => self.reordered += 1,
+            _ => self.newest = Some(seq),
         }
         self.queued.insert(seq, packet);
     }
@@ -91,6 +129,10 @@ impl Jitter {
             self.next = nearest;
         }
         let packet = self.queued.remove(&self.next)?;
+        if self.recent.len() == RECENT_FRAMES {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((self.next, packet.identity()));
         self.next = self.next.wrapping_add(1);
         Some(packet)
     }
@@ -137,12 +179,15 @@ pub struct SoftphoneEngine {
     lanes: [Lane; MAX_CONCURRENT_STREAMS],
     cursor: usize,
     seq: u32,
+    // Capture clock. It keeps running while no lane can take a frame.
+    capture_timestamp: u32,
+    redundant_lanes: bool,
     codec: Codec,
     jitter: Jitter,
 }
 
 impl SoftphoneEngine {
-    fn from_card(card: &UserCard) -> Result<Self, String> {
+    pub(crate) fn from_card(card: &UserCard) -> Result<Self, String> {
         Ok(Self {
             server_b32: card.server_b32.clone().ok_or("missing server address")?,
             session_id: hex::encode(random_array::<16>()?),
@@ -154,6 +199,8 @@ impl SoftphoneEngine {
             }),
             cursor: 0,
             seq: 0,
+            capture_timestamp: 0,
+            redundant_lanes: false,
             codec: Codec::Pcmu,
             jitter: Jitter::default(),
         })
@@ -218,6 +265,7 @@ impl SoftphoneEngine {
 
     fn reset_media(&mut self) {
         self.seq = 0;
+        self.capture_timestamp = 0;
         self.cursor = 0;
         self.jitter = Jitter::default();
     }
@@ -226,31 +274,60 @@ impl SoftphoneEngine {
         validate_call_id(id)?;
         let target = phone_number(target, false)?;
         let caller = phone_number(caller, true)?;
-        let frame = self.control(json!({
+        let mut invite = json!({
             "type": "INVITE", "call_id": id, "target_number": target, "verified_caller_id": caller,
             "codec": self.codec.name(), "ptime_ms": 20, "lanes": MAX_CONCURRENT_STREAMS
-        }))?;
+        });
+        if self.redundant_lanes {
+            invite["redundant_lanes"] = true.into();
+        }
+        let frame = self.control(invite)?;
         self.reset_media();
         Ok(frame)
     }
 
-    fn encode(&mut self, samples: &[f32]) -> Result<Vec<u8>, String> {
-        let g711 = self.codec.encode(samples)?;
-        let lane = (0..MAX_CONCURRENT_STREAMS)
+    /// The authenticated lane the next frame would use among the writable ones.
+    fn next_lane(&self, writable_mask: u16) -> Option<usize> {
+        (0..MAX_CONCURRENT_STREAMS)
             .map(|i| (self.cursor + i) % MAX_CONCURRENT_STREAMS)
-            .find(|i| self.lanes[*i].state == State::Active)
-            .ok_or("no authenticated audio lane")?;
+            .find(|i| self.lanes[*i].state == State::Active && writable_mask & (1 << i) != 0)
+    }
+
+    fn skip_frame(&mut self) {
+        self.capture_timestamp = self.capture_timestamp.wrapping_add(FRAME_SAMPLES as u32);
+    }
+
+    /// None when no writable lane exists: the sequence is not consumed, so the
+    /// receiver sees no hole, while the capture clock still advances.
+    fn encode_on(
+        &mut self,
+        samples: &[f32],
+        writable_mask: u16,
+    ) -> Result<Option<Vec<u8>>, String> {
+        let Some(lane) = self.next_lane(writable_mask) else {
+            self.skip_frame();
+            return Ok(None);
+        };
+        let g711 = self.codec.encode(samples)?;
         let mut frame = Vec::with_capacity(FRAME_SIZE);
         frame.extend_from_slice(&((FRAME_SIZE - 4) as u32).to_be_bytes());
         frame.extend_from_slice(&[2, lane as u8]);
         frame.extend_from_slice(&self.seq.to_be_bytes());
-        frame.extend_from_slice(&self.seq.wrapping_mul(FRAME_SAMPLES as u32).to_be_bytes());
+        frame.extend_from_slice(&self.capture_timestamp.to_be_bytes());
         frame.push(self.codec as u8);
         frame.extend_from_slice(&g711);
         self.cursor = (lane + 1) % MAX_CONCURRENT_STREAMS;
         self.seq = self.seq.wrapping_add(1);
+        self.skip_frame();
         self.lanes[lane].sent_packets += 1;
-        Ok(frame)
+        Ok(Some(frame))
+    }
+
+    fn encode(&mut self, samples: &[f32]) -> Result<Vec<u8>, String> {
+        if self.next_lane(ALL_LANES).is_none() {
+            return Err("no authenticated audio lane".into());
+        }
+        Ok(self.encode_on(samples, ALL_LANES)?.unwrap_or_default())
     }
 
     fn receive(&mut self, id: u8, frame: &[u8], now: Instant) -> Result<(), String> {
@@ -264,6 +341,7 @@ impl SoftphoneEngine {
         let seq = u32::from_be_bytes(body[2..6].try_into().unwrap());
         let packet = Pending {
             codec: body[10].try_into()?,
+            timestamp: u32::from_be_bytes(body[6..10].try_into().unwrap()),
             payload: body[11..].try_into().unwrap(),
             arrival: now,
         };
@@ -339,6 +417,15 @@ impl SoftphoneEngine {
         self.control(json!({"type":"DTMF", "call_id":call_id,"digit":digit}))
             .map_err(js_err)
     }
+    /// BYE for a call this engine never joined, such as an inbound INVITE that
+    /// arrives during another call. The media state of the active call is kept.
+    pub fn decline(&self, call_id: &str) -> Result<Vec<u8>, JsValue> {
+        self.call_control("BYE", call_id).map_err(js_err)
+    }
+    /// Ask the gateway to mirror every frame on a second lane (INVITE redundant_lanes).
+    pub fn set_redundant_lanes(&mut self, enabled: bool) {
+        self.redundant_lanes = enabled;
+    }
     pub fn bye(&mut self, call_id: &str) -> Result<Vec<u8>, JsValue> {
         let frame = self.call_control("BYE", call_id).map_err(js_err)?;
         self.reset_media();
@@ -347,6 +434,26 @@ impl SoftphoneEngine {
     /// frame[5] identifies the authenticated transport to write.
     pub fn encode_audio(&mut self, samples: &[f32]) -> Result<Vec<u8>, JsValue> {
         self.encode(samples).map_err(js_err)
+    }
+    /// Lane the next frame would be written to, given a bit mask of lanes
+    /// whose sockets can take data now. Undefined when none qualifies.
+    pub fn next_audio_lane(&self, writable_mask: u16) -> Option<u8> {
+        self.next_lane(writable_mask).map(|lane| lane as u8)
+    }
+    /// Like encode_audio, restricted to writable lanes. Returns an empty packet
+    /// and consumes no sequence number when no lane is writable.
+    pub fn encode_audio_on_lanes(
+        &mut self,
+        samples: &[f32],
+        writable_mask: u16,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.encode_on(samples, writable_mask)
+            .map(Option::unwrap_or_default)
+            .map_err(js_err)
+    }
+    /// Account for a captured frame that was not sent, keeping timestamps continuous.
+    pub fn skip_audio_frame(&mut self) {
+        self.skip_frame();
     }
     pub fn push_audio(&mut self, lane_id: u8, frame: &[u8]) -> Result<(), JsValue> {
         self.receive(lane_id, frame, Instant::now()).map_err(js_err)
@@ -360,7 +467,9 @@ impl SoftphoneEngine {
     pub fn telemetry_json(&self) -> String {
         json!({"lanes":self.lanes, "active_lanes":self.lanes.iter().filter(|l| l.state == State::Active).count(),
             "queued_frames":self.jitter.queued.len(),"lost_frames":self.jitter.skipped,
-            "dropped_frames":self.jitter.dropped,"next_sequence":self.seq}).to_string()
+            "dropped_frames":self.jitter.dropped,"reordered_frames":self.jitter.reordered,
+            "max_buffered_frames":MAX_BUFFERED_FRAMES,"jitter_window_ms":JITTER_WINDOW.as_millis() as u64,
+            "redundant_lanes":self.redundant_lanes,"next_sequence":self.seq}).to_string()
     }
 }
 
@@ -511,6 +620,7 @@ mod tests {
         fn packet(now: Instant) -> Pending {
             Pending {
                 codec: Codec::Pcma,
+                timestamp: 0,
                 payload: [0xd5; 160],
                 arrival: now,
             }
@@ -521,11 +631,27 @@ mod tests {
             ..Jitter::default()
         };
         j.insert(0, packet(now));
+        // An identical copy is the redundant lane, not a fault.
         j.insert(0, packet(now));
-        assert!(j.pull(now + Duration::from_millis(149)).is_none());
+        assert!(
+            j.pull(now + JITTER_WINDOW - Duration::from_millis(1))
+                .is_none()
+        );
         assert!(j.pull(now + JITTER_WINDOW).is_some());
-        assert_eq!((j.next, j.skipped, j.dropped), (1, 1, 1));
+        assert_eq!((j.next, j.skipped, j.dropped), (1, 1, 0));
+        // The same copy after playout is still silent. Different content is not.
+        j.insert(0, packet(now));
+        assert_eq!(j.dropped, 0);
+        j.insert(
+            0,
+            Pending {
+                payload: [0x55; 160],
+                ..packet(now)
+            },
+        );
+        assert_eq!(j.dropped, 1);
         j.insert(u32::MAX, packet(now));
+        assert_eq!((j.dropped, j.reordered), (2, 0));
         for seq in (2..1000).rev() {
             j.insert(seq, packet(now));
         }
@@ -566,6 +692,127 @@ mod tests {
         let v: Value = serde_json::from_str(&e.telemetry_json()).unwrap();
         assert_eq!(v["lanes"][3]["rtt_ms"], 45);
         assert_eq!(v["active_lanes"], 2);
-        assert_eq!(v["dropped_frames"], 1);
+        // The second copy of the frame is a redundant duplicate, not a drop.
+        assert_eq!(v["dropped_frames"], 0);
+        assert_eq!(v["reordered_frames"], 0);
+        assert_eq!(v["max_buffered_frames"], 64);
+        assert_eq!(v["jitter_window_ms"], 450);
+    }
+
+    #[test]
+    fn a_lane_stalled_for_up_to_450_ms_recovers_without_loss_within_64_slots() {
+        let mut e = connected();
+        let frames: Vec<_> = (0..64).map(|_| e.encode(&[0.25; 160]).unwrap()).collect();
+        let start = Instant::now();
+        // Frame 0 is stuck behind a retransmission while 63 later frames arrive.
+        for (i, wire) in frames.iter().enumerate().skip(1) {
+            e.receive(wire[5], wire, start + Duration::from_millis(i as u64 * 5))
+                .unwrap();
+        }
+        assert_eq!(e.jitter.queued.len(), 63);
+        assert!(e.jitter.pull(start + Duration::from_millis(449)).is_none());
+        e.receive(frames[0][5], &frames[0], start + Duration::from_millis(449))
+            .unwrap();
+        for wire in &frames {
+            let packet = e.jitter.pull(start + Duration::from_millis(449)).unwrap();
+            assert_eq!(packet.timestamp.to_be_bytes(), wire[10..14]);
+        }
+        assert_eq!(
+            (e.jitter.skipped, e.jitter.dropped, e.jitter.reordered),
+            (0, 0, 1)
+        );
+
+        // Past the window the hole is skipped and counted as lost exactly once.
+        let late = e.encode(&[0.25; 160]).unwrap();
+        let next = e.encode(&[0.25; 160]).unwrap();
+        let arrival = Instant::now();
+        e.receive(next[5], &next, arrival).unwrap();
+        assert!(
+            e.jitter
+                .pull(arrival + Duration::from_millis(449))
+                .is_none()
+        );
+        assert!(e.jitter.pull(arrival + JITTER_WINDOW).is_some());
+        e.receive(late[5], &late, arrival + JITTER_WINDOW).unwrap();
+        assert_eq!((e.jitter.skipped, e.jitter.dropped), (1, 1));
+    }
+
+    #[test]
+    fn redundant_lane_copies_are_deduplicated_before_and_after_playout() {
+        let mut e = connected();
+        let now = Instant::now();
+        let copy_of = |wire: &[u8]| {
+            let mut copy = wire.to_vec();
+            copy[5] = (wire[5] + 8) % 16;
+            copy
+        };
+        let mut played = 0;
+        for n in 0..48u32 {
+            let wire = e.encode(&[(n as f32) / 64.; 160]).unwrap();
+            let copy = copy_of(&wire);
+            if n % 2 == 0 {
+                // Both copies arrive before playout, secondary first.
+                e.receive(copy[5], &copy, now).unwrap();
+                e.receive(wire[5], &wire, now).unwrap();
+                assert!(e.jitter.pull(now).is_some());
+            } else {
+                // The secondary arrives after the primary was already played.
+                e.receive(wire[5], &wire, now).unwrap();
+                assert!(e.jitter.pull(now).is_some());
+                e.receive(copy[5], &copy, now).unwrap();
+            }
+            played += 1;
+            assert!(e.jitter.pull(now).is_none());
+        }
+        assert_eq!(played, 48);
+        assert_eq!(e.jitter.next, 48);
+        assert_eq!(
+            (e.jitter.dropped, e.jitter.reordered, e.jitter.skipped),
+            (0, 0, 0)
+        );
+        // A different frame claiming a played sequence is still rejected.
+        let mut forged = e.encode(&[0.5; 160]).unwrap();
+        forged[6..10].copy_from_slice(&3u32.to_be_bytes());
+        e.receive(forged[5], &forged, now).unwrap();
+        assert_eq!(e.jitter.dropped, 1);
+        // The history is per call.
+        e.bye("call-1").unwrap();
+        assert!(e.jitter.recent.is_empty());
+    }
+
+    #[test]
+    fn frames_are_only_encoded_for_writable_lanes_and_never_burn_a_sequence() {
+        let mut e = connected();
+        assert_eq!(e.next_audio_lane(0), None);
+        assert_eq!(e.encode_on(&[0.; 160], 0).unwrap(), None);
+        assert_eq!(e.encode_on(&[0.; 160], 0).unwrap(), None);
+        assert_eq!(e.seq, 0);
+        assert!(e.lanes.iter().all(|l| l.sent_packets == 0));
+
+        // Only lanes 5 and 9 can take data: the cursor walks just those.
+        let mask = 1 << 5 | 1 << 9;
+        assert_eq!(e.next_audio_lane(mask), Some(5));
+        let first = e.encode_on(&[0.; 160], mask).unwrap().unwrap();
+        assert_eq!((first[5], &first[6..10]), (5, &0u32.to_be_bytes()[..]));
+        // Two skipped captures moved the timestamp, not the sequence.
+        assert_eq!(first[10..14], 320u32.to_be_bytes());
+        let second = e.encode_on(&[0.; 160], mask).unwrap().unwrap();
+        assert_eq!((second[5], &second[6..10]), (9, &1u32.to_be_bytes()[..]));
+        assert_eq!(second[10..14], 480u32.to_be_bytes());
+        assert_eq!(e.encode_on(&[0.; 160], mask).unwrap().unwrap()[5], 5);
+
+        // A writable but unauthenticated lane is never chosen.
+        e.close_lane(9).unwrap();
+        assert_eq!(e.next_audio_lane(1 << 9), None);
+        assert_eq!(e.encode_on(&[0.; 160], 1 << 9).unwrap(), None);
+        assert_eq!(e.seq, 3);
+        assert_eq!(e.lanes[5].sent_packets + e.lanes[9].sent_packets, 3);
+        // The compatible entry point still uses every authenticated lane.
+        assert_eq!(e.encode(&[0.; 160]).unwrap()[6..10], 3u32.to_be_bytes());
+
+        e.set_redundant_lanes(true);
+        let invite = e.build_invite("call-2", "1002", "123456").unwrap();
+        let msg: Value = serde_json::from_slice(&invite[5..]).unwrap();
+        assert_eq!(msg["redundant_lanes"], true);
     }
 }

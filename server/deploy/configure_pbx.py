@@ -11,6 +11,7 @@ import socket
 import sys
 import time
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cardgen import generate, provision, private_write, server_b32
@@ -68,6 +69,132 @@ def write_config(path, data, uid, gid, mode):
     path.chmod(mode)
 
 
+def provision_sealed(registry, cards, ext, card, sip_user):
+    """Issue or refresh an operator card as a sealed I2PHONE-CARD-V2 file.
+
+    Operators open the card with the file alone: no PIN is created. A card of
+    an earlier deployment that is still PIN-encrypted is opened once with its
+    stored PIN, rewritten sealed with the same Ed25519 key and SIP password,
+    and the obsolete PIN file is removed.
+    """
+    pin_path = Path(cards) / f'usercard-{ext}.pin'
+    old_pin = pin_path.read_text().strip() if pin_path.exists() else None
+    card = provision(registry, Path(cards) / f'usercard-{ext}.txt', card, sip_user, pin=old_pin, sealed=True)
+    pin_path.unlink(missing_ok=True)
+    return card
+
+
+def _tag_end(data, start):
+    """Offset just past the tag that opens at start. A '>' inside a quoted attribute is not its end."""
+    quote = None
+    for index in range(start, len(data)):
+        char = data[index:index + 1]
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in (b'"', b"'"):
+            quote = char
+        elif char == b'>':
+            return index + 1
+    raise ValueError('unterminated XML tag')
+
+
+def strip_default_password_condition(text):
+    """Remove the stock check that compares ${default_password} with 1234.
+
+    FreeSWITCH traces every dialplan condition with its expanded value, so that
+    check writes the directory password into freeswitch.log on each call.
+
+    Only the guard directly inside <context name="default"> -> <extension
+    name="global"> is in scope. A condition on the same field in any other
+    extension or context is never touched and never refused.
+
+    The element is located with an XML parser and cut out of the original
+    text by its exact extent, whether it is written with a closing tag or
+    self-closing. Comments, formatting and every other element stay
+    byte-identical. Anything other than the single stock condition (another
+    expression, or children besides its log and sleep actions) is refused.
+    """
+    data = text.encode()
+    parser = expat.ParserCreate()
+    stack, found = [], []
+
+    def start(name, attrs):
+        if stack and stack[-1]['target']:
+            stack[-1]['children'].append((name, attrs.get('application')))
+        # Only the stock guard is in scope: a direct child of the "global"
+        # extension that is itself a direct child of the "default" context, so
+        # a context nested inside "default" cannot match by ancestry. The same field tested by
+        # a custom route anywhere else is left alone.
+        path = [(element['name'], element['label']) for element in stack]
+        in_scope = path[-2:] == [('context', 'default'), ('extension', 'global')]
+        target = in_scope and name == 'condition' and attrs.get('field') == '${default_password}'
+        stack.append(dict(name=name, label=attrs.get('name'), target=target, expression=attrs.get('expression'),
+                          begin=parser.CurrentByteIndex, children=[]))
+
+    def end(name):
+        element = stack.pop()
+        if not element['target']:
+            return
+        # An empty-element tag ends where its own tag ends. Otherwise the
+        # parser is positioned on the closing tag.
+        stop = _tag_end(data, element['begin'])
+        if data[stop - 2:stop] != b'/>':
+            stop = _tag_end(data, parser.CurrentByteIndex)
+        if (element['expression'] != '^1234$' or any(
+                child != 'action' or application not in ('log', 'sleep')
+                for child, application in element['children'])):
+            raise ValueError('unexpected default_password condition; inspect before changing')
+        found.append((element['begin'], stop))
+
+    parser.StartElementHandler, parser.EndElementHandler = start, end
+    try:
+        parser.Parse(data, True)
+    except expat.ExpatError as exc:
+        raise ValueError(f'dialplan is not well-formed XML: {exc}') from None
+    if not found:
+        return text, False
+    if len(found) > 1:
+        raise ValueError('unexpected default_password conditions; inspect before changing')
+    begin, stop = found[0]
+    # Take the element's own line with it: indentation before, line break after.
+    while begin and data[begin - 1:begin] in (b' ', b'\t'):
+        begin -= 1
+    while data[stop:stop + 1] in (b' ', b'\t'):
+        stop += 1
+    if data[stop:stop + 2] == b'\r\n':
+        stop += 2
+    elif data[stop:stop + 1] == b'\n':
+        stop += 1
+    return (data[:begin] + data[stop:]).decode(), True
+
+
+def harden_logging(esl, conf=FS, backups=ETC, log=Path('/usr/local/freeswitch/log/freeswitch.log')):
+    """Keep the directory password out of the log. The provider trunk is only verified, never changed."""
+    dialplan = Path(conf) / 'dialplan/default.xml'
+    if dialplan.exists():
+        old = dialplan.read_text()
+        new, changed = strip_default_password_condition(old)
+        if changed:
+            ET.fromstring(new)
+            backup = Path(backups) / 'default.xml.original'
+            st = dialplan.stat()
+            if not backup.exists():
+                write_config(backup, old, st.st_uid, st.st_gid, 0o600)
+            write_config(dialplan, new, st.st_uid, st.st_gid, st.st_mode & 0o777)
+            try:
+                if '+OK' not in esl.api('reloadxml'):
+                    raise RuntimeError('FreeSWITCH declined the dialplan')
+                provider(esl)
+            except BaseException:
+                write_config(dialplan, old, st.st_uid, st.st_gid, st.st_mode & 0o777)
+                esl.api('reloadxml')
+                raise
+    log = Path(log)
+    if log.exists():
+        log.chmod(0o640)
+
+
 def deploy():
     ip = os.environ.get('PBX_IP', '').strip()
     if not ip:
@@ -111,15 +238,9 @@ def deploy():
             raise ValueError('invalid FreeSWITCH domain')
         for ext in ('1001','1002'):
             name = 'i2phone-' + ext
-            pin_path = cards / f'usercard-{ext}.pin'
-            if pin_path.exists():
-                pin = pin_path.read_text().strip()
-            else:
-                pin = secrets.token_urlsafe(12)
-                write_config(pin_path, pin + '\n', 0, 0, 0o600)
             card = generate(ext, dest, f'wss://{endpoint}/stream', token.read_text().strip(),
                             f'https://{endpoint}/snapshot.tar.gz', digest, caller_id=default_cid)
-            card = provision(registry, cards / f'usercard-{ext}.txt', card, name, pin=pin)
+            card = provision_sealed(registry, cards, ext, card, name)
             # The gateway owns a dedicated directory identity for each operator.
             user = ET.Element('include')
             u = ET.SubElement(user, 'user', id=name)
@@ -193,6 +314,7 @@ def deploy():
         for ext in ('1001', '1002'):
             if esl.api(f'user_exists id i2phone-{ext} {domain}') != 'true':
                 raise RuntimeError(f'FreeSWITCH could not load the SIP user for {ext}')
+        harden_logging(esl)
         print('FreeSWITCH provider', provider(esl), 'domain', domain)
     # Limit NTCP2 entry to the operator's own published relay.
     own = router / 'router.info'

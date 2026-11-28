@@ -40,6 +40,10 @@ The repository also contains example systemd units, an I2P tunnel configuration,
 
 `server/cardgen.py` creates the server Destination, derives the `.b32.i2p` address, generates the operator Ed25519 keypair, and emits an encrypted `I2PHONE-CARD-V2` `usercard.txt` plus an `I2CARD2-...` code.
 
+`server/deploy/configure_pbx.py` issues operator cards as **sealed** envelopes (`mode=0x00`, `encryption = sealed-xchacha20poly1305`) in `/etc/i2phone/cards/usercard-<extension>.txt`. Operators need only that file, or the `I2CARD2-...` code inside it; no PIN is generated and none is asked for in the softphone. The gateway address, Destination, capability, SIP password, and Ed25519 seed are inside the encrypted code and never in plaintext in the file. Because the file alone opens the account, deliver it over a channel you trust and reissue it if it is lost.
+
+Upgrading from a release that issued PIN-encrypted cards is automatic: if `usercard-<extension>.pin` exists, the card is opened once with that PIN, rewritten sealed with the same Ed25519 key and SIP password (so `authorized-cards.json` and the FreeSWITCH user stay valid), and the `.pin` file is deleted. `server/deploy_pbx.sh` then fetches only the card files, checks them with `cardgen.py inspect`, and removes local `.pin` copies.
+
 ```sh
 python3 server/cardgen.py --help
 ```
@@ -51,6 +55,10 @@ Store private card material with restrictive file permissions. Copy the generate
 The forwarder accepts I2P tunnel streams and relays them to the loopback server. Review `server/deploy/tunnels.conf` and `server/deploy/i2phone-forwarder.service`. The forwarder must not be reachable directly from the public Internet except through the I2P router's NTCP2 listener.
 
 Keep the capability token from the card in the forwarder configuration. Rotate it when issuing a new card generation.
+
+The forwarder relays both directions of a lane independently, so a browser that stops reading cannot hold back the audio it is sending, and it sets `TCP_NODELAY` on every accepted connection. `server/deploy/configure_nginx.py` matches that in `location = /stream` with `proxy_buffering off`, `proxy_request_buffering off`, and `tcp_nodelay on`: voice lanes are small periodic frames that must never wait for a buffer to fill.
+
+`i2phone-server` waits up to 450 ms for a missing audio frame before skipping it (`--reorder-window-ms`).
 
 ## 4. Configure FreeSWITCH caller ID routing
 
@@ -64,6 +72,10 @@ Install the outbound dialplan from `server/deploy/configure_pbx.py` or create `/
 4. Bridge the call to the provider gateway.
 
 Never allow an arbitrary caller-provided value to bypass the verified number fallback.
+
+### Log hygiene
+
+The stock FreeSWITCH dialplan compares `${default_password}` with `1234` in its `global` extension, and FreeSWITCH traces every condition with the expanded value, which writes the directory password into `freeswitch.log` on each call. `server/deploy/configure_pbx.py` removes only that condition from `dialplan/default.xml`, keeps the original as `default.xml.original` in the gateway configuration directory, runs `reloadxml`, verifies that the provider gateway is still `REGED` / `UP` (restoring the file otherwise), and sets `freeswitch.log` to mode `0640`. It never edits the provider gateway or the bridge in `01_outbound_provider.xml`. Rotate a log that already contains the value, and change `default_password` or delete the stock demo users if they are not needed.
 
 ## 5. Start and verify
 

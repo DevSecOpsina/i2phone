@@ -7,7 +7,9 @@ import test from 'node:test';
 
 import { DEMO_CARD, DEMO_CARD_CODE } from '../demo-card.js';
 import { hexToBytes } from '../encoding.js';
-import { FrameReader, muLawToFloat, TRANSPORT_LIVE, TRANSPORT_LOOPBACK } from '../live-transport.js';
+import {
+  FrameReader, muLawToFloat, payloadBytes, TRANSPORT_LIVE, TRANSPORT_LOOPBACK,
+} from '../live-transport.js';
 import { buildInvite, parseControlFrame } from '../protocol.js';
 import { createWorkerState, disconnectLive, laneTelemetry, processMessage } from '../worker.js';
 
@@ -15,6 +17,25 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PKG = join(REPO_ROOT, 'wasm-core', 'pkg');
 const CARD = { ...DEMO_CARD, cardCode: DEMO_CARD_CODE };
 const tick = () => new Promise((done) => setImmediate(done));
+
+async function until(condition, what, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+    await new Promise((done) => setTimeout(done, 5));
+  }
+}
+
+function audioWire(laneId, seq, fill) {
+  const wire = Buffer.alloc(175, fill);
+  wire.writeUInt32BE(171, 0);
+  wire[4] = 2;
+  wire[5] = laneId;
+  wire.writeUInt32BE(seq, 6);
+  wire.writeUInt32BE(seq * 160, 10);
+  wire[14] = 0;
+  return wire;
+}
 
 async function loadWasm(t) {
   if (!await stat(join(PKG, 'i2phone_wasm.js')).then(() => true, () => false)) {
@@ -34,13 +55,28 @@ function frame(kind, message) {
 }
 
 // In-memory stand-in for the forwarder plus gateway. It verifies the Ed25519
-// AUTH transcript exactly like server/i2phone_server.py and echoes audio.
-function createGateway(card) {
+// AUTH transcript exactly like server/i2phone_server.py and echoes audio once
+// per sequence, mirrored on a second lane when the INVITE negotiated it.
+function createGateway(card, script = {}) {
   const publicKey = createPublicKey({
     key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(hexToBytes(card.clientPubkeyHex)).toString('base64url') },
     format: 'jwk',
   });
-  const gateway = { sockets: [], auths: [], controls: [], audio: [], lanes: new Map(), protocols: new Set() };
+  const gateway = {
+    sockets: [], auths: [], controls: [], audio: [], lanes: new Map(), protocols: new Set(),
+    script: { earlyMedia: false, autoAnswer: true, echo: true, failFirst: new Set(), ...script },
+    redundant: false,
+    echoed: new Set(),
+    opened: new Map(),
+    // Deliver raw data to the client on one lane, exactly as given.
+    deliver(laneId, data) {
+      const socket = gateway.lanes.get(laneId);
+      setImmediate(() => socket.onmessage?.({ data }));
+    },
+    control(type, fields = {}) {
+      gateway.lanes.get(0).reply(frame('\x01', { type, ...fields }));
+    },
+  };
 
   class GatewaySocket {
     constructor(url, protocols) {
@@ -50,8 +86,17 @@ function createGateway(card) {
       this.reader = new FrameReader();
       this.laneId = null;
       gateway.protocols.add(protocols[0]);
-      gateway.sockets.push(this);
+      const index = gateway.sockets.push(this) - 1;
+      const attempt = (gateway.opened.get(index % 16) ?? 0) + 1;
+      if (index < 16) gateway.opened.set(index, attempt);
       setImmediate(() => {
+        // Scripted transient failure of the first connection of a lane.
+        if (index < 16 && gateway.script.failFirst.has(index)) {
+          this.readyState = 3;
+          this.onerror?.();
+          this.onclose?.();
+          return;
+        }
         this.readyState = 1;
         this.onopen?.();
       });
@@ -88,12 +133,22 @@ function createGateway(card) {
             if (gateway.lanes.size === 16) control('REGISTERED', { operator_extension: card.operatorExtension, lanes: 16 });
             else control('ERROR', { reason: 'REGISTER requires 16 authenticated lanes' });
           } else if (message.type === 'INVITE') {
-            control('RINGING', { call_id: message.call_id });
-            control('ANSWER', { call_id: message.call_id });
+            gateway.redundant = message.redundant_lanes === true;
+            gateway.echoed.clear();
+            control('RINGING', { call_id: message.call_id, early_media: gateway.script.earlyMedia });
+            if (gateway.script.autoAnswer) control('ANSWER', { call_id: message.call_id });
           }
         } else {
           gateway.audio.push({ laneId: this.laneId, wire });
-          this.reply(Buffer.from(wire));
+          const seq = Buffer.from(wire).readUInt32BE(6);
+          if (!gateway.script.echo || gateway.echoed.has(seq)) continue;
+          gateway.echoed.add(seq);
+          const lanes = gateway.redundant ? [seq % 16, (seq % 16 + 8) % 16] : [seq % 16];
+          for (const laneId of lanes) {
+            const copy = Buffer.from(wire);
+            copy[5] = laneId;
+            gateway.lanes.get(laneId).reply(copy);
+          }
         }
       }
     }
@@ -164,7 +219,7 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
     laneId: 0,
     message: {
       type: 'INVITE', call_id: 'call-live-1', target_number: '049301234567',
-      verified_caller_id: '+15550100000', codec: 'PCMU', ptime_ms: 20, lanes: 16,
+      verified_caller_id: '+15550100000', codec: 'PCMU', ptime_ms: 20, lanes: 16, redundant_lanes: true,
     },
   });
   assert.equal(of('control-frame').length, 0, 'live control frames are written to lane 0, not simulated');
@@ -174,18 +229,24 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
 
   const payload = new Uint8Array(160).fill(0x9c);
   for (let seq = 0; seq < 48; seq += 1) processMessage(state, { type: 'audio', payload }, emit);
-  assert.equal(gateway.audio.length, 48);
-  gateway.audio.forEach(({ laneId, wire }, seq) => {
-    assert.equal(laneId, seq % 16);
-    assert.equal(wire[4], 2);
-    assert.equal(wire[5], seq % 16);
-    assert.equal(wire.readUInt32BE?.(6) ?? new DataView(wire.buffer, wire.byteOffset).getUint32(6), seq);
-    assert.deepEqual(wire.subarray(15), payload, 'mu-law payload must survive the engine codec unchanged');
-  });
-  await tick();
-  await tick();
+  // Every frame leaves twice: on its lane and mirrored eight lanes away.
+  assert.equal(gateway.audio.length, 96);
+  for (let seq = 0; seq < 48; seq += 1) {
+    const [primary, secondary] = gateway.audio.slice(seq * 2, seq * 2 + 2);
+    assert.deepEqual([primary.laneId, secondary.laneId], [seq % 16, (seq % 16 + 8) % 16]);
+    for (const { laneId, wire } of [primary, secondary]) {
+      assert.equal(wire[4], 2);
+      assert.equal(wire[5], laneId, 'the stripe byte names the socket that carries the copy');
+      assert.equal(Buffer.from(wire).readUInt32BE(6), seq);
+      assert.deepEqual(wire.subarray(15), payload, 'mu-law payload must survive the engine codec unchanged');
+    }
+  }
+  // Playout is paced: at most four frames per 20 ms tick, duplicates never played.
+  await until(() => of('playback').reduce((sum, entry) => sum + entry.payload.frames.length, 0) >= 48, '48 played frames');
+  await new Promise((done) => setTimeout(done, 60));
   const played = of('playback').flatMap((entry) => entry.payload.frames);
   assert.equal(played.length, 48);
+  assert.ok(of('playback').every((entry) => entry.payload.frames.length <= 4));
   for (const samples of played) {
     assert.ok(samples instanceof Float32Array);
     assert.equal(samples.length, 160);
@@ -195,9 +256,15 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
   assert.equal(telemetry.totalFrames, 48);
   for (const stats of telemetry.lanes) {
     assert.equal(stats.frames, 3);
-    assert.equal(stats.received, 3);
+    assert.equal(stats.received, 6);
     assert.equal(stats.state, 'healthy');
   }
+  // Engine counters are reported one to one; redundant copies are not faults.
+  assert.deepEqual(
+    [telemetry.jitter.reordered, telemetry.jitter.lost, telemetry.jitter.dropped, telemetry.jitter.pending],
+    [0, 0, 0, 0],
+  );
+  assert.deepEqual([telemetry.jitter.windowFrames, telemetry.jitter.windowMs], [64, 450]);
 
   processMessage(state, { type: 'dtmf', callId: 'call-live-1', digit: '5' }, emit);
   processMessage(state, { type: 'bye', callId: 'call-live-1' }, emit);
@@ -229,7 +296,16 @@ test('unreachable forwarder degrades to the loopback preview and keeps dialing u
   }
   const emitted = [];
   const emit = (type, payload) => emitted.push({ type, payload });
-  const state = createWorkerState(CARD, 'd'.repeat(32), { live: true, deps: { wasm, WebSocketClass: DeadSocket } });
+  let attempts = 0;
+  class CountedDeadSocket extends DeadSocket {
+    constructor() {
+      super();
+      attempts += 1;
+    }
+  }
+  const state = createWorkerState(CARD, 'd'.repeat(32), {
+    live: true, deps: { wasm, WebSocketClass: CountedDeadSocket, retryBaseMs: 2 },
+  });
   processMessage(state, { type: 'connect' }, emit);
   assert.equal(await state.connecting, false);
 
@@ -237,6 +313,7 @@ test('unreachable forwarder degrades to the loopback preview and keeps dialing u
   assert.equal(transport.mode, 'loopback');
   assert.equal(transport.label, TRANSPORT_LOOPBACK);
   assert.match(transport.reason, /WebSocket/);
+  assert.ok(attempts > 16, 'dead lanes are retried before the transport gives up');
   assert.equal(emitted.filter((entry) => entry.type === 'auth-frame').length, 16);
   assert.equal(emitted.find((entry) => entry.type === 'connected').payload.transport, 'loopback');
   assert.equal(state.live, null);
@@ -263,4 +340,214 @@ test('a gateway that rejects the signature never reaches live mode', async (t) =
   assert.equal(await state.connecting, false);
   assert.match(emitted.filter((entry) => entry.type === 'transport').at(-1).payload.reason, /rejected lane/);
   assert.equal(gateway.controls.length, 0);
+});
+
+async function liveCall(t, script, sid) {
+  const wasm = await loadWasm(t);
+  if (!wasm) return null;
+  const gateway = createGateway(CARD, script);
+  const emitted = [];
+  const emit = (type, payload) => emitted.push({ type, payload });
+  const of = (type) => emitted.filter((entry) => entry.type === type);
+  const state = createWorkerState(CARD, sid.repeat(32), {
+    live: true, deps: { wasm, WebSocketClass: gateway.WebSocketClass, retryBaseMs: 2 },
+  });
+  t.after(() => disconnectLive(state));
+  processMessage(state, { type: 'connect' }, emit);
+  assert.equal(await state.connecting, true);
+  const invite = buildInvite({ callId: `call-${sid}`, targetNumber: '049301234567', verifiedCallerId: '+15550100000' });
+  processMessage(state, { type: 'invite', payload: invite }, emit);
+  await until(() => of('call-progress').length >= (gateway.script.autoAnswer ? 2 : 1), 'call progress');
+  const playedFrames = () => of('playback').flatMap((entry) => entry.payload.frames);
+  return { gateway, state, emit, of, playedFrames, callId: invite.call_id };
+}
+
+test('payload normalization honors typed array offsets and resolves blobs', async () => {
+  const backing = new Uint8Array([9, 9, 1, 2, 3, 9]);
+  assert.deepEqual([...payloadBytes(backing.subarray(2, 5))], [1, 2, 3]);
+  assert.deepEqual([...payloadBytes(new DataView(backing.buffer, 3, 2))], [2, 3]);
+  assert.deepEqual([...payloadBytes(backing.buffer.slice(2, 4))], [1, 2]);
+  assert.deepEqual([...await payloadBytes(new Blob([backing.subarray(2, 5)]))], [1, 2, 3]);
+  assert.throws(() => payloadBytes('text frame'), /non-binary/);
+});
+
+test('audio is encoded only for writable lanes and mirrored half the writable pool away', async (t) => {
+  const call = await liveCall(t, { echo: false }, 'f');
+  if (!call) return;
+  const { gateway, state, emit } = call;
+  const payload = new Uint8Array(160).fill(0x9c);
+  const sockets = [...Array(16).keys()].map((laneId) => gateway.lanes.get(laneId));
+
+  // Every lane is backed up: nothing is encoded and no sequence number is used.
+  for (const socket of sockets) socket.bufferedAmount = 16385;
+  for (let i = 0; i < 3; i += 1) processMessage(state, { type: 'audio', payload }, emit);
+  assert.equal(gateway.audio.length, 0);
+  assert.equal(laneTelemetry(state).totalFrames, 0);
+  assert.ok(laneTelemetry(state).lanes.every((stats) => stats.frames === 0));
+
+  // Three lanes drain. The bound itself still counts as writable.
+  sockets[2].bufferedAmount = 0;
+  sockets[9].bufferedAmount = 16384;
+  sockets[12].bufferedAmount = 0;
+  for (let i = 0; i < 3; i += 1) processMessage(state, { type: 'audio', payload }, emit);
+  assert.deepEqual(gateway.audio.map(({ laneId, wire }) => [laneId, wire[5], Buffer.from(wire).readUInt32BE(6)]), [
+    [2, 2, 0], [9, 9, 0],
+    [9, 9, 1], [12, 12, 1],
+    [12, 12, 2], [2, 2, 2],
+  ]);
+  // The three skipped captures advanced the timestamp, not the sequence.
+  assert.equal(Buffer.from(gateway.audio[0].wire).readUInt32BE(10), 3 * 160);
+  // The mirrored copy is a separate buffer with only the stripe byte changed.
+  assert.notEqual(gateway.audio[0].wire.buffer, gateway.audio[1].wire.buffer);
+  assert.deepEqual(gateway.audio[0].wire.subarray(6), gateway.audio[1].wire.subarray(6));
+
+  // A closing socket is not writable, and a single lane carries no mirror.
+  sockets[2].readyState = 2;
+  sockets[9].bufferedAmount = 99999;
+  gateway.audio.length = 0;
+  processMessage(state, { type: 'audio', payload }, emit);
+  assert.deepEqual(gateway.audio.map(({ laneId, wire }) => [laneId, wire[5]]), [[12, 12]]);
+  assert.equal(laneTelemetry(state).totalFrames, 4);
+  sockets[2].readyState = 1;
+});
+
+test('early media plays before the answer while the microphone and DTMF wait for it', async (t) => {
+  const call = await liveCall(t, { earlyMedia: true, autoAnswer: false, echo: false }, 'a');
+  if (!call) return;
+  const { gateway, state, emit, of, playedFrames, callId } = call;
+  assert.deepEqual(of('call-progress').map((entry) => [entry.payload.state, entry.payload.earlyMedia]), [['early-media', true]]);
+  assert.deepEqual([state.earlyMedia, state.answered, state.callActive, state.callId], [true, false, true, callId]);
+  const timer = state.playoutTimer;
+  assert.ok(timer, 'RINGING with early_media starts playout');
+
+  // Ringback from the network: one plain buffer, one view into a larger
+  // buffer, one Blob, and a redundant copy. Order per lane is preserved.
+  const padded = Buffer.concat([Buffer.alloc(7, 0xee), audioWire(1, 1, 0x91), Buffer.alloc(5, 0xee)]);
+  gateway.deliver(0, new Uint8Array(audioWire(0, 0, 0x90)).buffer);
+  gateway.deliver(1, new Uint8Array(padded.buffer, padded.byteOffset + 7, 175));
+  gateway.deliver(2, new Blob([audioWire(2, 2, 0x92).subarray(0, 100)]));
+  gateway.deliver(2, new Uint8Array(audioWire(2, 2, 0x92).subarray(100)));
+  gateway.deliver(9, new Uint8Array(audioWire(9, 1, 0x91)).buffer);
+  await until(() => playedFrames().length >= 3, 'early media playback');
+  assert.deepEqual(playedFrames().map((samples) => samples[0]), [0x90, 0x91, 0x92].map(muLawToFloat));
+
+  // Nothing leaves the browser yet.
+  processMessage(state, { type: 'audio', payload: new Uint8Array(160).fill(0x9c) }, emit);
+  processMessage(state, { type: 'dtmf', callId, digit: '5' }, emit);
+  assert.equal(gateway.audio.length, 0);
+  assert.equal(gateway.controls.filter((entry) => entry.message.type === 'DTMF').length, 0);
+  assert.match(of('error').at(-1).payload.reason, /after the call is answered/);
+
+  gateway.control('ANSWER', { call_id: callId });
+  await until(() => of('call-progress').length === 2, 'answer');
+  assert.deepEqual(of('call-progress')[1].payload, { state: 'answered', earlyMedia: true, callId });
+  assert.equal(state.playoutTimer, timer, 'the answer keeps the running playout');
+  // The jitter buffer was not reset: the stream continues at sequence 3.
+  gateway.deliver(3, new Uint8Array(audioWire(3, 3, 0x93)).buffer);
+  await until(() => playedFrames().length >= 4, 'post-answer playback');
+  const telemetry = laneTelemetry(state);
+  assert.deepEqual([telemetry.jitter.lost, telemetry.jitter.dropped, telemetry.jitter.reordered], [0, 0, 0]);
+
+  processMessage(state, { type: 'audio', payload: new Uint8Array(160).fill(0x9c) }, emit);
+  processMessage(state, { type: 'dtmf', callId, digit: '5' }, emit);
+  assert.equal(gateway.audio.length, 2);
+  assert.deepEqual(gateway.controls.at(-1).message, { type: 'DTMF', call_id: callId, digit: '5' });
+
+  gateway.control('BYE', { call_id: callId, reason: 'FreeSWITCH hung up' });
+  await until(() => of('call-ended').length === 1, 'remote hangup');
+  assert.deepEqual([state.earlyMedia, state.answered, state.callActive, state.callId, state.playoutTimer],
+    [false, false, false, '', null]);
+});
+
+test('plain ringing starts no playout and an inbound INVITE never disturbs the active call', async (t) => {
+  const call = await liveCall(t, { autoAnswer: false, echo: false }, 'b');
+  if (!call) return;
+  const { gateway, state, emit, of, callId } = call;
+  assert.deepEqual(of('call-progress').map((entry) => entry.payload), [{ state: 'ringing', earlyMedia: false, callId }]);
+  assert.equal(state.playoutTimer, null);
+  gateway.control('ANSWER', { call_id: callId });
+  await until(() => state.answered, 'answer');
+  for (let i = 0; i < 5; i += 1) processMessage(state, { type: 'audio', payload: new Uint8Array(160).fill(0x9c) }, emit);
+  assert.equal(laneTelemetry(state).totalFrames, 5);
+
+  gateway.control('INVITE', { call_id: 'incoming-7', from_extension: '1002', target_number: '1001' });
+  await until(() => gateway.controls.at(-1).message.type === 'BYE', 'refusal of the incoming call');
+  assert.deepEqual(gateway.controls.at(-1).message, { type: 'BYE', call_id: 'incoming-7' });
+  assert.match(of('error').at(-1).payload.reason, /extension 1002 was declined/);
+  // The active call keeps its identity, its sequence and its media.
+  assert.deepEqual([state.callId, state.callActive, state.answered], [callId, true, true]);
+  assert.equal(laneTelemetry(state).totalFrames, 5);
+  assert.equal(of('call-ended').length, 0);
+  processMessage(state, { type: 'audio', payload: new Uint8Array(160).fill(0x9c) }, emit);
+  assert.equal(Buffer.from(gateway.audio.at(-1).wire).readUInt32BE(6), 5);
+});
+
+test('a lane that fails to open is retried and a superseded connect is discarded', async (t) => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const gateway = createGateway(CARD, { failFirst: new Set([3, 11]) });
+  const emitted = [];
+  const emit = (type, payload) => emitted.push({ type, payload });
+  const state = createWorkerState(CARD, '9'.repeat(32), {
+    live: true, deps: { wasm, WebSocketClass: gateway.WebSocketClass, retryBaseMs: 2 },
+  });
+  t.after(() => disconnectLive(state));
+  processMessage(state, { type: 'connect' }, emit);
+  assert.equal(await state.connecting, true);
+  assert.equal(gateway.sockets.length, 18, 'lanes 3 and 11 were opened twice');
+  assert.equal(gateway.auths.filter((auth) => auth.valid).length, 16);
+  assert.equal(laneTelemetry(state).activeLanes, 16);
+
+  // A disconnect while another connect is pending wins: no late "live" state.
+  const second = createGateway(CARD);
+  const other = createWorkerState(CARD, '8'.repeat(32), {
+    live: true, deps: { wasm, WebSocketClass: second.WebSocketClass, retryBaseMs: 2 },
+  });
+  const events = [];
+  processMessage(other, { type: 'connect' }, (type, payload) => events.push({ type, payload }));
+  disconnectLive(other);
+  assert.equal(await other.connecting, false);
+  await tick();
+  assert.deepEqual(events.map((entry) => entry.payload.mode).filter(Boolean), ['connecting']);
+  assert.equal(other.live, null);
+  assert.ok(second.sockets.length > 0 && second.sockets.every((socket) => socket.readyState === 3));
+});
+
+test('playback ring holds 32 frames and drops whole oldest frames on overflow', async () => {
+  let Processor = null;
+  globalThis.AudioWorkletProcessor = class {
+    constructor() {
+      this.port = {};
+    }
+  };
+  globalThis.registerProcessor = (name, implementation) => {
+    assert.equal(name, 'i2phone-audio');
+    Processor = implementation;
+  };
+  try {
+    await import('../audio-worklet.js');
+  } finally {
+    delete globalThis.AudioWorkletProcessor;
+    delete globalThis.registerProcessor;
+  }
+  const node = new Processor({});
+  const render = () => {
+    const output = new Float32Array(128);
+    node.process([], [[output]]);
+    return output;
+  };
+  // Start playing frame 0, then overflow: frames 0..7 go, including the partial one.
+  const pcm = (value) => new Float32Array(160).fill(value);
+  node.port.onmessage({ data: { type: 'playback', frames: [pcm(0), pcm(1)] } });
+  assert.ok(render().every((sample) => sample === 0));
+  node.port.onmessage({ data: { type: 'playback', frames: Array.from({ length: 38 }, (_, i) => pcm(i + 2)) } });
+  assert.equal(node.playback.length, 32);
+  assert.equal(node.droppedFrames, 8);
+  const heard = [];
+  for (let i = 0; i < 40; i += 1) heard.push(...render());
+  assert.deepEqual(heard.slice(0, 160 * 32), Array.from({ length: 160 * 32 }, (_, i) => 8 + Math.floor(i / 160)));
+  assert.ok(heard.slice(160 * 32).every((sample) => sample === 0));
+  // Loopback frames arrive as mu-law bytes.
+  node.port.onmessage({ data: { type: 'playback', frames: [Array(160).fill(0x80)] } });
+  assert.ok(render()[0] > 0.97);
 });

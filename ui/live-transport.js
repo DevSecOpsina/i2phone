@@ -9,7 +9,10 @@ export const TRANSPORT_LIVE = 'live 16-lane I2P gateway';
 export const TRANSPORT_LOOPBACK = 'loopback fallback';
 
 const MAX_FRAME_BYTES = 16 * 1024;
-const MAX_SOCKET_BACKLOG = 64 * 1024;
+// A lane with more than this queued is behind: audio goes to the other lanes.
+const MAX_SOCKET_BACKLOG = 16384;
+const OPEN_ATTEMPTS = 3;
+const RETRY_BASE_MS = 250;
 // Browsers queue WebSocket handshakes to one host, so 16 lanes over a slow
 // path open one after another. The gateway drops unregistered sessions at 90 s.
 const OPEN_TIMEOUT_MS = 45000;
@@ -31,6 +34,15 @@ export function muLawToFloat(byte) {
 }
 
 // Splits a lane byte stream into complete frames, each with its u32 length.
+// WebSocket payloads arrive as ArrayBuffer, as a typed array view (which may
+// cover only part of its buffer), or as a Blob when binaryType was not honored.
+export function payloadBytes(data) {
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (typeof data?.arrayBuffer === 'function') return data.arrayBuffer().then((buffer) => new Uint8Array(buffer));
+  throw new Error('Gateway sent a non-binary WebSocket message');
+}
+
 export class FrameReader {
   constructor() {
     this.buffer = new Uint8Array(0);
@@ -56,7 +68,10 @@ export class FrameReader {
 }
 
 export class LiveTransport {
-  constructor({ card, wasm, WebSocketClass, timeoutMs = OPEN_TIMEOUT_MS, onControl, onAudio, onLaneClosed, onClosed }) {
+  constructor({
+    card, wasm, WebSocketClass, timeoutMs = OPEN_TIMEOUT_MS, openAttempts = OPEN_ATTEMPTS, retryBaseMs = RETRY_BASE_MS,
+    redundantLanes = true, onControl, onAudio, onLaneClosed, onClosed,
+  }) {
     if (!card?.forwarderUrl || !card?.forwarderCapability || !card?.cardCode) {
       throw new Error('Card has no forwarder endpoint');
     }
@@ -65,6 +80,9 @@ export class LiveTransport {
     this.wasm = wasm;
     this.WebSocketClass = WebSocketClass;
     this.timeoutMs = timeoutMs;
+    this.openAttempts = Math.max(1, openAttempts);
+    this.retryBaseMs = retryBaseMs;
+    this.redundantLanes = Boolean(redundantLanes);
     this.onControl = onControl ?? (() => {});
     this.onAudio = onAudio ?? (() => {});
     this.onLaneClosed = onLaneClosed ?? (() => {});
@@ -72,6 +90,7 @@ export class LiveTransport {
     this.engine = null;
     this.sockets = [];
     this.readers = [];
+    this.retryTimers = new Set();
     this.authenticated = new Set();
     this.established = false;
     this.closed = false;
@@ -92,7 +111,9 @@ export class LiveTransport {
       (byte) => byte.toString(16).padStart(2, '0')).join('');
     const vault = engineCall(() => this.wasm.VaultSession.create_profile(this.card.cardCode, secret));
     try {
-      return engineCall(() => new this.wasm.SoftphoneEngine(vault));
+      const engine = engineCall(() => new this.wasm.SoftphoneEngine(vault));
+      engine.set_redundant_lanes(this.redundantLanes);
+      return engine;
     } finally {
       vault.free();
     }
@@ -109,62 +130,102 @@ export class LiveTransport {
       };
       const timer = setTimeout(() => fail('gateway connection timed out'), this.timeoutMs);
       this.engine = this.createEngine();
-      const url = this.card.forwarderUrl;
-      const protocol = `i2phone.v1.${this.card.forwarderCapability}`;
-      for (let laneId = 0; laneId < LANE_COUNT; laneId += 1) {
-        let socket;
-        try {
-          socket = new this.WebSocketClass(url, [protocol]);
-        } catch (error) {
-          fail(`forwarder WebSocket could not be created: ${error.message}`);
-          return;
-        }
-        socket.binaryType = 'arraybuffer';
-        this.sockets[laneId] = socket;
-        this.readers[laneId] = new FrameReader();
-        let sentAt = 0;
-        socket.onopen = () => {
-          try {
-            sentAt = Date.now();
-            socket.send(engineCall(() => this.engine.auth_frame(laneId)));
-          } catch (error) {
-            fail(error.message);
-          }
-        };
-        socket.onmessage = (event) => {
-          if (this.closed) return;
-          try {
-            for (const frame of this.readers[laneId].push(event.data)) {
-              if (!this.authenticated.has(laneId)) {
-                this.acceptAuth(laneId, frame, Date.now() - sentAt);
-                if (this.authenticated.size === LANE_COUNT) this.send(0, engineCall(() => this.engine.register()));
-              } else if (!this.established) {
-                const message = this.control(laneId, frame);
-                if (message?.type === 'REGISTERED') {
-                  clearTimeout(timer);
-                  this.established = true;
-                  resolve(this);
-                } else if (message?.type === 'ERROR') {
-                  fail(`gateway refused registration: ${message.reason ?? 'unknown reason'}`);
-                }
-              } else {
-                this.receive(laneId, frame);
-              }
-            }
-          } catch (error) {
-            if (this.established) this.laneLost(laneId, error.message);
-            else fail(error.message);
-          }
-        };
-        socket.onerror = () => {
-          if (!this.established) fail('forwarder WebSocket connection failed');
-        };
-        socket.onclose = () => {
-          if (this.established) this.laneLost(laneId, 'lane socket closed');
-          else fail('forwarder WebSocket closed before the gateway registered the operator');
-        };
-      }
+      const established = () => {
+        clearTimeout(timer);
+        this.established = true;
+        resolve(this);
+      };
+      for (let laneId = 0; laneId < LANE_COUNT; laneId += 1) this.openLane(laneId, 1, fail, established);
     });
+  }
+
+  // One lane socket. A socket that dies before AUTH_OK is reopened with
+  // backoff; an explicit rejection by the gateway is final.
+  openLane(laneId, attempt, fail, established) {
+    if (this.closed) return;
+    let socket;
+    try {
+      socket = new this.WebSocketClass(this.card.forwarderUrl, [`i2phone.v1.${this.card.forwarderCapability}`]);
+    } catch (error) {
+      fail(`forwarder WebSocket could not be created: ${error.message}`);
+      return;
+    }
+    socket.binaryType = 'arraybuffer';
+    this.sockets[laneId] = socket;
+    this.readers[laneId] = new FrameReader();
+    let sentAt = 0;
+    let pending = null;
+    const current = () => !this.closed && this.sockets[laneId] === socket;
+    const lost = (reason) => {
+      if (!current()) return;
+      if (this.established) {
+        this.laneLost(laneId, reason);
+      } else if (this.authenticated.has(laneId) || attempt >= this.openAttempts) {
+        fail(reason);
+      } else {
+        // Detach the dead socket so its late events cannot touch the retry.
+        socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
+        this.sockets[laneId] = null;
+        const retry = setTimeout(() => {
+          this.retryTimers.delete(retry);
+          this.openLane(laneId, attempt + 1, fail, established);
+        }, this.retryBaseMs * 2 ** (attempt - 1));
+        this.retryTimers.add(retry);
+      }
+    };
+    const handle = (bytes) => {
+      if (!current()) return;
+      try {
+        for (const frame of this.readers[laneId].push(bytes)) {
+          if (!this.authenticated.has(laneId)) {
+            this.acceptAuth(laneId, frame, Date.now() - sentAt);
+            if (this.authenticated.size === LANE_COUNT) this.send(0, engineCall(() => this.engine.register()));
+          } else if (!this.established) {
+            const message = this.control(laneId, frame);
+            if (message?.type === 'REGISTERED') established();
+            else if (message?.type === 'ERROR') fail(`gateway refused registration: ${message.reason ?? 'unknown reason'}`);
+          } else {
+            this.receive(laneId, frame);
+          }
+        }
+      } catch (error) {
+        if (this.established) this.laneLost(laneId, error.message);
+        else fail(error.message);
+      }
+    };
+    socket.onopen = () => {
+      if (!current()) return;
+      try {
+        sentAt = Date.now();
+        socket.send(engineCall(() => this.engine.auth_frame(laneId)));
+      } catch (error) {
+        fail(error.message);
+      }
+    };
+    socket.onmessage = (event) => {
+      if (!current()) return;
+      let bytes;
+      try {
+        bytes = payloadBytes(event.data);
+      } catch (error) {
+        lost(error.message);
+        return;
+      }
+      // Blob payloads resolve asynchronously: chain them, and everything that
+      // arrives meanwhile, so the lane byte stream keeps its order.
+      if (pending || typeof bytes.then === 'function') {
+        pending = Promise.resolve(pending).then(() => bytes).then(handle, (error) => lost(error.message));
+        const settled = pending;
+        settled.then(() => {
+          if (pending === settled) pending = null;
+        });
+      } else {
+        handle(bytes);
+      }
+    };
+    socket.onerror = () => lost('forwarder WebSocket connection failed');
+    socket.onclose = () => lost(this.established
+      ? 'lane socket closed' : 'forwarder WebSocket closed before the gateway registered the operator');
   }
 
   acceptAuth(laneId, frame, rttMs) {
@@ -241,28 +302,59 @@ export class LiveTransport {
     this.send(0, engineCall(() => this.engine.bye(callId)));
   }
 
-  // Stripes one 20 ms G.711 mu-law frame onto the next authenticated lane.
+  // BYE for a call that is not the active one. The active call's media state is kept.
+  decline(callId) {
+    this.send(0, engineCall(() => this.engine.decline(callId)));
+  }
+
+  // Authenticated lanes whose socket is open and not backed up, ascending.
+  writableLanes() {
+    const lanes = [];
+    for (const laneId of this.authenticated) {
+      const socket = this.sockets[laneId];
+      if (socket?.readyState === 1 && !(socket.bufferedAmount > MAX_SOCKET_BACKLOG)) lanes.push(laneId);
+    }
+    return lanes.sort((a, b) => a - b);
+  }
+
+  // Stripes one 20 ms G.711 mu-law frame onto the next writable lane and, with
+  // redundant lanes, mirrors it half the writable pool away. Returns null and
+  // consumes no sequence number when no lane can take the frame.
   sendAudio(muLawPayload) {
     const payload = new Uint8Array(muLawPayload);
     if (payload.length !== FRAME_SAMPLES) return null;
+    const writable = this.writableLanes();
+    if (writable.length === 0) {
+      this.engine.skip_audio_frame();
+      return null;
+    }
+    let mask = 0;
+    for (const laneId of writable) mask |= 1 << laneId;
     const samples = new Float32Array(FRAME_SAMPLES);
     for (let i = 0; i < FRAME_SAMPLES; i += 1) samples[i] = muLawToFloat(payload[i]);
-    const frame = engineCall(() => this.engine.encode_audio(samples));
+    const frame = engineCall(() => this.engine.encode_audio_on_lanes(samples, mask));
+    if (frame.length === 0) return null;
     const laneId = frame[5];
-    const socket = this.sockets[laneId];
-    // Late audio is worthless: drop the frame instead of queueing behind a stalled lane.
-    if (socket?.readyState === 1 && !(socket.bufferedAmount > MAX_SOCKET_BACKLOG)) socket.send(frame);
-    return { laneId, seq: readU32be(frame, 6), frame };
+    this.sockets[laneId].send(frame);
+    let secondaryLane = null;
+    if (this.redundantLanes && writable.length >= 2) {
+      secondaryLane = writable[(writable.indexOf(laneId) + Math.floor(writable.length / 2)) % writable.length];
+      const copy = frame.slice();
+      copy[5] = secondaryLane;
+      this.sockets[secondaryLane].send(copy);
+    }
+    return { laneId, secondaryLane, seq: readU32be(frame, 6), frame };
   }
 
-  // Returns every frame the engine jitter buffer is ready to play, in order.
-  drainAudio() {
+  // Returns up to limit frames the engine jitter buffer is ready to play, in order.
+  drainAudio(limit = Infinity) {
     const frames = [];
-    for (;;) {
+    while (frames.length < limit) {
       const samples = this.engine.pull_audio();
-      if (samples.length === 0) return frames;
+      if (samples.length === 0) break;
       frames.push(samples);
     }
+    return frames;
   }
 
   telemetry() {
@@ -272,6 +364,8 @@ export class LiveTransport {
   close() {
     if (this.closed) return;
     this.closed = true;
+    for (const timer of this.retryTimers) clearTimeout(timer);
+    this.retryTimers.clear();
     for (const socket of this.sockets) {
       if (!socket) continue;
       socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;

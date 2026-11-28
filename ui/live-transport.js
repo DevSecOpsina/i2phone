@@ -96,8 +96,13 @@ export class LiveTransport {
     this.retryTimers = new Set();
     this.keepaliveTimer = null;
     this.authenticated = new Set();
+    this.acceptingAudio = false;
     this.established = false;
     this.closed = false;
+  }
+
+  setAcceptingAudio(enabled) {
+    this.acceptingAudio = Boolean(enabled);
   }
 
   get sessionId() {
@@ -289,6 +294,7 @@ export class LiveTransport {
 
   receive(laneId, frame) {
     if (frame[4] === FRAME_KIND_AUDIO) {
+      if (!this.acceptingAudio) return;
       try {
         engineCall(() => this.engine.push_audio(laneId, frame));
       } catch {
@@ -325,6 +331,7 @@ export class LiveTransport {
   }
 
   invite(callId, targetNumber, verifiedCallerId) {
+    this.acceptingAudio = false;
     this.send(0, engineCall(() => this.engine.invite(callId, targetNumber, verifiedCallerId)));
   }
 
@@ -333,6 +340,7 @@ export class LiveTransport {
   }
 
   bye(callId) {
+    this.acceptingAudio = false;
     this.send(0, engineCall(() => this.engine.bye(callId)));
   }
 

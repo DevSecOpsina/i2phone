@@ -125,6 +125,7 @@ function broadcast(state, emit, type, payload = {}) {
 function stopLiveMedia(state) {
   state.earlyMedia = false;
   state.answered = false;
+  state.live?.setAcceptingAudio(false);
   if (state.playoutTimer) clearInterval(state.playoutTimer);
   state.playoutTimer = null;
 }
@@ -140,6 +141,7 @@ function playLiveAudio(state, emit) {
 // Idempotent: early media starts playout and the later ANSWER keeps it,
 // together with the jitter buffer state.
 function startPlayout(state, emit) {
+  state.live?.setAcceptingAudio(true);
   if (state.playoutTimer) return;
   state.playoutTimer = setInterval(() => playLiveAudio(state, emit), PLAYOUT_TICK_MS);
   state.playoutTimer.unref?.();

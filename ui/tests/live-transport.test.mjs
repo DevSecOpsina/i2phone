@@ -601,6 +601,37 @@ test('keepalive sends PING/PONG on all 16 lanes and live drop triggers auto and 
   assert.equal(state.transport, 'live');
 });
 
+test('trailing audio from a retired call never poisons the jitter sequence of the next call', async (t) => {
+  const call = await liveCall(t, { autoAnswer: false, echo: false }, '7');
+  if (!call) return;
+  const { gateway, state, emit, of, playedFrames, callId } = call;
+  gateway.control('ANSWER', { call_id: callId });
+  await until(() => state.answered, 'first call answered');
+  gateway.deliver(0, new Uint8Array(audioWire(0, 0, 0x90)).buffer);
+  await until(() => playedFrames().length >= 1, 'first call playback');
+
+  processMessage(state, { type: 'bye', callId }, emit);
+  assert.equal(state.callActive, false);
+
+  // Start a second call; trailing high-sequence frames from the retired call arrive before ANSWER.
+  const secondInvite = buildInvite({ callId: 'call-second', targetNumber: '049301234567', verifiedCallerId: '+15550100000' });
+  processMessage(state, { type: 'invite', payload: secondInvite }, emit);
+  await until(() => of('call-progress').at(-1)?.payload.callId === 'call-second', 'second call ringing');
+  gateway.deliver(5, new Uint8Array(audioWire(5, 85, 0x99)).buffer);
+  gateway.deliver(6, new Uint8Array(audioWire(6, 86, 0x99)).buffer);
+  await tick();
+
+  // Answer the second call: sequence 0..2 must play immediately without being dropped as stale.
+  const beforeCount = playedFrames().length;
+  gateway.control('ANSWER', { call_id: 'call-second' });
+  await until(() => state.answered, 'second call answered');
+  gateway.deliver(0, new Uint8Array(audioWire(0, 0, 0x91)).buffer);
+  gateway.deliver(1, new Uint8Array(audioWire(1, 1, 0x92)).buffer);
+  gateway.deliver(2, new Uint8Array(audioWire(2, 2, 0x93)).buffer);
+  await until(() => playedFrames().length >= beforeCount + 3, 'second call audio plays from seq 0');
+  assert.deepEqual(playedFrames().slice(beforeCount).map((s) => s[0]), [0x91, 0x92, 0x93].map(muLawToFloat));
+});
+
 test('audio processor resamples between native 48 kHz and 8 kHz for stereo output and capture', async () => {
   let Processor = null;
   globalThis.AudioWorkletProcessor = class {

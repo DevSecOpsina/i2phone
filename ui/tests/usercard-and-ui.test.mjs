@@ -183,12 +183,16 @@ test('first screen has no passwords or profiles and the softphone keeps a clean 
   assert.match(html, /<details class="tech-details">/);
   assert.match(html, /<summary>Connection details<\/summary>/);
   for (const id of [
-    'call-status', 'operator-extension', 'target-number', 'backspace-button', 'recent-calls',
-    'server-b32', 'card-id', 'vault-status', 'tunnel-pool', 'tunnel-length', 'router-mode',
+    'call-status', 'status-led', 'reconnect-button', 'call-strip', 'operator-extension', 'target-number',
+    'backspace-button', 'recent-calls', 'tab-dialpad', 'tab-history', 'tab-audio', 'speaker-volume',
+    'speaker-meter', 'mic-meter', 'mic-select', 'speaker-select', 'test-speaker-button', 'echo-test-button',
+    'tone-test-button', 'server-b32', 'card-id', 'vault-status', 'tunnel-pool', 'tunnel-length', 'router-mode',
     'transport-mode', 'lane-matrix', 'lane-summary', 'jitter-status',
   ]) {
     assert.match(html, new RegExp(`id="${id}"`), id);
   }
+  assert.doesNotMatch(app, /sampleRate:\s*8000/, 'app.js uses native AudioContext sample rate');
+  assert.match(app, /outputChannelCount:\s*\[2\]/, 'audio node outputs stereo channels');
   const keypad = html.slice(html.indexOf('<div id="dialpad"'), html.indexOf('</div>', html.indexOf('<div id="dialpad"')));
   for (const [digit, letters] of [
     ['1', ''], ['2', 'ABC'], ['3', 'DEF'], ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'],

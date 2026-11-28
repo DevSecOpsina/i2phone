@@ -63,7 +63,7 @@ function createGateway(card, script = {}) {
     format: 'jwk',
   });
   const gateway = {
-    sockets: [], auths: [], controls: [], audio: [], lanes: new Map(), protocols: new Set(),
+    sockets: [], auths: [], controls: [], pings: [], audio: [], lanes: new Map(), protocols: new Set(),
     script: { earlyMedia: false, autoAnswer: true, echo: true, failFirst: new Set(), ...script },
     redundant: false,
     echoed: new Set(),
@@ -127,8 +127,14 @@ function createGateway(card, script = {}) {
             : { type: 'ERROR', reason: 'authentication failed' }));
         } else if (wire[4] === 1) {
           const message = parseControlFrame(wire);
-          gateway.controls.push({ laneId: this.laneId, message });
           const control = (type, fields = {}) => this.reply(frame('\x01', { type, ...fields }));
+          if (message.type === 'PING') {
+            gateway.pings.push({ laneId: this.laneId, message });
+            const { type: _t, ...rest } = message;
+            control('PONG', rest);
+            return;
+          }
+          gateway.controls.push({ laneId: this.laneId, message });
           if (message.type === 'REGISTER') {
             if (gateway.lanes.size === 16) control('REGISTERED', { operator_extension: card.operatorExtension, lanes: 16 });
             else control('ERROR', { reason: 'REGISTER requires 16 authenticated lanes' });
@@ -554,4 +560,89 @@ test('playback ring holds 32 frames and drops whole oldest frames on overflow', 
   // Loopback frames arrive as mu-law bytes.
   node.port.onmessage({ data: { type: 'playback', frames: [Array(160).fill(0x80)] } });
   assert.ok(render()[0] > 0.97);
+});
+
+test('keepalive sends PING/PONG on all 16 lanes and live drop triggers auto and manual reconnect', async (t) => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const gateway = createGateway(CARD);
+  const emitted = [];
+  const emit = (type, payload) => emitted.push({ type, payload });
+  const state = createWorkerState(CARD, 'f'.repeat(32), {
+    live: true,
+    deps: {
+      wasm,
+      WebSocketClass: gateway.WebSocketClass,
+      keepaliveMs: 25,
+      reconnectBaseMs: 30,
+      reconnectMaxMs: 60,
+    },
+  });
+  t.after(() => disconnectLive(state));
+
+  processMessage(state, { type: 'connect' }, emit);
+  assert.equal(await state.connecting, true);
+  await until(() => new Set(gateway.pings.map((p) => p.laneId)).size === 16, 'all 16 lanes pinged');
+  const firstTransport = state.live;
+
+  // Dropping lane 0 drops to loopback with reconnecting hint, then automatically restores live mode.
+  gateway.lanes.get(0).onclose?.();
+  const droppedEvent = emitted.findLast((entry) => entry.type === 'transport' && entry.payload.mode === 'loopback');
+  assert.equal(droppedEvent.payload.reconnecting, true);
+  assert.match(droppedEvent.payload.reason, /lane socket closed/);
+  await until(() => state.transport === 'live' && state.live && state.live !== firstTransport, 'auto-reconnect to live');
+
+  // Manual reconnect also transitions loopback -> live cleanly.
+  state.live.close();
+  state.live = null;
+  state.transport = 'loopback';
+  processMessage(state, { type: 'reconnect' }, emit);
+  assert.equal(await state.connecting, true);
+  assert.equal(state.transport, 'live');
+});
+
+test('audio processor resamples between native 48 kHz and 8 kHz for stereo output and capture', async () => {
+  let Processor = null;
+  globalThis.AudioWorkletProcessor = class {
+    constructor() {
+      this.port = { messages: [], postMessage(msg) { this.messages.push(msg); } };
+    }
+  };
+  globalThis.registerProcessor = (_name, implementation) => {
+    Processor = implementation;
+  };
+  try {
+    await import(`../audio-worklet.js?native=${Date.now()}`);
+  } finally {
+    delete globalThis.AudioWorkletProcessor;
+    delete globalThis.registerProcessor;
+  }
+  const node = new Processor({ processorOptions: { sampleRate: 48000 } });
+  const frame8k = new Float32Array(160);
+  for (let i = 0; i < 160; i += 1) frame8k[i] = 0.4 * Math.sin((2 * Math.PI * 440 * i) / 8000);
+  node.port.onmessage({ data: { type: 'playback', frames: [frame8k] } });
+
+  let leftSum = 0;
+  let stereoEqual = true;
+  for (let q = 0; q < 9; q += 1) {
+    const left = new Float32Array(128);
+    const right = new Float32Array(128);
+    node.process([], [[left, right]]);
+    for (let i = 0; i < 128; i += 1) {
+      leftSum += Math.abs(left[i]);
+      if (left[i] !== right[i]) stereoEqual = false;
+    }
+  }
+  assert.ok(leftSum > 50, '48 kHz resampled stereo playback is non-zero');
+  assert.equal(stereoEqual, true, 'both stereo channels receive identical signal');
+
+  // Capture 960 samples @ 48 kHz -> 160 samples @ 8 kHz -> 1 encoded audio message.
+  for (let i = 0; i < 960; i += 128) {
+    const chunk = new Float32Array(128);
+    for (let j = 0; j < 128; j += 1) chunk[j] = 0.25 * Math.sin((2 * Math.PI * 440 * (i + j)) / 48000);
+    node.process([[chunk]], [[]]);
+  }
+  const audioMsgs = node.port.messages.filter((m) => m.type === 'audio');
+  assert.equal(audioMsgs.length, 1);
+  assert.equal(audioMsgs[0].payload.length, 160);
 });

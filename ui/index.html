@@ -56,60 +56,129 @@
     </section>
 
     <section id="console" class="console" aria-labelledby="console-title" hidden>
-      <div class="console-heading" aria-labelledby="console-title">
-        <div class="status-block">
-          <p class="eyebrow">Softphone</p>
-          <h2 id="console-title">Phone</h2>
-          <p id="call-status" class="status-badge" role="status" aria-live="polite">Ready</p>
-          <p id="status-detail" class="status-detail" role="status" aria-live="polite"></p>
+      <div class="softphone-shell">
+        <div class="console-heading zoiper-bar" aria-labelledby="console-title">
+          <div class="status-block">
+            <div class="status-title-row">
+              <span id="status-led" class="status-led" data-state="connecting" aria-hidden="true"></span>
+              <p class="eyebrow">Softphone</p>
+              <h2 id="console-title">Phone</h2>
+              <span id="operator-extension" class="operator-badge">Ext 1001</span>
+            </div>
+            <p id="call-status" class="status-badge" role="status" aria-live="polite">Connecting...</p>
+            <p id="status-detail" class="status-detail" role="status" aria-live="polite"></p>
+          </div>
+          <div class="console-actions">
+            <button type="button" id="reconnect-button" class="button button-secondary button-compact" hidden>Reconnect</button>
+            <button type="button" id="lock-profile-button" class="button button-ghost button-compact">Change card</button>
+          </div>
         </div>
-        <div class="console-actions">
-          <span id="operator-extension" class="operator-badge">Ext 1001</span>
-          <button type="button" id="lock-profile-button" class="button button-ghost">Change card</button>
+
+        <div id="call-strip" class="call-strip" role="status" aria-live="polite" hidden>
+          <div class="call-strip-info">
+            <span id="active-call-target" class="mono">-</span>
+            <span id="active-call-timer" class="call-strip-timer">Calling</span>
+          </div>
+          <div class="call-strip-meters" aria-hidden="true">
+            <span class="meter-tag">RX</span>
+            <meter id="strip-spk-meter" class="level-meter" min="0" max="1" value="0"></meter>
+            <span class="meter-tag">TX</span>
+            <meter id="strip-mic-meter" class="level-meter" min="0" max="1" value="0"></meter>
+          </div>
         </div>
-      </div>
 
-      <div class="console-grid">
-        <section class="panel dialer-panel" aria-labelledby="dialer-title">
-          <h3 id="dialer-title">Dialer</h3>
-          <div class="field caller-field">
-            <label for="verified-caller-id">Your verified phone number*</label>
-            <input type="tel" id="verified-caller-id" name="verifiedCallerId" required autocomplete="tel" inputmode="tel" placeholder="+15550100000" aria-describedby="verified-caller-id-help">
-            <p class="field-help" id="verified-caller-id-help">Passed to FreeSWITCH and sent to the SIP provider as your outbound Caller ID during testing</p>
+        <section class="panel softphone-panel" aria-label="Zoiper-style handset">
+          <div class="zoiper-tabs" role="tablist" aria-label="Softphone views">
+            <button type="button" role="tab" id="tab-dialpad" aria-selected="true" tabindex="0">Dialpad</button>
+            <button type="button" role="tab" id="tab-history" aria-selected="false" tabindex="-1">Recent</button>
+            <button type="button" role="tab" id="tab-audio" aria-selected="false" tabindex="-1">Audio</button>
           </div>
 
-          <div class="dial-display">
-            <label for="target-number" class="visually-hidden">Phone number to dial</label>
-            <input type="tel" id="target-number" name="targetNumber" inputmode="tel" autocomplete="tel" placeholder="Enter phone number" aria-describedby="target-help">
-            <button type="button" id="backspace-button" class="backspace" aria-label="Delete last digit">⌫</button>
-          </div>
-          <p class="field-help" id="target-help">Type a number or tap the keys. During a call, the keys send DTMF tones.</p>
+          <div id="panel-dialpad" role="tabpanel" aria-labelledby="tab-dialpad">
+            <div class="panel-body dialer-panel">
+              <div class="dial-display">
+                <label for="target-number" class="visually-hidden">Phone number to dial</label>
+                <input type="tel" id="target-number" name="targetNumber" inputmode="tel" autocomplete="tel" placeholder="Enter phone number" aria-describedby="target-help">
+                <button type="button" id="backspace-button" class="backspace" aria-label="Delete last digit">⌫</button>
+              </div>
+              <p class="field-help" id="target-help">Type a number or tap the keys. During a call, the keys send DTMF tones.</p>
 
-          <div id="dialpad" class="dialpad" aria-label="Dialpad">
-            <button type="button" class="key" data-digit="1" aria-label="1"><span class="key-main">1</span></button>
-            <button type="button" class="key" data-digit="2" aria-label="2 ABC"><span class="key-main">2</span><span class="key-sub">ABC</span></button>
-            <button type="button" class="key" data-digit="3" aria-label="3 DEF"><span class="key-main">3</span><span class="key-sub">DEF</span></button>
-            <button type="button" class="key" data-digit="4" aria-label="4 GHI"><span class="key-main">4</span><span class="key-sub">GHI</span></button>
-            <button type="button" class="key" data-digit="5" aria-label="5 JKL"><span class="key-main">5</span><span class="key-sub">JKL</span></button>
-            <button type="button" class="key" data-digit="6" aria-label="6 MNO"><span class="key-main">6</span><span class="key-sub">MNO</span></button>
-            <button type="button" class="key" data-digit="7" aria-label="7 PQRS"><span class="key-main">7</span><span class="key-sub">PQRS</span></button>
-            <button type="button" class="key" data-digit="8" aria-label="8 TUV"><span class="key-main">8</span><span class="key-sub">TUV</span></button>
-            <button type="button" class="key" data-digit="9" aria-label="9 WXYZ"><span class="key-main">9</span><span class="key-sub">WXYZ</span></button>
-            <button type="button" class="key" data-digit="*" aria-label="Star"><span class="key-main">*</span></button>
-            <button type="button" class="key" data-digit="0" data-plus aria-label="0, hold for plus"><span class="key-main">0</span><span class="key-sub">+</span></button>
-            <button type="button" class="key" data-digit="#" aria-label="Hash"><span class="key-main">#</span></button>
+              <div class="field caller-field">
+                <label for="verified-caller-id">Your verified phone number*</label>
+                <input type="tel" id="verified-caller-id" name="verifiedCallerId" required autocomplete="tel" inputmode="tel" placeholder="+15550100000" aria-describedby="verified-caller-id-help">
+                <p class="field-help" id="verified-caller-id-help">Passed to FreeSWITCH and sent to the SIP provider as your outbound Caller ID during testing</p>
+              </div>
+
+              <div id="dialpad" class="dialpad" aria-label="Dialpad">
+                <button type="button" class="key" data-digit="1" aria-label="1"><span class="key-main">1</span></button>
+                <button type="button" class="key" data-digit="2" aria-label="2 ABC"><span class="key-main">2</span><span class="key-sub">ABC</span></button>
+                <button type="button" class="key" data-digit="3" aria-label="3 DEF"><span class="key-main">3</span><span class="key-sub">DEF</span></button>
+                <button type="button" class="key" data-digit="4" aria-label="4 GHI"><span class="key-main">4</span><span class="key-sub">GHI</span></button>
+                <button type="button" class="key" data-digit="5" aria-label="5 JKL"><span class="key-main">5</span><span class="key-sub">JKL</span></button>
+                <button type="button" class="key" data-digit="6" aria-label="6 MNO"><span class="key-main">6</span><span class="key-sub">MNO</span></button>
+                <button type="button" class="key" data-digit="7" aria-label="7 PQRS"><span class="key-main">7</span><span class="key-sub">PQRS</span></button>
+                <button type="button" class="key" data-digit="8" aria-label="8 TUV"><span class="key-main">8</span><span class="key-sub">TUV</span></button>
+                <button type="button" class="key" data-digit="9" aria-label="9 WXYZ"><span class="key-main">9</span><span class="key-sub">WXYZ</span></button>
+                <button type="button" class="key" data-digit="*" aria-label="Star"><span class="key-main">*</span></button>
+                <button type="button" class="key" data-digit="0" data-plus aria-label="0, hold for plus"><span class="key-main">0</span><span class="key-sub">+</span></button>
+                <button type="button" class="key" data-digit="#" aria-label="Hash"><span class="key-main">#</span></button>
+              </div>
+
+              <div class="button-row call-controls">
+                <button type="button" id="call-button" class="button button-call">Call</button>
+                <button type="button" id="hangup-button" class="button button-hangup" disabled>Hang Up</button>
+                <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false">Mute</button>
+              </div>
+            </div>
           </div>
 
-          <div class="button-row call-controls">
-            <button type="button" id="call-button" class="button button-call">Call</button>
-            <button type="button" id="hangup-button" class="button button-hangup" disabled>Hang Up</button>
-            <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false">Mute</button>
+          <div id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+            <div class="panel-body recent-panel">
+              <h3 id="recent-title">Recent Calls</h3>
+              <ol id="recent-calls" class="recent-list" aria-label="Recent calls"></ol>
+            </div>
           </div>
-        </section>
 
-        <section class="panel recent-panel" aria-labelledby="recent-title">
-          <h3 id="recent-title">Recent Calls</h3>
-          <ol id="recent-calls" class="recent-list" aria-label="Recent calls"></ol>
+          <div id="panel-audio" role="tabpanel" aria-labelledby="tab-audio" hidden>
+            <div class="panel-body audio-panel">
+              <div class="field">
+                <div class="slider-header">
+                  <label for="speaker-volume">Speaker volume</label>
+                  <output id="speaker-volume-value" for="speaker-volume">130%</output>
+                </div>
+                <input type="range" id="speaker-volume" min="0" max="200" step="5" value="130" aria-valuetext="130%">
+                <div class="meter-row">
+                  <span class="field-help">Output level</span>
+                  <meter id="speaker-meter" class="level-meter" min="0" max="1" value="0" aria-label="Speaker output level"></meter>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="mic-select">Microphone input</label>
+                <select id="mic-select" name="micSelect">
+                  <option value="">System default microphone</option>
+                </select>
+                <div class="meter-row">
+                  <span class="field-help">Input level</span>
+                  <meter id="mic-meter" class="level-meter" min="0" max="1" value="0" aria-label="Microphone input level"></meter>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="speaker-select">Speaker output</label>
+                <select id="speaker-select" name="speakerSelect">
+                  <option value="">System default speaker</option>
+                </select>
+                <p id="speaker-select-help" class="field-help">If sound is quiet, raise Speaker volume and click Test speaker.</p>
+              </div>
+
+              <div class="button-row audio-test-actions">
+                <button type="button" id="test-speaker-button" class="button button-secondary button-compact">Test speaker</button>
+                <button type="button" id="echo-test-button" class="button button-secondary button-compact">Echo test (9196)</button>
+                <button type="button" id="tone-test-button" class="button button-secondary button-compact">Tone test (9197)</button>
+              </div>
+            </div>
+          </div>
         </section>
       </div>
 

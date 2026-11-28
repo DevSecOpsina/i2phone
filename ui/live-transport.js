@@ -16,6 +16,7 @@ const RETRY_BASE_MS = 250;
 // Browsers queue WebSocket handshakes to one host, so 16 lanes over a slow
 // path open one after another. The gateway drops unregistered sessions at 90 s.
 const OPEN_TIMEOUT_MS = 45000;
+const KEEPALIVE_INTERVAL_MS = 30000;
 const BIAS = 132;
 
 // wasm-bindgen reports Rust errors as plain strings.
@@ -70,7 +71,7 @@ export class FrameReader {
 export class LiveTransport {
   constructor({
     card, wasm, WebSocketClass, timeoutMs = OPEN_TIMEOUT_MS, openAttempts = OPEN_ATTEMPTS, retryBaseMs = RETRY_BASE_MS,
-    redundantLanes = true, onControl, onAudio, onProgress, onLaneClosed, onClosed,
+    keepaliveMs = KEEPALIVE_INTERVAL_MS, redundantLanes = true, onControl, onAudio, onProgress, onLaneClosed, onClosed,
   }) {
     if (!card?.forwarderUrl || !card?.forwarderCapability || !card?.cardCode) {
       throw new Error('Card has no forwarder endpoint');
@@ -82,6 +83,7 @@ export class LiveTransport {
     this.timeoutMs = timeoutMs;
     this.openAttempts = Math.max(1, openAttempts);
     this.retryBaseMs = retryBaseMs;
+    this.keepaliveMs = keepaliveMs;
     this.redundantLanes = Boolean(redundantLanes);
     this.onControl = onControl ?? (() => {});
     this.onAudio = onAudio ?? (() => {});
@@ -92,6 +94,7 @@ export class LiveTransport {
     this.sockets = [];
     this.readers = [];
     this.retryTimers = new Set();
+    this.keepaliveTimer = null;
     this.authenticated = new Set();
     this.established = false;
     this.closed = false;
@@ -134,10 +137,32 @@ export class LiveTransport {
       const established = () => {
         clearTimeout(timer);
         this.established = true;
+        this.startKeepalive();
         resolve(this);
       };
       for (let laneId = 0; laneId < LANE_COUNT; laneId += 1) this.openLane(laneId, 1, fail, established);
     });
+  }
+
+  startKeepalive() {
+    if (!(this.keepaliveMs > 0)) return;
+    if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
+    this.keepaliveTimer = setInterval(() => this.sendKeepalives(), this.keepaliveMs);
+    this.keepaliveTimer.unref?.();
+  }
+
+  sendKeepalives() {
+    if (this.closed || !this.established) return;
+    const now = Date.now();
+    for (const laneId of this.authenticated) {
+      const socket = this.sockets[laneId];
+      if (socket?.readyState !== 1) continue;
+      try {
+        socket.send(buildControlFrame({ type: 'PING', lane_id: laneId, ts: now }));
+      } catch {
+        // Closed/errored sockets are handled by onclose/onerror.
+      }
+    }
   }
 
   // One lane socket. A socket that dies before AUTH_OK is reopened with
@@ -245,13 +270,20 @@ export class LiveTransport {
   }
 
   control(laneId, frame) {
-    if (frame[4] !== FRAME_KIND_CONTROL || laneId !== 0) return null;
+    if (frame[4] !== FRAME_KIND_CONTROL) return null;
     const message = JSON.parse(utf8Decode(frame.subarray(5)));
     if (message?.type === 'PING') {
       const { type: _type, ...fields } = message;
-      this.send(0, buildControlFrame({ type: 'PONG', ...fields }));
+      this.send(laneId, buildControlFrame({ type: 'PONG', ...fields }));
       return null;
     }
+    if (message?.type === 'PONG') {
+      if (typeof message.ts === 'number' && Number.isFinite(message.ts) && this.engine) {
+        engineCall(() => this.engine.set_lane_rtt(laneId, Math.max(0, Date.now() - message.ts)));
+      }
+      return null;
+    }
+    if (laneId !== 0) return null;
     return message;
   }
 
@@ -366,6 +398,8 @@ export class LiveTransport {
   close() {
     if (this.closed) return;
     this.closed = true;
+    if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
+    this.keepaliveTimer = null;
     for (const timer of this.retryTimers) clearTimeout(timer);
     this.retryTimers.clear();
     for (const socket of this.sockets) {

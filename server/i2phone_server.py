@@ -515,6 +515,12 @@ class Gateway:
                             await session.handle(msg)
                         except (ValueError, TypeError, KeyError, asyncio.TimeoutError, OSError) as exc:
                             session.control("ERROR", reason=str(exc))
+                    elif body[0] == 1:
+                        msg = json.loads(body[1:])
+                        if not isinstance(msg, dict) or msg.get("type") not in ("PING", "PONG"):
+                            raise ValueError("unexpected frame on lane")
+                        if msg["type"] == "PING":
+                            lane.put(message(dict(type="PONG", **{k: v for k, v in msg.items() if k != "type"})))
                     elif body[0] == 2 and len(body) == AUDIO.size + 160:
                         _, stripe, seq, stamp, codec = AUDIO.unpack_from(body)
                         if stripe != index or codec not in (0, 1):

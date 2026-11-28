@@ -1,8 +1,9 @@
-// AudioWorklet processor: 8 kHz mono capture to G.711 mu-law 20 ms frames and
-// jitter-buffered playback. Runs on the audio rendering thread.
+// AudioWorklet processor: adaptive sample-rate capture to 8 kHz G.711 mu-law
+// 20 ms frames and jitter-buffered stereo playback. Runs on the audio thread.
 
 const BIAS = 132;
 const CLIP = 32635;
+const TARGET_RATE = 8000;
 const FRAME_SAMPLES = 160;
 // 640 ms of playback: room for the burst released when a stalled lane recovers.
 const PLAYBACK_FRAMES = 32;
@@ -39,6 +40,22 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
     this.muted = Boolean(options?.processorOptions?.muted);
+    const contextRate = typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate > 0
+      ? sampleRate : TARGET_RATE;
+    this.nativeRate = Number(options?.processorOptions?.sampleRate) || contextRate;
+    this.captureRatio = this.nativeRate / TARGET_RATE;
+    this.captureAccum = 0;
+    this.captureSum = 0;
+    this.captureCount = 0;
+    this.playRatio = TARGET_RATE / this.nativeRate;
+    this.playPhase = 1;
+    this.prevSample = 0;
+    this.currSample = 0;
+    this.micPeak = 0;
+    this.spkPeak = 0;
+    this.meterSamples = 0;
+    this.meterInterval = Math.max(128, Math.round(this.nativeRate * 0.08));
+    this.lastReportedActive = false;
     this.frame = new Float32Array(FRAME_SAMPLES);
     this.frameIndex = 0;
     this.timestampSamples = 0;
@@ -50,6 +67,13 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
     this.port.onmessage = (event) => {
       const message = event.data;
       if (message?.type === 'mute') this.muted = Boolean(message.muted);
+      if (message?.type === 'clear') {
+        this.playback = [];
+        this.playbackOffset = 0;
+        this.playPhase = 1;
+        this.prevSample = 0;
+        this.currSample = 0;
+      }
       if (message?.type === 'playback') {
         for (const frame of message.frames ?? []) this.enqueue(frame);
       }
@@ -73,42 +97,97 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
     this.playback.push(samples);
   }
 
+  pushCaptureSample(sample) {
+    this.frame[this.frameIndex] = this.muted ? 0 : sample;
+    this.frameIndex += 1;
+    if (this.frameIndex === FRAME_SAMPLES) {
+      const bytes = new Uint8Array(FRAME_SAMPLES);
+      for (let idx = 0; idx < FRAME_SAMPLES; idx += 1) {
+        bytes[idx] = linearToMuLaw(this.frame[idx]);
+      }
+      if (typeof this.port?.postMessage === 'function') {
+        this.port.postMessage({
+          type: 'audio',
+          payload: bytes,
+          timestampSamples: this.timestampSamples,
+        }, [bytes.buffer]);
+      }
+      this.timestampSamples += FRAME_SAMPLES;
+      this.frameIndex = 0;
+    }
+  }
+
+  nextPlaybackSample() {
+    const current = this.playback[0];
+    if (current === undefined) return 0;
+    const sample = current[this.playbackOffset];
+    this.playbackOffset += 1;
+    if (this.playbackOffset === current.length) {
+      this.playback.shift();
+      this.playbackOffset = 0;
+    }
+    return sample;
+  }
+
   process(inputs, outputs) {
     const input = inputs[0]?.[0];
-    const output = outputs[0]?.[0];
+    const outChannels = outputs[0];
+    const primaryOut = outChannels?.[0];
     if (input) {
       for (let i = 0; i < input.length; i += 1) {
-        this.frame[this.frameIndex] = this.muted ? 0 : input[i];
-        this.frameIndex += 1;
-        if (this.frameIndex === FRAME_SAMPLES) {
-          const bytes = new Uint8Array(FRAME_SAMPLES);
-          for (let sample = 0; sample < FRAME_SAMPLES; sample += 1) {
-            bytes[sample] = linearToMuLaw(this.frame[sample]);
+        const sample = this.muted ? 0 : input[i];
+        const abs = sample < 0 ? -sample : sample;
+        if (abs > this.micPeak) this.micPeak = abs;
+        if (this.nativeRate === TARGET_RATE) {
+          this.pushCaptureSample(sample);
+        } else {
+          this.captureSum += sample;
+          this.captureCount += 1;
+          this.captureAccum += 1;
+          while (this.captureAccum >= this.captureRatio) {
+            this.pushCaptureSample(this.captureSum / this.captureCount);
+            this.captureSum = 0;
+            this.captureCount = 0;
+            this.captureAccum -= this.captureRatio;
           }
-          this.port.postMessage({
-            type: 'audio',
-            payload: bytes,
-            timestampSamples: this.timestampSamples,
-          }, [bytes.buffer]);
-          this.timestampSamples += FRAME_SAMPLES;
-          this.frameIndex = 0;
         }
       }
     }
-    if (output) {
-      for (let i = 0; i < output.length; i += 1) {
-        const current = this.playback[0];
-        if (current === undefined) {
-          output[i] = 0;
-        } else {
-          output[i] = current[this.playbackOffset];
-          this.playbackOffset += 1;
-          if (this.playbackOffset === current.length) {
-            this.playback.shift();
-            this.playbackOffset = 0;
+    if (primaryOut) {
+      const len = primaryOut.length;
+      const channelCount = outChannels.length;
+      if (this.nativeRate === TARGET_RATE) {
+        for (let i = 0; i < len; i += 1) {
+          const sample = this.nextPlaybackSample();
+          const abs = sample < 0 ? -sample : sample;
+          if (abs > this.spkPeak) this.spkPeak = abs;
+          for (let ch = 0; ch < channelCount; ch += 1) outChannels[ch][i] = sample;
+        }
+      } else {
+        for (let i = 0; i < len; i += 1) {
+          while (this.playPhase >= 1) {
+            this.prevSample = this.currSample;
+            this.currSample = this.nextPlaybackSample();
+            this.playPhase -= 1;
           }
+          const sample = this.prevSample + (this.currSample - this.prevSample) * this.playPhase;
+          this.playPhase += this.playRatio;
+          const abs = sample < 0 ? -sample : sample;
+          if (abs > this.spkPeak) this.spkPeak = abs;
+          for (let ch = 0; ch < channelCount; ch += 1) outChannels[ch][i] = sample;
         }
       }
+    }
+    this.meterSamples += primaryOut?.length ?? input?.length ?? 128;
+    if (this.meterSamples >= this.meterInterval) {
+      const active = this.micPeak > 0 || this.spkPeak > 0;
+      if ((active || this.lastReportedActive) && typeof this.port?.postMessage === 'function') {
+        this.port.postMessage({ type: 'levels', mic: this.micPeak, spk: this.spkPeak });
+      }
+      this.lastReportedActive = active;
+      this.micPeak = 0;
+      this.spkPeak = 0;
+      this.meterSamples = 0;
     }
     return true;
   }

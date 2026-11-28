@@ -29,6 +29,13 @@ const ui = {
   onboardingStatus: element('onboarding-status'),
   callStatus: element('call-status'),
   statusDetail: element('status-detail'),
+  statusLed: element('status-led'),
+  reconnectButton: element('reconnect-button'),
+  callStrip: element('call-strip'),
+  activeCallTarget: element('active-call-target'),
+  activeCallTimer: element('active-call-timer'),
+  stripSpkMeter: element('strip-spk-meter'),
+  stripMicMeter: element('strip-mic-meter'),
   operatorExtension: element('operator-extension'),
   verifiedCallerId: element('verified-caller-id'),
   cardId: element('card-id'),
@@ -49,6 +56,37 @@ const ui = {
   muteButton: element('mute-button'),
   lockButton: element('lock-profile-button'),
   recentCalls: element('recent-calls'),
+  tabDialpad: element('tab-dialpad'),
+  tabHistory: element('tab-history'),
+  tabAudio: element('tab-audio'),
+  panelDialpad: element('panel-dialpad'),
+  panelHistory: element('panel-history'),
+  panelAudio: element('panel-audio'),
+  speakerVolume: element('speaker-volume'),
+  speakerVolumeValue: element('speaker-volume-value'),
+  speakerMeter: element('speaker-meter'),
+  micMeter: element('mic-meter'),
+  micSelect: element('mic-select'),
+  speakerSelect: element('speaker-select'),
+  speakerSelectHelp: element('speaker-select-help'),
+  testSpeakerButton: element('test-speaker-button'),
+  echoTestButton: element('echo-test-button'),
+  toneTestButton: element('tone-test-button'),
+};
+
+const DTMF_FREQS = {
+  1: [697, 1209],
+  2: [697, 1336],
+  3: [697, 1477],
+  4: [770, 1209],
+  5: [770, 1336],
+  6: [770, 1477],
+  7: [852, 1209],
+  8: [852, 1336],
+  9: [852, 1477],
+  '*': [941, 1209],
+  0: [941, 1336],
+  '#': [941, 1477],
 };
 
 const state = {
@@ -65,9 +103,20 @@ const state = {
   originCardEpoch: null,
   worker: null,
   audioContext: null,
+  audioInitPromise: null,
+  gainNode: null,
+  compressorNode: null,
   audioNode: null,
   mediaStream: null,
   mediaSource: null,
+  ringbackTimer: null,
+  ringbackOsc: null,
+  ringbackGain: null,
+  speakerVolume: 1.3,
+  muted: false,
+  selectedMicId: '',
+  selectedSpeakerId: '',
+  activeTarget: '',
   laneElements: [],
   callId: '',
   callStartedAt: 0,
@@ -84,11 +133,69 @@ function setStatus(node, text, tone = 'info') {
 
 function setCompactStatus(text, tone = 'info') {
   setStatus(ui.callStatus, text, tone);
+  if (ui.statusLed) {
+    if (state.answered) ui.statusLed.dataset.state = 'incall';
+    else if (ui.transportMode?.dataset.mode === 'live') ui.statusLed.dataset.state = 'live';
+    else if (ui.transportMode?.dataset.mode === 'loopback') ui.statusLed.dataset.state = 'offline';
+    else ui.statusLed.dataset.state = 'connecting';
+  }
 }
 
 function setStatusDetail(text, tone = 'info') {
   if (!ui.statusDetail) return;
   setStatus(ui.statusDetail, text, tone);
+}
+
+function selectTab(targetTabId) {
+  const tabs = [
+    [ui.tabDialpad, ui.panelDialpad],
+    [ui.tabHistory, ui.panelHistory],
+    [ui.tabAudio, ui.panelAudio],
+  ].filter(([tab, panel]) => tab && panel);
+  for (const [tab, panel] of tabs) {
+    const active = tab.id === targetTabId;
+    tab.setAttribute('aria-selected', String(active));
+    tab.tabIndex = active ? 0 : -1;
+    panel.hidden = !active;
+  }
+}
+
+function updateMeters(mic = 0, spk = 0) {
+  const clamp = (v) => Math.max(0, Math.min(1, Number(v) || 0));
+  const micVal = clamp(mic * 2.5);
+  const spkVal = clamp(spk * 2.5);
+  if (ui.micMeter) ui.micMeter.value = micVal;
+  if (ui.speakerMeter) ui.speakerMeter.value = spkVal;
+  if (ui.stripMicMeter) ui.stripMicMeter.value = micVal;
+  if (ui.stripSpkMeter) ui.stripSpkMeter.value = spkVal;
+}
+
+function syncVolumeUi() {
+  if (!ui.speakerVolume) return;
+  const pct = Number(ui.speakerVolume.value) || 0;
+  state.speakerVolume = pct / 100;
+  ui.speakerVolume.setAttribute('aria-valuetext', `${pct}%`);
+  ui.speakerVolume.style.setProperty('--attr-min', ui.speakerVolume.min || '0');
+  ui.speakerVolume.style.setProperty('--attr-max', ui.speakerVolume.max || '200');
+  ui.speakerVolume.style.setProperty('--control-value', String(pct));
+  if (ui.speakerVolumeValue) ui.speakerVolumeValue.textContent = `${pct}%`;
+  if (state.gainNode && state.audioContext) {
+    state.gainNode.gain.setValueAtTime(state.speakerVolume, state.audioContext.currentTime);
+  }
+}
+
+function syncCallStrip() {
+  if (!ui.callStrip) return;
+  const active = Boolean(state.callId);
+  ui.callStrip.hidden = !active;
+  if (!active) {
+    updateMeters(0, 0);
+    return;
+  }
+  if (ui.activeCallTarget) ui.activeCallTarget.textContent = state.activeTarget || ui.targetNumber.value.trim() || '-';
+  if (ui.activeCallTimer && !state.answered) {
+    ui.activeCallTimer.textContent = state.earlyMedia ? 'Early Media' : 'Calling';
+  }
 }
 
 function randomHex(bytes = 16) {
@@ -144,6 +251,7 @@ function renderRecentCalls() {
     fill.textContent = number;
     fill.addEventListener('click', () => {
       ui.targetNumber.value = number;
+      selectTab('tab-dialpad');
       ui.targetNumber.focus();
     });
     const call = document.createElement('button');
@@ -153,6 +261,7 @@ function renderRecentCalls() {
     call.setAttribute('aria-label', `Call ${number}`);
     call.addEventListener('click', () => {
       ui.targetNumber.value = number;
+      selectTab('tab-dialpad');
       if (!state.callId) placeCall();
     });
     item.append(fill, call);
@@ -232,7 +341,9 @@ function startCallTimer() {
     if (!state.answered) return;
     const seconds = Math.floor((Date.now() - state.callStartedAt) / 1000);
     const minutes = String(Math.floor(seconds / 60)).padStart(2, '0');
-    setCompactStatus(`In Call ${minutes}:${String(seconds % 60).padStart(2, '0')}`, 'success');
+    const clock = `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
+    setCompactStatus(`In Call ${clock}`, 'success');
+    if (ui.activeCallTimer) ui.activeCallTimer.textContent = clock;
   };
   render();
   state.callTimer = setInterval(render, 1000);
@@ -242,6 +353,53 @@ function clearCallTimer() {
   if (state.callTimer) clearInterval(state.callTimer);
   state.callTimer = null;
   state.callStartedAt = 0;
+}
+
+function stopRingback() {
+  if (state.ringbackTimer) clearInterval(state.ringbackTimer);
+  state.ringbackTimer = null;
+  try {
+    state.ringbackOsc?.stop();
+  } catch {
+    // Already stopped.
+  }
+  state.ringbackOsc?.disconnect();
+  state.ringbackGain?.disconnect();
+  state.ringbackOsc = null;
+  state.ringbackGain = null;
+}
+
+function startRingback() {
+  if (state.ringbackTimer) return;
+  try {
+    const ctx = ensureAudioContext();
+    const playBurst = () => {
+      if (!state.callId || state.answered || state.earlyMedia || !state.audioContext || !state.gainNode) {
+        stopRingback();
+        return;
+      }
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(425, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
+      gain.gain.setValueAtTime(0.12, now + 0.95);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.0);
+      osc.connect(gain);
+      gain.connect(state.gainNode);
+      osc.start(now);
+      osc.stop(now + 1.02);
+      state.ringbackOsc = osc;
+      state.ringbackGain = gain;
+    };
+    playBurst();
+    state.ringbackTimer = setInterval(playBurst, 4000);
+  } catch {
+    // Audio playback disabled in headless/restricted environment.
+  }
 }
 
 function startWorker(card) {
@@ -264,9 +422,10 @@ function startWorker(card) {
           if (!state.callId) setCompactStatus('Ready');
           setStatusDetail('Phone connected.');
         } else if (message.mode === 'loopback') {
-          if (!state.callId) setCompactStatus('Offline', 'error');
+          if (!state.callId) setCompactStatus(message.reconnecting ? 'Reconnecting...' : 'Offline', 'error');
           setStatusDetail(
-            `Offline: no phone network connection${message.reason ? ` (${message.reason})` : ''}.`,
+            `${message.reconnecting ? 'Reconnecting to phone network' : 'Offline: no phone network connection'}`
+            + `${message.reason ? ` (${message.reason})` : ''}.`,
             'error',
           );
         }
@@ -280,6 +439,7 @@ function startWorker(card) {
       case 'invite-sent':
         setCompactStatus('Connecting...');
         setStatusDetail(`Calling ${ui.targetNumber.value.trim()}.`);
+        syncCallStrip();
         // The loopback preview has no remote party: it is answered at once.
         if (message.transport !== 'live') {
           state.answered = true;
@@ -291,12 +451,21 @@ function startWorker(card) {
         state.earlyMedia = view.earlyMedia;
         state.answered = view.answered;
         if (view.answered) {
+          stopRingback();
           startCallTimer();
+          setStatusDetail('Call answered. Audio is live.');
+        } else if (view.earlyMedia) {
+          stopRingback();
+          clearCallTimer();
+          setCompactStatus('Ringing...');
+          setStatusDetail('Playing early media from the network.');
         } else {
           clearCallTimer();
           setCompactStatus('Ringing...');
-          setStatusDetail(view.earlyMedia ? 'Playing early media from the network.' : '');
+          setStatusDetail('Waiting for remote party to answer...');
+          startRingback();
         }
+        syncCallStrip();
         syncCallControls();
         break;
       }
@@ -305,6 +474,8 @@ function startWorker(card) {
         setStatusDetail(`Call ended: ${message.reason}.`);
         break;
       case 'playback':
+        stopRingback();
+        if (state.audioContext?.state === 'suspended') state.audioContext.resume().catch(() => {});
         if (state.audioNode) state.audioNode.port.postMessage({ type: 'playback', frames: message.frames });
         break;
       case 'error':
@@ -324,27 +495,148 @@ function renderTransport(message) {
   const label = `${message.label[0].toUpperCase()}${message.label.slice(1)}`;
   ui.transportMode.textContent = label;
   ui.transportMode.dataset.mode = message.mode;
+  if (ui.reconnectButton) ui.reconnectButton.hidden = message.mode !== 'loopback';
   syncCallControls();
 }
 
 function resetCallControls() {
+  stopRingback();
   stopAudio();
   clearCallTimer();
   state.callId = '';
+  state.activeTarget = '';
   state.earlyMedia = false;
   state.answered = false;
-  setCompactStatus('Ready');
+  const mode = ui.transportMode?.dataset.mode;
+  if (mode === 'loopback') setCompactStatus('Offline', 'error');
+  else if (mode === 'connecting') setCompactStatus('Connecting...');
+  else setCompactStatus('Ready');
+  syncCallStrip();
   syncCallControls();
 }
 
-async function startAudio() {
-  if (!state.audioContext) {
+function ensureAudioContext() {
+  if (!state.audioContext || state.audioContext.state === 'closed') {
     const AudioContextClass = globalThis.AudioContext ?? globalThis.webkitAudioContext;
     if (!AudioContextClass) throw new Error('WebAudio is not available in this browser');
-    state.audioContext = new AudioContextClass({ sampleRate: 8000 });
-    await state.audioContext.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
-    state.audioNode = new AudioWorkletNode(state.audioContext, 'i2phone-audio');
-    state.audioNode.connect(state.audioContext.destination);
+    // Native device sample rate avoids OS mixer and getUserMedia sample-rate mismatches.
+    state.audioContext = new AudioContextClass();
+    state.gainNode = state.audioContext.createGain();
+    state.gainNode.gain.value = state.speakerVolume;
+    state.compressorNode = state.audioContext.createDynamicsCompressor();
+    state.compressorNode.threshold.value = -10;
+    state.compressorNode.ratio.value = 6;
+    state.gainNode.connect(state.compressorNode);
+    state.compressorNode.connect(state.audioContext.destination);
+    if (state.selectedSpeakerId && typeof state.audioContext.setSinkId === 'function') {
+      state.audioContext.setSinkId(state.selectedSpeakerId).catch(() => {});
+    }
+    state.audioInitPromise = null;
+  }
+  if (state.audioContext.state === 'suspended') {
+    state.audioContext.resume().catch(() => {});
+  }
+  return state.audioContext;
+}
+
+function playTonePair(freqs, durationMs, level = 0.1) {
+  try {
+    const ctx = ensureAudioContext();
+    const now = ctx.currentTime;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(level, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + durationMs / 1000);
+    gain.connect(state.gainNode);
+    for (const freq of freqs) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.connect(gain);
+      osc.start(now);
+      osc.stop(now + durationMs / 1000 + 0.01);
+    }
+  } catch {
+    // Ignore when WebAudio cannot start.
+  }
+}
+
+function playDtmfTone(digit) {
+  const freqs = DTMF_FREQS[digit];
+  if (freqs) playTonePair(freqs, 110, 0.09);
+}
+
+function playTestChime() {
+  playTonePair([440], 180, 0.14);
+  setTimeout(() => playTonePair([660], 220, 0.14), 190);
+}
+
+async function refreshAudioDevices() {
+  if (!globalThis.navigator?.mediaDevices?.enumerateDevices) return;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    if (ui.micSelect) {
+      const previous = state.selectedMicId;
+      ui.micSelect.replaceChildren(new Option('System default microphone', ''));
+      let micCount = 0;
+      for (const dev of devices) {
+        if (dev.kind !== 'audioinput') continue;
+        micCount += 1;
+        ui.micSelect.append(new Option(dev.label || `Microphone ${micCount}`, dev.deviceId));
+      }
+      ui.micSelect.value = previous;
+    }
+    if (ui.speakerSelect) {
+      const canRoute = typeof (globalThis.AudioContext ?? globalThis.webkitAudioContext)?.prototype?.setSinkId === 'function';
+      ui.speakerSelect.disabled = !canRoute;
+      if (ui.speakerSelectHelp && !canRoute) {
+        ui.speakerSelectHelp.textContent = 'Browser output selection uses your system default speaker. Use Speaker volume above.';
+      }
+      const previous = state.selectedSpeakerId;
+      ui.speakerSelect.replaceChildren(new Option('System default speaker', ''));
+      let spkCount = 0;
+      for (const dev of devices) {
+        if (dev.kind !== 'audiooutput') continue;
+        spkCount += 1;
+        ui.speakerSelect.append(new Option(dev.label || `Speaker ${spkCount}`, dev.deviceId));
+      }
+      ui.speakerSelect.value = previous;
+    }
+  } catch {
+    // Enumeration is optional before permission is granted.
+  }
+}
+
+async function openMicrophoneStream() {
+  if (!globalThis.navigator?.mediaDevices?.getUserMedia || !state.audioContext || !state.audioNode) return;
+  const preferred = state.selectedMicId ? { deviceId: { exact: state.selectedMicId } } : {};
+  try {
+    try {
+      state.mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: { ...preferred, channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch {
+      state.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+    state.mediaSource = state.audioContext.createMediaStreamSource(state.mediaStream);
+    state.mediaSource.connect(state.audioNode);
+    refreshAudioDevices();
+  } catch {
+    setStatusDetail('Microphone unavailable; call audio playback will continue.', 'error');
+  }
+}
+
+async function startAudio() {
+  const ctx = ensureAudioContext();
+  if (!state.audioNode) {
+    state.audioInitPromise ??= ctx.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
+    await state.audioInitPromise;
+    state.audioNode = new AudioWorkletNode(ctx, 'i2phone-audio', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [2],
+      processorOptions: { muted: state.muted },
+    });
+    state.audioNode.connect(state.gainNode);
     state.audioNode.port.addEventListener('message', (event) => {
       if (event.data?.type === 'audio' && state.worker) {
         state.worker.postMessage({
@@ -352,22 +644,15 @@ async function startAudio() {
           payload: Array.from(event.data.payload),
           timestampSamples: event.data.timestampSamples,
         });
+      } else if (event.data?.type === 'levels') {
+        updateMeters(event.data.mic, event.data.spk);
       }
     });
     state.audioNode.port.start();
   }
-  await state.audioContext.resume();
-  if (globalThis.navigator?.mediaDevices?.getUserMedia && !state.mediaStream) {
-    try {
-      state.mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-      });
-      state.mediaSource = state.audioContext.createMediaStreamSource(state.mediaStream);
-      state.mediaSource.connect(state.audioNode);
-    } catch {
-      setStatusDetail('Microphone unavailable; demo audio will use silence.', 'error');
-    }
-  }
+  state.audioNode.port.postMessage({ type: 'clear' });
+  await ctx.resume();
+  if (!state.mediaStream) await openMicrophoneStream();
 }
 
 function stopAudio() {
@@ -375,9 +660,12 @@ function stopAudio() {
   state.mediaStream?.getTracks().forEach((track) => track.stop());
   state.mediaSource = null;
   state.mediaStream = null;
+  state.audioNode?.port.postMessage({ type: 'clear' });
+  updateMeters(0, 0);
 }
 
 async function shutdownAudio() {
+  stopRingback();
   stopAudio();
   if (state.audioNode) {
     try {
@@ -388,6 +676,11 @@ async function shutdownAudio() {
     state.audioNode.disconnect();
     state.audioNode = null;
   }
+  state.gainNode?.disconnect();
+  state.compressorNode?.disconnect();
+  state.gainNode = null;
+  state.compressorNode = null;
+  state.audioInitPromise = null;
   if (state.audioContext && state.audioContext.state !== 'closed') await state.audioContext.close();
   state.audioContext = null;
 }
@@ -444,9 +737,13 @@ function showConsole(card, profileName, { savedCallerId = null, saved = true, se
   buildLaneMatrix();
   renderRecentCalls();
   clearCallTimer();
+  selectTab('tab-dialpad');
+  syncVolumeUi();
+  syncCallStrip();
   syncCallControls();
-  setCompactStatus('Ready');
-  setStatusDetail('');
+  setCompactStatus('Connecting...');
+  setStatusDetail('Connecting to the phone network...');
+  refreshAudioDevices();
   startWorker(card);
   loadRouterMode();
 }
@@ -586,8 +883,15 @@ async function placeCall() {
     });
     callId = invite.call_id;
     state.callId = invite.call_id;
+    state.activeTarget = targetNumber;
     state.earlyMedia = false;
     state.answered = false;
+    // Create and resume WebAudio synchronously inside the click gesture before awaiting mic permissions.
+    try {
+      ensureAudioContext();
+    } catch {
+      // Handled by startAudio below.
+    }
     // Starting audio can wait on a microphone prompt. If the card was changed
     // or the call was dropped meanwhile, this INVITE is not sent at all.
     if (!await sendInviteWhenAudioReady(state, invite, startAudio)) {
@@ -600,15 +904,18 @@ async function placeCall() {
     rememberNumber(targetNumber);
     setCompactStatus('Connecting...');
     setStatusDetail(`Calling ${targetNumber}.`);
+    syncCallStrip();
     syncCallControls();
   } catch (error) {
     // A failure that surfaces after the card or the call changed belongs to
     // the old session and must not disturb the current one.
     if (sessionGen !== state.sessionGen || (callId && state.callId !== callId)) return;
     state.callId = '';
+    state.activeTarget = '';
     ui.verifiedCallerId.focus();
     setCompactStatus('Ready');
     setStatusDetail(`Call blocked: ${error.message}`, 'error');
+    syncCallStrip();
     syncCallControls();
   }
 }
@@ -662,6 +969,7 @@ function wireEvents() {
       return;
     }
     const digit = button.dataset.digit;
+    if (digit) playDtmfTone(digit);
     if (digit && state.answered) state.worker?.postMessage({ type: 'dtmf', callId: state.callId, digit });
     else if (digit) insertDigit(digit);
   });
@@ -695,10 +1003,69 @@ function wireEvents() {
   ui.hangupButton?.addEventListener('click', hangUp);
   ui.muteButton?.addEventListener('click', () => {
     const muted = ui.muteButton.getAttribute('aria-pressed') !== 'true';
+    state.muted = muted;
     ui.muteButton.setAttribute('aria-pressed', String(muted));
     ui.muteButton.textContent = muted ? 'Unmute microphone' : 'Mute';
     state.worker?.postMessage({ type: 'mute', muted });
     state.audioNode?.port.postMessage({ type: 'mute', muted });
+  });
+  ui.reconnectButton?.addEventListener('click', () => {
+    state.worker?.postMessage({ type: 'reconnect' });
+  });
+  globalThis.addEventListener?.('online', () => {
+    if (state.card && state.worker && ui.transportMode?.dataset.mode === 'loopback') {
+      state.worker.postMessage({ type: 'reconnect' });
+    }
+  });
+  const tabButtons = [ui.tabDialpad, ui.tabHistory, ui.tabAudio].filter(Boolean);
+  for (const tab of tabButtons) {
+    tab.addEventListener('click', () => selectTab(tab.id));
+    tab.addEventListener('keydown', (event) => {
+      const idx = tabButtons.indexOf(tab);
+      let nextIdx = -1;
+      if (event.key === 'ArrowRight') nextIdx = (idx + 1) % tabButtons.length;
+      else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
+      else if (event.key === 'Home') nextIdx = 0;
+      else if (event.key === 'End') nextIdx = tabButtons.length - 1;
+      if (nextIdx >= 0) {
+        event.preventDefault();
+        selectTab(tabButtons[nextIdx].id);
+        tabButtons[nextIdx].focus();
+      }
+    });
+  }
+  ui.speakerVolume?.addEventListener('input', syncVolumeUi);
+  ui.micSelect?.addEventListener('change', async () => {
+    state.selectedMicId = ui.micSelect.value;
+    if (state.mediaStream) {
+      stopAudio();
+      await openMicrophoneStream();
+    }
+  });
+  ui.speakerSelect?.addEventListener('change', async () => {
+    state.selectedSpeakerId = ui.speakerSelect.value;
+    if (state.audioContext && typeof state.audioContext.setSinkId === 'function') {
+      try {
+        await state.audioContext.setSinkId(state.selectedSpeakerId);
+        setStatusDetail('Speaker output updated.');
+      } catch (error) {
+        setStatusDetail(`Could not switch speaker: ${error.message}`, 'error');
+      }
+    }
+  });
+  ui.testSpeakerButton?.addEventListener('click', () => {
+    playTestChime();
+    setStatusDetail('Playing speaker test tone.');
+  });
+  ui.echoTestButton?.addEventListener('click', () => {
+    ui.targetNumber.value = '9196';
+    selectTab('tab-dialpad');
+    if (!state.callId) placeCall();
+  });
+  ui.toneTestButton?.addEventListener('click', () => {
+    ui.targetNumber.value = '9197';
+    selectTab('tab-dialpad');
+    if (!state.callId) placeCall();
   });
   ui.lockButton?.addEventListener('click', async () => {
     // Invalidate the session first: anything still pending for this card

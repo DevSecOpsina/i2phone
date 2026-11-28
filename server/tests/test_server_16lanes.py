@@ -1134,3 +1134,28 @@ def test_update_outbound_dialplan_routes_international_and_trunk_numbers():
     for local in ("9196", "1001", "5000"):
         assert re.fullmatch(expr, local) is None, local
 
+
+def test_keepalive_ping_pong_on_all_lanes_and_rejects_other_control_on_nonzero_lanes(tmp_path):
+    async def run():
+        gateway, cards = setup_gateway(tmp_path)
+        async with await asyncio.start_server(gateway.tcp, "127.0.0.1", 0) as listener:
+            client = await connect(listener.sockets[0].getsockname(), cards[0])
+            try:
+                for lane_id in (0, 1, 15):
+                    await client[lane_id].write(message(dict(type="PING", lane_id=lane_id, ts=12345 + lane_id)))
+                    reply = await asyncio.wait_for(client[lane_id].read(), 2)
+                    assert reply[0] == 1
+                    assert json.loads(reply[1:]) == dict(type="PONG", lane_id=lane_id, ts=12345 + lane_id)
+                # Non-PING control frames remain forbidden on non-zero lanes and close only that lane cleanly.
+                await client[5].write(message(invite("9196", call_id="bad-lane-ctl")))
+                with pytest.raises((asyncio.IncompleteReadError, ConnectionError, EOFError)):
+                    await asyncio.wait_for(client[5].read(), 2)
+                # Lane 0 stays healthy and still answers keepalives.
+                await client[0].write(message(dict(type="PING", lane_id=0, ts=99999)))
+                reply0 = await asyncio.wait_for(client[0].read(), 2)
+                assert json.loads(reply0[1:]) == dict(type="PONG", lane_id=0, ts=99999)
+            finally:
+                await asyncio.gather(*(lane.close() for lane in client), return_exceptions=True)
+    asyncio.run(run())
+
+

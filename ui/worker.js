@@ -21,6 +21,8 @@ import { loadWasmRouter } from './wasm-loader.js';
 
 const PLAYOUT_TICK_MS = 20;
 const ENGINE_JITTER_FRAMES = 64;
+const RECONNECT_BASE_MS = 2000;
+const RECONNECT_MAX_MS = 30000;
 // Frames handed to the audio thread per 20 ms tick: enough to catch up after
 // a stalled lane recovers without flooding the playback ring.
 const PLAYOUT_FRAMES_PER_TICK = 4;
@@ -43,6 +45,9 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     earlyMedia: false,
     answered: false,
     playoutTimer: null,
+    reconnectTimer: null,
+    reconnectAttempt: 0,
+    hadLive: false,
     connectGeneration: 0,
     callActive: false,
     muted: false,
@@ -203,8 +208,41 @@ function fallBackToLoopback(state, emit, reason, message = {}) {
   broadcast(state, emit, 'telemetry');
 }
 
+function clearReconnectTimer(state) {
+  if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
+}
+
+function scheduleReconnect(state, emit, reason) {
+  if (!state.wantLive || state.deps.autoReconnect === false || !state.card?.forwarderUrl || !state.card?.forwarderCapability) {
+    return;
+  }
+  clearReconnectTimer(state);
+  const base = state.deps.reconnectBaseMs ?? RECONNECT_BASE_MS;
+  const max = state.deps.reconnectMaxMs ?? RECONNECT_MAX_MS;
+  const delayMs = Math.min(max, base * 2 ** Math.min(state.reconnectAttempt, 4));
+  state.reconnectAttempt += 1;
+  emit('transport', {
+    mode: 'loopback',
+    label: TRANSPORT_LOOPBACK,
+    reason,
+    reconnecting: true,
+    retryInMs: delayMs,
+  });
+  const generation = state.connectGeneration;
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = null;
+    if (generation !== state.connectGeneration) return;
+    if (state.wantLive && !state.live && state.card?.forwarderUrl && state.card?.forwarderCapability) {
+      state.connecting = connectLive(state, emit);
+    }
+  }, delayMs);
+  state.reconnectTimer.unref?.();
+}
+
 // Opens the 16 forwarder lanes; any failure degrades to the loopback preview.
 export async function connectLive(state, emit, message = {}) {
+  clearReconnectTimer(state);
   // A later connect or disconnect supersedes this attempt while it is pending.
   state.connectGeneration += 1;
   state.transport = 'connecting';
@@ -227,25 +265,37 @@ export async function connectLive(state, emit, message = {}) {
       timeoutMs: state.deps.timeoutMs,
       openAttempts: state.deps.openAttempts,
       retryBaseMs: state.deps.retryBaseMs,
+      keepaliveMs: state.deps.keepaliveMs,
       onControl: (control) => current() && handleGatewayControl(state, emit, control),
       onAudio: () => {},
       onProgress: (ready, total) => current() && emit('transport', {
         mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', ready, total,
       }),
       onLaneClosed: () => current() && broadcast(state, emit, 'telemetry'),
-      onClosed: (reason) => current() && fallBackToLoopback(state, emit, `gateway connection lost: ${reason}`),
+      onClosed: (reason) => {
+        if (!current()) return;
+        const messageReason = `gateway connection lost: ${reason}`;
+        fallBackToLoopback(state, emit, messageReason);
+        scheduleReconnect(state, emit, messageReason);
+      },
     });
     await transport.open();
   } catch (error) {
     transport?.close();
     if (!current()) return false;
     fallBackToLoopback(state, emit, error.message, message);
+    if (state.hadLive && !/rejected lane|refused registration/i.test(error.message)) {
+      scheduleReconnect(state, emit, error.message);
+    }
     return false;
   }
   if (!current()) {
     transport.close();
     return false;
   }
+  state.hadLive = true;
+  state.reconnectAttempt = 0;
+  clearReconnectTimer(state);
   state.live = transport;
   state.transport = 'live';
   state.loopback = false;
@@ -258,6 +308,9 @@ export async function connectLive(state, emit, message = {}) {
 
 export function disconnectLive(state) {
   state.connectGeneration += 1;
+  clearReconnectTimer(state);
+  state.reconnectAttempt = 0;
+  state.hadLive = false;
   stopLiveMedia(state);
   state.live?.close();
   state.live = null;
@@ -367,6 +420,18 @@ export function processMessage(state, message, emit) {
         return;
       }
       connectLoopback(state, emit, message);
+      return;
+
+    case 'reconnect':
+      if (state.wantLive && state.card?.forwarderUrl && state.card?.forwarderCapability) {
+        clearReconnectTimer(state);
+        state.reconnectAttempt = 0;
+        if (state.live) {
+          state.live.close();
+          state.live = null;
+        }
+        state.connecting = connectLive(state, emit, message);
+      }
       return;
 
     case 'invite': {

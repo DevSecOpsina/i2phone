@@ -1,0 +1,13 @@
+[Unit]
+Description=Import FreeSWITCH call charges for i2phone accounts
+
+[Service]
+Type=oneshot
+User=freeswitch
+StateDirectory=i2phone-billing
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/i2phone/billing.py --spool /var/lib/i2phone-billing/cdr
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

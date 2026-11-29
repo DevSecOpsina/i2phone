@@ -327,8 +327,8 @@ test('compiled wasm-core parser agrees with the JavaScript shim on the demo card
 test('required verified Caller ID blocks empty INVITE and is transmitted verbatim', async () => {
   const html = await readFile(join(UI_ROOT, 'index.html'), 'utf8');
   assert.match(html, /<label for="verified-caller-id">Your verified phone number\*<\/label>/);
-  assert.match(html, /<input[^>]*id="verified-caller-id"[^>]*required/);
-  assert.match(html, /Passed to FreeSWITCH and sent to the SIP provider as your outbound Caller ID during testing/);
+  assert.match(html, /<select[^>]*id="verified-caller-id"[^>]*required/);
+  assert.match(html, /Choose a caller ID verified by your phone provider/);
 
   assert.throws(() => createInviteForDial({
     callId: 'call-1', targetNumber: '049301234567', verifiedCallerId: '',
@@ -1324,7 +1324,7 @@ test('device state adopts an existing profile once, guards legacy migration, and
   assert.doesNotMatch(vault, /(localStorage|sessionStorage)\s*[.?[]/);
   assert.match(app, /originCardEpoch: null,/);
   assert.match(app, /const cardEpoch = state\.originCardEpoch;\s+state\.sessionGen \+= 1;/);
-  assert.match(app, /showConsole\(card, profileName, \{ savedCallerId: profile\.verifiedCallerId, originCardEpoch: cardEpoch \}\);/);
+  assert.match(app, /showConsole\(card, profileName, \{ savedCallerId: profile\.verifiedCallerId, savedCallerIds: profile\.verifiedCallerIds, originCardEpoch: cardEpoch \}\);/);
   assert.match(app, /\{ pristineOnly: true \},/);
 });
 

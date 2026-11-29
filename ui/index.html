@@ -59,16 +59,10 @@
       <p id="popout-note" class="status-line" hidden>The phone is in a floating window. Close that window to bring it back here.</p>
       <div id="softphone-shell" class="softphone-shell">
         <div class="console-heading zoiper-bar" aria-labelledby="console-title">
-          <div class="status-block">
-            <div class="status-title-row">
-              <span id="status-led" class="status-led" data-state="connecting" aria-hidden="true"></span>
-              <p class="eyebrow">Softphone</p>
-              <h2 id="console-title">Phone</h2>
-              <span id="operator-extension" class="operator-badge">Ext 1001</span>
-            </div>
-            <p id="call-status" class="status-badge" role="status" aria-live="polite">Connecting...</p>
-            <p id="status-detail" class="status-detail" role="status" aria-live="polite"></p>
-          </div>
+          <span id="status-led" class="status-led" data-state="connecting" aria-hidden="true"></span>
+          <h2 id="console-title" class="visually-hidden">Phone</h2>
+          <span id="operator-extension" class="operator-badge">Ext 1001</span>
+          <p id="call-status" class="status-badge" role="status" aria-live="polite">Connecting...</p>
           <div class="console-actions">
             <button type="button" id="reconnect-button" class="button button-secondary button-compact" hidden>Reconnect</button>
             <button type="button" id="popout-button" class="button button-secondary button-compact" hidden>Pop out</button>
@@ -76,6 +70,7 @@
           </div>
         </div>
 
+        <p id="status-detail" class="status-detail" role="status" aria-live="polite"></p>
         <div id="call-strip" class="call-strip" role="status" aria-live="polite" hidden>
           <div class="call-strip-info">
             <span id="active-call-target" class="mono">-</span>
@@ -92,6 +87,7 @@
         <section class="panel softphone-panel" aria-label="Zoiper-style handset">
           <div class="zoiper-tabs" role="tablist" aria-label="Softphone views">
             <button type="button" role="tab" id="tab-dialpad" aria-selected="true" tabindex="0">Dialpad</button>
+            <button type="button" role="tab" id="tab-sms" aria-selected="false" tabindex="-1">SMS</button>
             <button type="button" role="tab" id="tab-history" aria-selected="false" tabindex="-1">Recent</button>
             <button type="button" role="tab" id="tab-audio" aria-selected="false" tabindex="-1">Audio</button>
           </div>
@@ -103,12 +99,24 @@
                 <input type="tel" id="target-number" name="targetNumber" inputmode="tel" autocomplete="tel" placeholder="Enter phone number" aria-describedby="target-help">
                 <button type="button" id="backspace-button" class="backspace" aria-label="Delete last digit">⌫</button>
               </div>
+              <div id="contact-tools" hidden>
+                <button type="button" id="pick-contact" class="button button-secondary button-compact">Choose contact</button>
+                <input type="file" id="contact-file" accept=".vcf,text/vcard,text/x-vcard" hidden>
+              </div>
+              <select id="contact-numbers" aria-label="Choose a contact number" hidden></select>
               <p class="field-help" id="target-help">Type a number or tap the keys. During a call, the keys send DTMF tones.</p>
 
               <div class="field caller-field">
                 <label for="verified-caller-id">Your verified phone number*</label>
-                <input type="tel" id="verified-caller-id" name="verifiedCallerId" required autocomplete="tel" inputmode="tel" placeholder="+15550100000" aria-describedby="verified-caller-id-help">
-                <p class="field-help" id="verified-caller-id-help">Passed to FreeSWITCH and sent to the SIP provider as your outbound Caller ID during testing</p>
+                <div class="caller-choices">
+                  <select id="verified-caller-id" required aria-describedby="verified-caller-id-help"></select>
+                  <button type="button" id="add-caller" class="button button-secondary button-compact" aria-expanded="false" aria-controls="new-caller-form">Add number</button>
+                </div>
+                <form id="new-caller-form" class="caller-choices" hidden>
+                  <input id="new-caller" type="tel" aria-label="Number verified by your provider" placeholder="+15550100000" required>
+                  <button class="button button-secondary button-compact">Save</button>
+                </form>
+                <p class="field-help" id="verified-caller-id-help">Choose a caller ID verified by your phone provider.</p>
               </div>
 
               <div id="dialpad" class="dialpad" aria-label="Dialpad">
@@ -127,11 +135,25 @@
               </div>
 
               <div class="button-row call-controls">
-                <button type="button" id="call-button" class="button button-call">Call</button>
-                <button type="button" id="hangup-button" class="button button-hangup" disabled>Hang Up</button>
-                <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false">Mute</button>
+                <button type="button" id="call-button" class="button button-call" aria-label="Call" title="Call"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h4l2 5-3 2a15 15 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2C10 20 4 14 3 5a2 2 0 0 1 2-2Z"/></svg></button>
+                <button type="button" id="hangup-button" class="button button-hangup" disabled aria-label="Hang Up" title="Hang Up"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12q9-9 18 0v4l-5-1v-3a11 11 0 0 0-8 0v3l-5 1Z"/></svg></button>
+                <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false" aria-label="Mute" title="Mute"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4m-4 0h8"/><path class="mute-slash" d="m3 3 18 18"/></svg></button>
               </div>
             </div>
+          </div>
+
+          <div id="panel-sms" role="tabpanel" aria-labelledby="tab-sms" hidden>
+            <form id="sms-form" class="panel-body">
+              <label class="field">Mobile number
+                <input id="sms-phone" type="tel" placeholder="+15550100000" required pattern="\+[1-9][0-9]{1,14}">
+              </label>
+              <label class="field">SMS message
+                <textarea id="sms-body" required maxlength="160" rows="3"></textarea>
+              </label>
+              <p class="field-help">Textbelt receives the number and message. Its free quota is shared by this gateway.</p>
+              <button id="sms-send" class="button button-secondary" disabled>Send free SMS</button>
+              <p id="sms-status" role="status" aria-live="polite"></p>
+            </form>
           </div>
 
           <div id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>

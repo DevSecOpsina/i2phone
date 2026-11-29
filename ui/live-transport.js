@@ -213,7 +213,10 @@ export class LiveTransport {
             if (this.authenticated.size === LANE_COUNT) this.send(0, engineCall(() => this.engine.register()));
           } else if (!this.established) {
             const message = this.control(laneId, frame);
-            if (message?.type === 'REGISTERED') established();
+            if (message?.type === 'REGISTERED') {
+              this.freeSms = message.free_sms === true;
+              established();
+            }
             else if (message?.type === 'ERROR') fail(`gateway refused registration: ${message.reason ?? 'unknown reason'}`);
           } else {
             this.receive(laneId, frame);
@@ -328,6 +331,10 @@ export class LiveTransport {
     const socket = this.sockets[laneId];
     if (!socket || socket.readyState !== 1) throw new Error(`lane ${laneId} is not connected`);
     socket.send(frame);
+  }
+
+  sendSms(phone, body) {
+    this.send(0, buildControlFrame({ type: 'SMS_SEND', phone, body }));
   }
 
   invite(callId, targetNumber, verifiedCallerId) {

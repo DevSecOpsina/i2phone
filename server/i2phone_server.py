@@ -15,9 +15,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 if __package__:
     from .cardgen import number
+    from .free_sms import submit as submit_sms
     from .sip_bridge import SIP
 else:
     from cardgen import number
+    from free_sms import submit as submit_sms
     from sip_bridge import SIP
 
 LANES, MAX_FRAME = 16, 16 * 1024
@@ -318,7 +320,7 @@ class Session:
         if len(self.lanes) != LANES:
             raise ValueError("REGISTER requires 16 authenticated lanes")
         if self.registered:
-            self.control("REGISTERED", operator_extension=self.ext, lanes=LANES)
+            self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True)
             return
         if self.ext in self.gateway.operators:
             raise ValueError("operator already registered")
@@ -331,7 +333,7 @@ class Session:
                 await self.sip.register()
             self.registered = True
             self.deadline.cancel()
-            self.control("REGISTERED", operator_extension=self.ext, lanes=LANES)
+            self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True)
         except BaseException:
             self.gateway.operators.pop(self.ext, None)
             if self.sip:
@@ -376,6 +378,17 @@ class Session:
             await self.register()
         elif not self.registered:
             raise ValueError("REGISTER required")
+        elif kind == "SMS_SEND":
+            if ((self.gateway.sms_task and not self.gateway.sms_task.done())
+                    or time.monotonic() < self.gateway.next_sms_attempt):
+                self.control("SMS_RESULT", accepted=False, detail="Please wait before sending another SMS.")
+                return
+            self.gateway.next_sms_attempt = time.monotonic() + 5
+            async def send():
+                accepted, detail = await asyncio.to_thread(submit_sms, msg.get("phone"), msg.get("body"))
+                if not self.closed:
+                    self.control("SMS_RESULT", accepted=accepted, detail=detail)
+            self.gateway.sms_task = asyncio.create_task(send())
         elif kind == "INVITE":
             if self.call:
                 raise ValueError("operator busy")
@@ -455,6 +468,8 @@ class Session:
 
 class Gateway:
     def __init__(self, registry, server_b32, sip_peer=None, sip_domain=None, reorder_window_ms=450):
+        self.sms_task = None
+        self.next_sms_attempt = 0.0
         self.registry, self.b32, self.sip_peer, self.sip_domain = registry, server_b32, sip_peer, sip_domain
         self.reorder_window_ms = reorder_window_ms
         self.nonces, self.sessions, self.operators = {}, {}, {}

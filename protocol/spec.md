@@ -107,3 +107,10 @@ All frames are prefixed with `[u32_be length][u8 frame_kind]`:
   - Outbound scheduler stripes consecutive frames `seq = 0, 1, 2, ...` across healthy lanes `seq % active_lanes` (or lowest-RTT lane selection).
   - Receiver reorder buffer reassembles frames by `seq` within a **450 ms WAN jitter window** before feeding RTP to FreeSWITCH (server) or `AudioWorklet` playback ring buffer (browser). Frames in order are released immediately; the window only bounds how long a missing `seq` is awaited. It is sized so that one lane stalled behind a TCP retransmission is recovered instead of skipped. The gateway buffers at most 128 frames and the browser 64; at the cap the frame farthest in the future is discarded and the frame that fills the hole is always admitted.
   - A sender MUST NOT consume a `seq` for a frame it cannot write: when no lane is writable the frame is skipped, `seq` stays, and `timestamp_samples` still advances by 160 per captured frame.
+
+A gateway that supports free outbound SMS advertises `free_sms: true` in
+`REGISTERED`. A registered client may send one control on lane 0 with
+`{"type":"SMS_SEND","phone":"+12025550123","body":"Hello"}`. The gateway
+responds with `SMS_RESULT`, a boolean `accepted` and human-readable `detail`.
+Submit one message at a time. A disconnect after submission leaves the result
+unknown. Clients must not replay the message on reconnect.

@@ -62,6 +62,11 @@ jobs:
       - name: Build the browser distribution
         run: npm run build --prefix ui
 
+      - name: Check the handset in Chrome before publishing
+        run: |
+          npm install --prefix "$RUNNER_TEMP/handset-test" --no-audit --no-fund --ignore-scripts playwright-core@1.65.0
+          NODE_PATH="$RUNNER_TEMP/handset-test/node_modules" node scripts/test-handset.cjs
+
       - name: Package the static site
         run: |
           mkdir -p _site

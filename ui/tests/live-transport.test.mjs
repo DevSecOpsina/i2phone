@@ -136,8 +136,10 @@ function createGateway(card, script = {}) {
           }
           gateway.controls.push({ laneId: this.laneId, message });
           if (message.type === 'REGISTER') {
-            if (gateway.lanes.size === 16) control('REGISTERED', { operator_extension: card.operatorExtension, lanes: 16 });
+            if (gateway.lanes.size === 16) control('REGISTERED', { operator_extension: card.operatorExtension, lanes: 16, free_sms: true });
             else control('ERROR', { reason: 'REGISTER requires 16 authenticated lanes' });
+          } else if (message.type === 'SMS_SEND') {
+            control('SMS_RESULT', { accepted: false, detail: 'Out of quota' });
           } else if (message.type === 'INVITE') {
             gateway.redundant = message.redundant_lanes === true;
             gateway.echoed.clear();
@@ -676,4 +678,25 @@ test('audio processor resamples between native 48 kHz and 8 kHz for stereo outpu
   const audioMsgs = node.port.messages.filter((m) => m.type === 'audio');
   assert.equal(audioMsgs.length, 1);
   assert.equal(audioMsgs[0].payload.length, 160);
+});
+
+test('free SMS travels on the registered control lane and reports a provider refusal', async (t) => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const gateway = createGateway(CARD);
+  const state = createWorkerState(CARD, 'c'.repeat(32), {
+    live: true, deps: { wasm, WebSocketClass: gateway.WebSocketClass },
+  });
+  t.after(() => disconnectLive(state));
+  const events = [];
+  const emit = (type, payload) => events.push({ type, payload });
+  processMessage(state, { type: 'connect' }, emit);
+  assert.equal(await state.connecting, true);
+  assert.ok(events.some(e => e.type === 'connected' && e.payload.freeSms));
+  processMessage(state, { type: 'sms', phone: '+12025550123', body: 'Hello' }, emit);
+  await until(() => events.some(e => e.type === 'sms-result'), 'SMS result');
+  assert.deepEqual(gateway.controls.at(-1), { laneId: 0, message: {
+    type: 'SMS_SEND', phone: '+12025550123', body: 'Hello',
+  } });
+  assert.deepEqual(events.find(e => e.type === 'sms-result').payload, { accepted: false, detail: 'Out of quota' });
 });

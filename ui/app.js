@@ -4,7 +4,7 @@
 // user-facing strings are in English.
 
 import { bytesToHex } from './encoding.js';
-import { encodeCardCode, LANE_COUNT, parseUserCard } from './protocol.js';
+import { encodeCardCode, LANE_COUNT, normalizeTargetNumber, parseUserCard } from './protocol.js';
 import {
   callProgressView, createInviteForDial, sendInviteWhenAudioReady, validateVerifiedCallerId,
 } from './call-controller.js';
@@ -59,6 +59,12 @@ const ui = {
   muteButton: element('mute-button'),
   lockButton: element('lock-profile-button'),
   recentCalls: element('recent-calls'),
+  tabSms: element('tab-sms'),
+  panelSms: element('panel-sms'),
+  smsSend: element('sms-send'),
+  smsStatus: element('sms-status'),
+  smsBody: element('sms-body'),
+  smsPhone: element('sms-phone'),
   tabDialpad: element('tab-dialpad'),
   tabHistory: element('tab-history'),
   tabAudio: element('tab-audio'),
@@ -105,6 +111,7 @@ const state = {
   // while the card lives in this tab only.
   originCardEpoch: null,
   worker: null,
+  pendingSmsBody: null,
   audioContext: null,
   audioInitPromise: null,
   gainNode: null,
@@ -152,6 +159,7 @@ function setStatusDetail(text, tone = 'info') {
 function selectTab(targetTabId) {
   const tabs = [
     [ui.tabDialpad, ui.panelDialpad],
+    [ui.tabSms, ui.panelSms],
     [ui.tabHistory, ui.panelHistory],
     [ui.tabAudio, ui.panelAudio],
   ].filter(([tab, panel]) => tab && panel);
@@ -414,16 +422,29 @@ function startWorker(card) {
       case 'telemetry':
         renderTelemetry(message);
         break;
+      case 'sms-result':
+        if (ui.smsStatus) ui.smsStatus.textContent = message.detail;
+        if (ui.smsSend) ui.smsSend.disabled = false;
+        if (message.accepted && ui.smsBody?.value === state.pendingSmsBody) ui.smsBody.value = '';
+        state.pendingSmsBody = null;
+        break;
       case 'transport':
+        if (message.mode !== 'live' && ui.smsSend) {
+          if (!ui.smsSend.disabled || state.pendingSmsBody !== null) {
+            ui.smsStatus.textContent = state.pendingSmsBody !== null ? 'Connection lost. SMS status unknown.' : 'Gateway offline.';
+            state.pendingSmsBody = null;
+          }
+          ui.smsSend.disabled = true;
+        }
         renderTransport(message);
         if (message.mode === 'connecting') {
           const progress = Number.isInteger(message.ready) && message.ready > 0
             ? `Connecting (${message.ready}/${message.total ?? LANE_COUNT})...` : 'Connecting...';
           setCompactStatus(progress);
-          setStatusDetail('Connecting to the phone network...');
+          setStatusDetail('');
         } else if (message.mode === 'live') {
           if (!state.callId) setCompactStatus('Ready');
-          setStatusDetail('Phone connected.');
+          setStatusDetail('');
         } else if (message.mode === 'loopback') {
           if (!state.callId) setCompactStatus(message.reconnecting ? 'Reconnecting...' : 'Offline', 'error');
           setStatusDetail(
@@ -435,8 +456,12 @@ function startWorker(card) {
         break;
       case 'connected':
         if (message.transport === 'live') {
+          if (ui.smsSend) {
+            ui.smsSend.disabled = !message.freeSms;
+            if (!message.freeSms) ui.smsStatus.textContent = 'This gateway does not offer free SMS.';
+          }
           setCompactStatus('Ready');
-          setStatusDetail('Phone connected.');
+          setStatusDetail('');
         }
         break;
       case 'invite-sent':
@@ -756,7 +781,7 @@ async function togglePopout() {
 // sessionGen is the generation the caller already claimed for this card; when
 // it is omitted a new one is started here. originCardEpoch is the origin-wide
 // epoch under which this tab may keep saving the card.
-function showConsole(card, profileName, { savedCallerId = null, saved = true, sessionGen = null, originCardEpoch = null } = {}) {
+function showConsole(card, profileName, { savedCallerId = null, savedCallerIds = [], saved = true, sessionGen = null, originCardEpoch = null } = {}) {
   if (state.worker) state.worker.terminate();
   state.sessionGen = sessionGen ?? state.sessionGen + 1;
   state.originCardEpoch = originCardEpoch;
@@ -766,8 +791,27 @@ function showConsole(card, profileName, { savedCallerId = null, saved = true, se
   ui.onboarding.hidden = true;
   ui.console.hidden = false;
   document.body.classList.add('phone-open');
-  ui.verifiedCallerId.value = savedCallerId || card.defaultVerifiedCallerId;
+  const numbers = new Set();
+  for (const value of [card.defaultVerifiedCallerId, savedCallerId, ...(Array.isArray(savedCallerIds) ? savedCallerIds : [])]) {
+    try { numbers.add(validateVerifiedCallerId(value)); } catch { /* Skip invalid legacy entries. */ }
+  }
+  ui.verifiedCallerId.replaceChildren(...Array.from(numbers, n => new Option(n, n)));
+  if (savedCallerId) {
+    try { ui.verifiedCallerId.value = validateVerifiedCallerId(savedCallerId); } catch { /* Keep card default. */ }
+  }
+  element('new-caller').value = '';
+  element('new-caller-form').hidden = true;
+  element('add-caller').setAttribute('aria-expanded', 'false');
+  element('contact-numbers').replaceChildren();
+  element('contact-numbers').hidden = true;
   ui.targetNumber.value = '';
+  state.pendingSmsBody = null;
+  if (ui.smsSend) {
+    ui.smsSend.disabled = true;
+    ui.smsStatus.textContent = '';
+    ui.smsBody.value = '';
+    ui.smsPhone.value = '';
+  }
   ui.operatorExtension.textContent = `Ext ${card.operatorExtension}`;
   ui.cardId.textContent = card.cardId;
   ui.serverB32.textContent = card.serverB32;
@@ -782,7 +826,7 @@ function showConsole(card, profileName, { savedCallerId = null, saved = true, se
   syncCallStrip();
   syncCallControls();
   setCompactStatus('Connecting...');
-  setStatusDetail('Connecting to the phone network...');
+  setStatusDetail('');
   refreshAudioDevices();
   startWorker(card);
   loadRouterMode();
@@ -798,6 +842,7 @@ async function saveCurrentVerifiedCallerId() {
     const profile = {
       cardCode: state.card.cardCode ?? encodeCardCode(state.card),
       verifiedCallerId: validateVerifiedCallerId(ui.verifiedCallerId.value),
+      verifiedCallerIds: Array.from(ui.verifiedCallerId.options, option => option.value),
     };
     const saved = await persistCardUpdate(profileName, profile, state.originCardEpoch, isOwner);
     if (!isOwner()) return;
@@ -879,7 +924,7 @@ async function restoreStoredSession() {
     card.cardCode = profile.cardCode;
     // The user may have opened or removed a card while the saved one was loading.
     if (state.card || state.sessionGen !== restoreGen) return;
-    showConsole(card, profileName, { savedCallerId: profile.verifiedCallerId, originCardEpoch: cardEpoch });
+    showConsole(card, profileName, { savedCallerId: profile.verifiedCallerId, savedCallerIds: profile.verifiedCallerIds, originCardEpoch: cardEpoch });
   } catch {
     if (state.card || state.sessionGen !== restoreGen) return;
     setStatus(ui.onboardingStatus, 'The saved phone could not be opened. Add your card again.', 'error');
@@ -965,6 +1010,63 @@ function insertDigit(digit) {
   ui.targetNumber.focus();
 }
 
+// On the published messenger and phone, both documents share the Pages origin.
+// Use the top-level picker on the click gesture. Other embeds can import a vCard.
+function wireContactPicker() {
+  const tools = element('contact-tools');
+  if (!tools) return;
+  let picker;
+  try { picker = window.top.navigator.contacts; } catch { /* Cross-origin host. */ }
+  const file = element('contact-file');
+  const button = element('pick-contact');
+  const choices = element('contact-numbers');
+  if (!picker?.select && !window.matchMedia?.('(pointer: coarse)').matches) return;
+  tools.hidden = false;
+  if (!picker?.select) button.textContent = 'Import contact (.vcf)';
+  function useNumbers(values) {
+    const numbers = new Set();
+    for (const raw of values) {
+      try { numbers.add(normalizeTargetNumber(raw)); } catch { /* Ignore unavailable numbers. */ }
+    }
+    choices.hidden = true;
+    choices.replaceChildren();
+    if (!numbers.size) { setStatusDetail('No dialable number in this contact.', 'error'); return; }
+    if (numbers.size === 1) {
+      ui.targetNumber.value = [...numbers][0];
+      ui.targetNumber.focus();
+    } else {
+      choices.add(new Option('Choose a phone number', ''));
+      for (const number of numbers) choices.add(new Option(number, number));
+      choices.hidden = false;
+      choices.focus();
+    }
+  }
+  choices.addEventListener('change', () => {
+    if (choices.value) useNumbers([choices.value]);
+  });
+  let fileSession;
+  button.addEventListener('click', async () => {
+    const session = state.sessionGen;
+    if (!picker?.select) { fileSession = session; file.value = ''; file.click(); return; }
+    try {
+      const contacts = await picker.select(['tel'], { multiple: false });
+      if (session === state.sessionGen && contacts.length) useNumbers(contacts[0].tel || []);
+    } catch (error) {
+      if (session === state.sessionGen && error.name !== 'AbortError') setStatusDetail('Could not open contacts.', 'error');
+    }
+  });
+  file.addEventListener('change', async () => {
+    const selected = file.files?.[0], session = fileSession;
+    if (!selected || session !== state.sessionGen) return;
+    try {
+      if (selected.size > 1024 * 1024) throw new Error('Select a single contact file under 1 MB.');
+      const text = (await selected.text()).replace(/\r?\n[ \t]/g, '');
+      if (session !== state.sessionGen) return;
+      useNumbers(Array.from(text.matchAll(/^(?:[\w-]+\.)?TEL(?:;[^:\r\n]*)?:(?:tel:)?([^\r\n]+)/gim), m => m[1]));
+    } catch (error) { if (session === state.sessionGen) setStatusDetail(error.message, 'error'); }
+  });
+}
+
 function wireEvents() {
   ui.cardFile?.addEventListener('change', () => {
     handleFile(ui.cardFile.files?.[0]).catch((error) => {
@@ -998,7 +1100,39 @@ function wireEvents() {
     event.preventDefault();
     openCard(ui.cardCode.value);
   });
+  const callerForm = element('new-caller-form');
+  const callerInput = element('new-caller');
+  element('add-caller')?.addEventListener('click', event => {
+    callerForm.hidden = !callerForm.hidden;
+    event.currentTarget.setAttribute('aria-expanded', String(!callerForm.hidden));
+    if (!callerForm.hidden) callerInput.focus();
+  });
+  callerForm?.addEventListener('submit', event => {
+    event.preventDefault();
+    try {
+      const number = validateVerifiedCallerId(callerInput.value);
+      if (![...ui.verifiedCallerId.options].some(option => option.value === number)) {
+        ui.verifiedCallerId.add(new Option(number, number));
+      }
+      ui.verifiedCallerId.value = number;
+      callerInput.value = '';
+      callerForm.hidden = true;
+      element('add-caller').setAttribute('aria-expanded', 'false');
+      ui.verifiedCallerId.focus();
+      void saveCurrentVerifiedCallerId();
+    } catch (error) { setStatusDetail(error.message, 'error'); }
+  });
+  wireContactPicker();
   ui.verifiedCallerId?.addEventListener('change', saveCurrentVerifiedCallerId);
+
+  element('sms-form')?.addEventListener('submit', event => {
+    event.preventDefault();
+    if (ui.smsSend.disabled || !state.worker) return;
+    ui.smsSend.disabled = true;
+    state.pendingSmsBody = ui.smsBody.value;
+    ui.smsStatus.textContent = 'Submitting…';
+    state.worker.postMessage({ type: 'sms', phone: ui.smsPhone.value.trim(), body: ui.smsBody.value });
+  });
 
   let plusPressTimer = null;
   ui.dialpad?.addEventListener('click', (event) => {
@@ -1045,7 +1179,7 @@ function wireEvents() {
     const muted = ui.muteButton.getAttribute('aria-pressed') !== 'true';
     state.muted = muted;
     ui.muteButton.setAttribute('aria-pressed', String(muted));
-    ui.muteButton.textContent = muted ? 'Unmute microphone' : 'Mute';
+    ui.muteButton.title = muted ? 'Unmute microphone' : 'Mute';
     state.worker?.postMessage({ type: 'mute', muted });
     state.audioNode?.port.postMessage({ type: 'mute', muted });
   });
@@ -1061,7 +1195,7 @@ function wireEvents() {
       state.worker.postMessage({ type: 'reconnect' });
     }
   });
-  const tabButtons = [ui.tabDialpad, ui.tabHistory, ui.tabAudio].filter(Boolean);
+  const tabButtons = [ui.tabDialpad, ui.tabSms, ui.tabHistory, ui.tabAudio].filter(Boolean);
   for (const tab of tabButtons) {
     tab.addEventListener('click', () => selectTab(tab.id));
     tab.addEventListener('keydown', (event) => {

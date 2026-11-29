@@ -102,3 +102,53 @@ Import the generated card into the browser softphone and confirm:
 - Rotate SIP passwords and reissue cards when an operator loses a device.
 
 Security boundaries are documented in [SECURITY.md](../SECURITY.md), and the wire protocol is in [protocol/spec.md](../protocol/spec.md).
+
+## Account usage and free SMS
+
+On the PBX, the billing worker imports completed FreeSWITCH A-leg records into
+SQLite. Only calls that reached the configured provider route accrue units,
+using the authenticated SIP username and answered seconds. The default is
+60 units/minute, so a 61-second conversation moves the balance from 0 to −61.
+Set `I2PHONE_UNITS_PER_MINUTE` to an integer when running `deploy_pbx.sh` to
+change the rate for future calls. The dialplan stamps it on each channel.
+Choose the unit consistently (for example, kopecks) before enabling billing.
+Unanswered calls, internal calls and SMS cost zero. Negative balances do not
+prevent calls. The report lists accounts with charges. All others are at zero.
+
+After deploying the server files, enable the CDR importer on the PBX. The
+example assumes the FreeSWITCH service runs as the user and group
+`freeswitch`. Use the actual service identity for the directory and worker.
+The importer consumes files from a **dedicated spool** after each successful
+database commit. Keep existing archives separate. If another service already
+uses mod_json_cdr, preserve its configuration and direct a separate copy of the
+i2phone A-leg CDRs into this spool.
+
+```sh
+cd /opt/i2phone
+install -d -m 700 -o freeswitch -g freeswitch /var/lib/i2phone-billing{,/cdr}
+install -m 644 deploy/i2phone-billing.{service,timer} /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now i2phone-billing.timer
+```
+
+For a PBX with no existing JSON CDR consumer, install the supplied
+`deploy/json_cdr.conf.xml` in the FreeSWITCH `conf/autoload_configs/` directory,
+add `<load module="mod_json_cdr"/>` to the modules list in `modules.conf.xml`
+and load the module with `fs_cli -x 'load mod_json_cdr'` (reload it if already
+loaded). After an answered provider call, check the result:
+
+```sh
+systemctl start i2phone-billing.service
+sudo -u freeswitch python3 /opt/i2phone/billing.py
+```
+
+Back up the ledger. If the importer reports a malformed record, it leaves
+the file in the spool for inspection and subsequent retry. The call UUID
+prevents a duplicate charge.
+
+The handset's SMS tab submits single outgoing messages through the registered
+gateway to [Textbelt](https://textbelt.com/). It always uses the public free key.
+Textbelt advertises one free text per day. Availability depends on destination
+and quota. An accepted submission is not a delivery receipt. Textbelt receives
+the destination and message in plaintext over HTTPS. The gateway needs outbound
+HTTPS access to textbelt.com. No Android device or SMS credentials are required.

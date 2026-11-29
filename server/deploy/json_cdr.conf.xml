@@ -1,0 +1,9 @@
+<include>
+  <configuration name="json_cdr.conf" description="i2phone billing spool">
+    <settings>
+      <param name="log-b-leg" value="false"/>
+      <param name="encode-values" value="false"/>
+      <param name="log-dir" value="/var/lib/i2phone-billing/cdr"/>
+    </settings>
+  </configuration>
+</include>

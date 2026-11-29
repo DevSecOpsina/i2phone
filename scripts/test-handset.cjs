@@ -1,0 +1,62 @@
+// Exercise the built phone in Chromium. The carrier and device contacts are fixtures.
+const { chromium } = require('playwright-core');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { readFile } = require('node:fs/promises');
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome' });
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 820 }, serviceWorkers: 'block' });
+    await page.route('**/*', async route => {
+      const u = new URL(route.request().url());
+      if (u.origin !== 'https://handset.test') return route.abort();
+      const file = path.join(__dirname, '../ui/dist', u.pathname === '/' ? 'index.html' : u.pathname);
+      try {
+        const contentType = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css',
+          '.wasm': 'application/wasm' }[path.extname(file)];
+        await route.fulfill({ body: await readFile(file), contentType });
+      } catch { await route.fulfill({ status: 404, body: '' }); }
+    });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'contacts', { value: { select: async () => [{ tel: ['+1 202 555 0101', '+1 202 555 0102'] }] } });
+      window.Worker = class extends EventTarget {
+        postMessage(msg) {
+          if (msg.type === 'connect') queueMicrotask(() => this.dispatchEvent(new MessageEvent('message',
+            { data: { type: 'transport', mode: 'live', label: 'Live' } })));
+        }
+        terminate() {}
+      };
+    });
+    await page.goto('https://handset.test/');
+    const demo = await page.evaluate(async () => (await import('/demo-card.js')).DEMO_CARD_CODE);
+    await page.locator('#card-code').fill(demo);
+    await page.locator('#import-card-button').click();
+    await page.locator('#console').waitFor();
+    for (const width of [320, 390, 768]) {
+      await page.setViewportSize({ width, height: 820 });
+      const layout = await page.evaluate(() => {
+        const bounds = sel => document.querySelector(sel).getBoundingClientRect();
+        return { height: bounds('.console-heading').height, right: bounds('#lock-profile-button').right,
+          buttons: ['#call-button', '#hangup-button', '#mute-button'].map(sel => bounds(sel).top) };
+      });
+      assert.ok(layout.height <= 48 && layout.right <= width, JSON.stringify({ width, layout }));
+      assert.equal(new Set(layout.buttons).size, 1);
+    }
+    await page.getByRole('button', { name: 'Mute', exact: true }).click();
+    assert.equal(await page.locator('#mute-button').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#mute-button svg').count(), 1);
+    await page.locator('#pick-contact').click();
+    await page.locator('#contact-numbers').selectOption('+12025550102');
+    assert.equal(await page.locator('#target-number').inputValue(), '+12025550102');
+    await page.locator('#add-caller').click();
+    await page.locator('#new-caller').fill('+1 (202) 555-0199');
+    await page.locator('#new-caller-form button').click();
+    await page.waitForFunction(() => document.querySelector('#status-detail').textContent.includes('saved on this device'));
+    await page.reload();
+    await page.locator('#console').waitFor();
+    assert.equal(await page.locator('#verified-caller-id').inputValue(), '+12025550199');
+    assert.ok(await page.locator('#verified-caller-id option').count() >= 2);
+    console.log('Handset layout, contacts, mute and encrypted caller ID restore passed.');
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

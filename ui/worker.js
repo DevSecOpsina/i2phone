@@ -158,6 +158,9 @@ function endLiveCall(state, emit, reason) {
 function handleGatewayControl(state, emit, message) {
   const ours = message.call_id === state.callId && state.callActive;
   switch (message.type) {
+    case 'SMS_RESULT':
+      emit('sms-result', { accepted: message.accepted === true, detail: message.detail });
+      break;
     case 'RINGING':
       if (!ours || state.answered) break;
       if (message.early_media) {
@@ -303,7 +306,7 @@ export async function connectLive(state, emit, message = {}) {
   state.loopback = false;
   state.sessionId = transport.sessionId;
   emit('transport', { mode: 'live', label: TRANSPORT_LIVE, serverB32: transport.serverB32 });
-  emit('connected', { serverB32: transport.serverB32, lanes: state.lanes, transport: 'live' });
+  emit('connected', { serverB32: transport.serverB32, lanes: state.lanes, transport: 'live', freeSms: transport.freeSms });
   broadcast(state, emit, 'telemetry');
   return true;
 }
@@ -406,6 +409,14 @@ function sendControl(state, emit, message) {
 
 export function processMessage(state, message, emit) {
   switch (message?.type) {
+    case 'sms':
+      try {
+        if (!state.live?.freeSms) throw new Error('Free SMS unavailable.');
+        state.live.sendSms(message.phone, message.body);
+      } catch (error) {
+        emit('sms-result', { accepted: false, detail: error.message });
+      }
+      return;
     case 'init':
       state.card = message.card;
       state.sessionId = message.sessionId ?? state.sessionId;

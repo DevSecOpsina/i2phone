@@ -202,7 +202,7 @@ OUTBOUND_EXPR = r'^(?:\+|00|0)?([1-9]\d{6,19})$'
 VERIFIED_CALLER_EXPR = r'^\+?([0-9]{1,20})$'
 
 
-def update_outbound_dialplan(xml_text, ip, default_cid_digits):
+def update_outbound_dialplan(xml_text, ip, default_cid_digits, units_per_minute=None):
     """Ensure 01_outbound_provider.xml routes international and trunk-prefixed calls via provider."""
     tree = ET.fromstring(xml_text)
     if tree.find(".//action[@application='bridge'][@data='sofia/gateway/provider/$1']") is None:
@@ -250,6 +250,29 @@ def update_outbound_dialplan(xml_text, ip, default_cid_digits):
             ET.SubElement(condition, 'action', application='set', data=key + '=$1')
         tree.insert(idx + 1, dynamic)
         changed = True
+
+    outbound = tree.find("./extension[@name='outbound_provider']/condition[action]")
+    bridge = outbound.find("action[@application='bridge']") if outbound is not None else None
+    if bridge is None:
+        raise ValueError("expected outbound provider bridge")
+    if units_per_minute is None:
+        stored_rate = next((a.get("data").split("=", 1)[1] for a in outbound.findall("action")
+                            if a.get("application") == "set" and
+                            a.get("data", "").startswith("i2phone_units_per_minute=")), "60")
+        units_per_minute = stored_rate
+    units_per_minute = int(units_per_minute)
+    if not 0 <= units_per_minute <= 1000000:
+        raise ValueError("invalid I2PHONE_UNITS_PER_MINUTE")
+    for key, value in (("i2phone_provider_call", "true"), ("i2phone_units_per_minute", str(units_per_minute))):
+        data = f"{key}={value}"
+        existing = next((a for a in outbound.findall("action") if a.get("application") == "set"
+                         and a.get("data", "").startswith(key + "=")), None)
+        if existing is None:
+            outbound.insert(list(outbound).index(bridge), ET.Element("action", application="set", data=data))
+            changed = True
+        elif existing.get("data") != data:
+            existing.set("data", data)
+            changed = True
 
     if not changed:
         return xml_text, False
@@ -321,7 +344,8 @@ def deploy():
         dialplan = FS / 'dialplan/default/01_outbound_provider.xml'
         old = dialplan.read_text()
         needs_backup = ET.fromstring(old).find("./extension[@name='i2phone_verified_caller']") is None
-        new, changed = update_outbound_dialplan(old, ip, default_cid_digits)
+        new, changed = update_outbound_dialplan(old, ip, default_cid_digits,
+                                                os.environ.get("I2PHONE_UNITS_PER_MINUTE"))
         if changed:
             if needs_backup:
                 backup = ETC / '01_outbound_provider.xml.original'

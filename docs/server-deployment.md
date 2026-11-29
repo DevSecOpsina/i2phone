@@ -115,7 +115,18 @@ Choose the unit consistently (for example, kopecks) before enabling billing.
 Unanswered calls, internal calls and SMS cost zero. Negative balances do not
 prevent calls. The report lists accounts with charges. All others are at zero.
 
-After deploying the server files, enable the CDR importer on the PBX. The
+For the standard PBX, run the installer as root after deploying the gateway:
+
+```sh
+/opt/i2phone/venv/bin/python /opt/i2phone/deploy/enable_billing.py
+```
+
+It checks the running FreeSWITCH identity and SIP provider, backs up configuration
+under `/etc/i2phone/`, loads JSON CDR, runs the importer and enables its timer.
+It stops before replacing an active or enabled JSON CDR configuration used by a
+different consumer. Confirm the first real debit after an answered outbound call.
+
+For a custom deployment, enable the CDR importer manually. The
 example assumes the FreeSWITCH service runs as the user and group
 `freeswitch`. Use the actual service identity for the directory and worker.
 The importer consumes files from a **dedicated spool** after each successful

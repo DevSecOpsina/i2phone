@@ -15,6 +15,18 @@ def systemctl(*args):
     subprocess.run(["systemctl", *args], check=True)
 
 
+def load_json_cdr(fs):
+    reply = fs.api("load mod_json_cdr")
+    lines = [line.strip() for line in reply.splitlines() if line.strip()]
+    if not lines or lines[-1] != "+OK" or any(line.startswith("-ERR") for line in lines):
+        mod_dir = fs.api("global_getvar mod_dir")
+        module = Path(mod_dir) / "mod_json_cdr.so"
+        hint = ""
+        if module.is_absolute():
+            hint = f" ({module}: {'present' if module.is_file() else 'missing'})"
+        raise RuntimeError(f"FreeSWITCH load mod_json_cdr{hint}: {reply or '(empty response)'}")
+
+
 def with_module(original):
     tree = ET.fromstring(original)
     modules = tree.find(".//modules")
@@ -84,7 +96,7 @@ def enable():
         print(f"Configuration backup: {backup}", flush=True)
         timer = "i2phone-billing.timer"
         def previous_state(command):
-            return subprocess.run(["systemctl", command, "--quiet", timer], check=False).returncode == 0
+            return subprocess.run(["systemctl", command, "--quiet", timer], stderr=subprocess.DEVNULL, check=False).returncode == 0
         was_enabled = previous_state("is-enabled")
         was_active = previous_state("is-active")
         with ExitStack() as undo:
@@ -103,8 +115,7 @@ def enable():
             if "+OK" not in fs.api("reloadxml"):
                 raise RuntimeError("FreeSWITCH declined reloadxml")
             if loaded == "false":
-                if "+OK" not in fs.api("load mod_json_cdr"):
-                    raise RuntimeError("FreeSWITCH could not load mod_json_cdr; check the installed modules")
+                load_json_cdr(fs)
                 undo.callback(fs.api, "unload mod_json_cdr")
             if fs.api("module_exists mod_json_cdr") != "true":
                 raise RuntimeError("JSON CDR module is not loaded")

@@ -28,6 +28,7 @@
     "session.js",
     "live-transport.js",
     "call-controller.js",
+    "phone-info.js",
     "build.mjs",
     "tests/"
   ]

@@ -89,18 +89,24 @@
           <div class="zoiper-tabs" role="tablist" aria-label="Softphone views">
             <button type="button" role="tab" id="tab-dialpad" aria-selected="true" tabindex="0">Dialpad</button>
             <button type="button" role="tab" id="tab-sms" aria-selected="false" tabindex="-1">SMS</button>
-            <button type="button" role="tab" id="tab-history" aria-selected="false" tabindex="-1">Recent</button>
+            <button type="button" role="tab" id="tab-history" aria-selected="false" tabindex="-1" hidden>Recent</button>
             <button type="button" role="tab" id="tab-audio" aria-selected="false" tabindex="-1">Audio</button>
           </div>
 
           <div id="panel-dialpad" role="tabpanel" aria-labelledby="tab-dialpad">
             <div class="panel-body dialer-panel">
-              <div class="dial-display">
-                <label for="target-number" class="visually-hidden">Phone number to dial</label>
-                <input type="tel" id="target-number" name="targetNumber" inputmode="tel" autocomplete="tel" placeholder="Enter phone number" aria-describedby="target-help target-location">
-                <button type="button" id="backspace-button" class="backspace" aria-label="Delete last digit">⌫</button>
+              <div class="dial-display-container">
+                <div class="dial-display">
+                  <label for="target-number" class="visually-hidden">Phone number to dial</label>
+                  <input type="tel" id="target-number" name="targetNumber" inputmode="tel" autocomplete="off" placeholder="Enter phone number" aria-describedby="target-help target-location" aria-expanded="false" aria-haspopup="listbox">
+                  <button type="button" id="backspace-button" class="backspace" aria-label="Delete last digit">⌫</button>
+                </div>
+                <div id="target-location" class="target-location" aria-live="polite"></div>
+                <div id="recent-dropdown" class="recent-dropdown" hidden>
+                  <div class="recent-dropdown-title">Recent Numbers</div>
+                  <ol id="recent-calls" class="recent-list" aria-label="Recent calls"></ol>
+                </div>
               </div>
-              <div id="target-location" class="target-location" aria-live="polite"></div>
               <div id="contact-tools" hidden>
                 <button type="button" id="pick-contact" class="button button-secondary button-compact">Choose contact</button>
                 <input type="file" id="contact-file" accept=".vcf,text/vcard,text/x-vcard" hidden>
@@ -119,6 +125,29 @@
                   <button class="button button-secondary button-compact">Save</button>
                 </form>
                 <p class="field-help" id="verified-caller-id-help">Choose a caller ID verified by your phone provider.</p>
+              </div>
+
+              <div class="telephony-status-bar">
+                <div class="telephony-quality-strip">
+                  <span class="quality-label">Server Signal</span>
+                  <div id="telephony-quality-meter" class="signal-bars" data-quality="excellent" aria-label="Telephony connection quality">
+                    <span class="signal-bar active"></span>
+                    <span class="signal-bar active"></span>
+                    <span class="signal-bar active"></span>
+                    <span class="signal-bar active"></span>
+                    <span class="signal-bar active"></span>
+                  </div>
+                  <span id="telephony-quality-text" class="quality-text">16/16 Lanes • Ready</span>
+                </div>
+
+                <div id="telephony-ticker-wrap" class="ticker-wrap" role="region" aria-label="Telephony alerts">
+                  <span id="telephony-ticker-badge" class="ticker-badge" data-tone="info">INFO</span>
+                  <div class="ticker-viewport">
+                    <div class="ticker-track">
+                      <span id="telephony-ticker-text" class="ticker-text">In Rust We Trust • 16-lane garlic routing softphone • Encrypted</span>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div id="dialpad" class="dialpad" aria-label="Dialpad">

@@ -29,6 +29,7 @@ const ROOT_FILES = [
   'session.js',
   'live-transport.js',
   'call-controller.js',
+  'phone-info.js',
 ];
 
 const FALLBACK_SHIM = `// Deterministic pure-JS fallback for the I2P router WASM module.

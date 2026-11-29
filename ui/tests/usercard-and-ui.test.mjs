@@ -28,6 +28,7 @@ import {
   callProgressView, createInviteForDial, sanitizeCallerIdForSip, sendInviteWhenAudioReady,
 } from '../call-controller.js';
 import { DEMO_CARD, DEMO_CARD_CODE, DEMO_SERVER_B32 } from '../demo-card.js';
+import { formatAndLocate, formatPhoneNumber, getPhoneLocation, parsePhoneNumber } from '../phone-info.js';
 import { createWorkerState, laneTelemetry, processMessage } from '../worker.js';
 import {
   argon2id,
@@ -1335,7 +1336,7 @@ test('npm build produces deterministic ui/dist artifacts with the JS fallback sh
     'index.html', 'styles.css', 'app.js', 'worker.js', 'audio-worklet.js',
     'protocol.js', 'encoding.js', 'hash.js', 'crypto.js', 'vault.js',
     'wasm-loader.js', 'live-transport.js', 'call-controller.js', 'demo-card.js', 'session.js',
-    'wasm-pkg/i2phone_shim.js', 'build-manifest.json', 'sw.js',
+    'phone-info.js', 'wasm-pkg/i2phone_shim.js', 'build-manifest.json', 'sw.js',
   ];
   for (const name of required) {
     assert.equal(await stat(join(UI_ROOT, 'dist', name)).then(() => true, () => false), true, name);
@@ -1350,4 +1351,38 @@ test('npm build produces deterministic ui/dist artifacts with the JS fallback sh
   const second = spawnSync(process.execPath, ['build.mjs'], { cwd: UI_ROOT, encoding: 'utf8' });
   assert.equal(second.status, 0, second.stderr);
   assert.equal(await readFile(join(UI_ROOT, 'dist', 'build-manifest.json'), 'utf8'), manifestText);
+});
+
+test('phone numbers format with city code brackets, spaces, and location attribution', async () => {
+  const cases = [
+    ['+74951234567', '+7 (495) 123 45 67', 'Moscow, Russia'],
+    ['+78129876543', '+7 (812) 987 65 43', 'Saint Petersburg, Russia'],
+    ['+79991234567', '+7 (999) 123 45 67', 'Mobile, Russia'],
+    ['84951234567', '8 (495) 123 45 67', 'Moscow, Russia'],
+    ['+14155550123', '+1 (415) 555 0123', 'San Francisco, United States'],
+    ['+12125551234', '+1 (212) 555 1234', 'New York, United States'],
+    ['+442079460919', '+44 (20) 7946 0919', 'London, United Kingdom'],
+    ['+493012345678', '+49 (30) 1234 5678', 'Berlin, Germany'],
+    ['+33142685500', '+33 (1) 42 68 55 00', 'Paris, France'],
+    ['+77172123456', '+7 (7172) 12 34 56', 'Astana, Kazakhstan'],
+    ['9196', '9196', ''],
+    ['*100#', '*100#', ''],
+  ];
+
+  for (const [raw, expectedFormatted, expectedLocation] of cases) {
+    const { formatted, location } = formatAndLocate(raw);
+    assert.equal(formatted, expectedFormatted, `formatted number mismatch for ${raw}`);
+    assert.equal(location, expectedLocation, `location mismatch for ${raw}`);
+  }
+
+  const html = await readFile(join(UI_ROOT, 'index.html'), 'utf8');
+  assert.match(html, /id="target-location"/, 'index.html contains target-location element');
+  assert.match(html, /class="target-location"/, 'target-location element has proper class');
+
+  const css = await readFile(join(UI_ROOT, 'styles.css'), 'utf8');
+  assert.match(css, /\.target-location \{/, 'styles.css defines .target-location styles');
+
+  const app = await readFile(join(UI_ROOT, 'app.js'), 'utf8');
+  assert.match(app, /targetLocation: element\('target-location'\)/, 'app.js tracks targetLocation element');
+  assert.match(app, /formatTargetNumberInput/, 'app.js formats target number input on the fly');
 });

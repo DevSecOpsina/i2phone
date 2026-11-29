@@ -730,6 +730,15 @@ input[type="range"]::-moz-range-thumb {
   .identity-facts dd { margin-bottom: 0.35rem; }
 }
 
+@media (max-width: 460px) {
+  .console-heading .console-actions { flex-wrap: nowrap; }
+  .console-actions .button { min-width: 34px; font-size: 0; padding: .2rem; }
+  .console-actions .button::before { font: 700 18px/1 sans-serif; }
+  #reconnect-button::before { content: '⟳'; }
+  #popout-button::before { content: '↗'; }
+  #lock-profile-button::before { content: '▣'; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
 }

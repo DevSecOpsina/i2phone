@@ -33,6 +33,7 @@ const { readFile } = require('node:fs/promises');
     await page.locator('#card-code').fill(demo);
     await page.locator('#import-card-button').click();
     await page.locator('#console').waitFor();
+    await page.waitForFunction(() => document.querySelector('#call-status').textContent === 'Ready');
     for (const width of [320, 390, 768]) {
       await page.setViewportSize({ width, height: 820 });
       const layout = await page.evaluate(() => {

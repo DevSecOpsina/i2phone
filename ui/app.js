@@ -765,13 +765,15 @@ async function togglePopout() {
     }
     pip.document.body.classList.add('popout');
     pip.document.body.append(ui.softphoneShell);
-    ui.popoutButton.textContent = 'Dock';
+    ui.popoutButton.textContent = ui.popoutButton.title = 'Dock';
+    ui.popoutButton.setAttribute('aria-label', 'Dock');
     ui.popoutNote.hidden = false;
     pip.addEventListener('pagehide', () => {
       popoutWindow = null;
       ui.popoutNote.hidden = true;
       ui.popoutNote.after(ui.softphoneShell);
-      ui.popoutButton.textContent = 'Pop out';
+      ui.popoutButton.textContent = ui.popoutButton.title = 'Pop out';
+      ui.popoutButton.setAttribute('aria-label', 'Pop out');
     });
   } catch (error) {
     setStatusDetail(`Floating window unavailable: ${error.message}`, 'error');

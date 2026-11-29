@@ -396,6 +396,16 @@ textarea {
   font-weight: 700;
 }
 
+.call-strip-location {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: #d0d4dc;
+}
+
+.call-strip-location:empty {
+  display: none;
+}
+
 .call-strip-timer {
   font-family: var(--display);
   letter-spacing: 0.08em;
@@ -474,6 +484,21 @@ textarea {
   letter-spacing: 0.04em;
 }
 
+.target-location {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted);
+  min-height: 1.15rem;
+  line-height: 1.2;
+  margin-top: -0.35rem;
+  margin-bottom: 0.05rem;
+  letter-spacing: 0.02em;
+}
+
+.target-location:empty {
+  display: none;
+}
+
 .backspace {
   min-width: 0;
   min-height: 54px;
@@ -512,9 +537,12 @@ textarea {
 .key-sub { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.14em; }
 
 .call-controls { margin-top: 0.25rem; }
-.call-controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.call-controls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .call-controls svg { width: 23px; height: 23px; }
 #mute-button[aria-pressed="false"] .mute-slash { display: none; }
+#record-button[aria-pressed="true"] { color: #ffffff; background: #c62828; border-color: #c62828; }
+#record-button[aria-pressed="true"] svg { animation: record-pulse 1.2s ease-in-out infinite; }
+@keyframes record-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 .caller-choices { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .35rem; }
 .caller-choices select { width: 100%; min-width: 0; }
 .status-detail { margin: 0; }

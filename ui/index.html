@@ -74,6 +74,7 @@
         <div id="call-strip" class="call-strip" role="status" aria-live="polite" hidden>
           <div class="call-strip-info">
             <span id="active-call-target" class="mono">-</span>
+            <span id="call-strip-location" class="call-strip-location"></span>
             <span id="active-call-timer" class="call-strip-timer">Calling</span>
           </div>
           <div class="call-strip-meters" aria-hidden="true">
@@ -96,9 +97,10 @@
             <div class="panel-body dialer-panel">
               <div class="dial-display">
                 <label for="target-number" class="visually-hidden">Phone number to dial</label>
-                <input type="tel" id="target-number" name="targetNumber" inputmode="tel" autocomplete="tel" placeholder="Enter phone number" aria-describedby="target-help">
+                <input type="tel" id="target-number" name="targetNumber" inputmode="tel" autocomplete="tel" placeholder="Enter phone number" aria-describedby="target-help target-location">
                 <button type="button" id="backspace-button" class="backspace" aria-label="Delete last digit">⌫</button>
               </div>
+              <div id="target-location" class="target-location" aria-live="polite"></div>
               <div id="contact-tools" hidden>
                 <button type="button" id="pick-contact" class="button button-secondary button-compact">Choose contact</button>
                 <input type="file" id="contact-file" accept=".vcf,text/vcard,text/x-vcard" hidden>
@@ -138,6 +140,7 @@
                 <button type="button" id="call-button" class="button button-call" aria-label="Call" title="Call"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h4l2 5-3 2a15 15 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2C10 20 4 14 3 5a2 2 0 0 1 2-2Z"/></svg></button>
                 <button type="button" id="hangup-button" class="button button-hangup" disabled aria-label="Hang Up" title="Hang Up"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12q9-9 18 0v4l-5-1v-3a11 11 0 0 0-8 0v3l-5 1Z"/></svg></button>
                 <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false" aria-label="Mute" title="Mute"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4m-4 0h8"/><path class="mute-slash" d="m3 3 18 18"/></svg></button>
+                <button type="button" id="record-button" class="button button-secondary" aria-pressed="false" aria-label="Record call" title="Record call" disabled><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="12" cy="12" r="6"/></svg></button>
               </div>
             </div>
           </div>

@@ -8,7 +8,6 @@ import { encodeCardCode, LANE_COUNT, normalizeTargetNumber, parseUserCard } from
 import {
   callProgressView, createInviteForDial, sendInviteWhenAudioReady, validateVerifiedCallerId,
 } from './call-controller.js';
-import { formatAndLocate, formatTargetNumberInput } from './phone-info.js';
 import {
   createStorageQueue, loadRecentCalls, profileNameFor, queueCardOpen, queueCardRemoval, queueCardUpdate,
   rememberRecentCall, takeLegacySession,

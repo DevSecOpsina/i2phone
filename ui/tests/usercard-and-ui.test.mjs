@@ -53,6 +53,11 @@ const UI_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = resolve(UI_ROOT, '..');
 const CYRILLIC = /[\u0400-\u04ff\u0500-\u052f]/u;
 
+test('browser application entry point parses successfully', () => {
+  const result = spawnSync(process.execPath, ['--check', join(UI_ROOT, 'app.js')], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr || result.error?.message);
+});
+
 async function walk(directory, prefix = '') {
   const out = [];
   let entries;

@@ -22,8 +22,14 @@
         <p class="security-note">Your browser encrypts your saved card. The phone server checks its signature on each connection.</p>
         <p class="lead">Next-generation open-source softphone powered by cutting-edge I2P garlic routing and 16-lane parallel tunnel streaming. Runs 100% locally in your browser.</p>
       </div>
+      <button id="install-app" type="button" class="button install-app" hidden>Install</button>
     </div>
   </header>
+  <dialog id="install-guide" aria-labelledby="install-title">
+    <h2 id="install-title">Install i2phone</h2>
+    <p id="install-steps"></p>
+    <form method="dialog"><button class="button" autofocus>Close</button></form>
+  </dialog>
 
   <main id="main" class="page-shell">
     <section id="onboarding" class="panel onboarding" aria-labelledby="onboarding-title">

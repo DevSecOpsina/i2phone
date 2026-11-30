@@ -29,6 +29,14 @@ const { readFile } = require('node:fs/promises');
       };
     });
     await page.goto('https://handset.test/');
+    await page.evaluate(() => {
+      const offer = new Event('beforeinstallprompt', { cancelable: true });
+      window.installRequests = 0;
+      offer.prompt = () => { window.installRequests++; return Promise.resolve({ outcome: 'dismissed' }); };
+      window.dispatchEvent(offer);
+    });
+    const installButton = page.getByRole('button', { name: 'Install', exact: true });
+    await installButton.waitFor();
     for (const width of [320, 360, 390]) {
       await page.setViewportSize({ width, height: 640 });
       const layout = await page.evaluate(() => ({
@@ -40,6 +48,9 @@ const { readFile } = require('node:fs/promises');
         JSON.stringify({ width, layout }));
     }
     await page.setViewportSize({ width: 320, height: 640 });
+    await installButton.click();
+    assert.equal(await page.evaluate(() => window.installRequests), 1);
+    assert.ok(await installButton.isHidden());
     await page.locator('#card-code').fill('I2CARD2-' + 'a'.repeat(1000));
     assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= 640), 'long card code must not expand the form');
     await page.locator('#card-code').fill('');

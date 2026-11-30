@@ -139,6 +139,10 @@ h1 {
 .page-shell { padding-block: 1.5rem 3rem; }
 
 .security-note { display: none; }
+.header-inner .install-app { flex: none; margin-left: auto; min-height: 44px; padding: .4rem .7rem; font-size: .85rem; }
+#install-guide { max-width: min(24rem, calc(100% - 2rem)); color: var(--ink); border: 2px solid; padding: 1rem; }
+#install-guide p { margin-block: .75rem; }
+#install-guide::backdrop { background: rgb(0 0 0 / 45%); }
 
 /* Compact handset header with a wrapping security note. */
 body.phone-open .site-header { padding-bottom: 0; background-image: none; border-bottom: 2px solid var(--ink); }
@@ -782,6 +786,8 @@ input[type="range"]::-moz-range-thumb {
   .header-inner { position: relative; display: block; padding-block: 0.75rem; }
   .brand-mark { position: absolute; top: 0.75rem; left: 0.2rem; width: 2.15rem; height: 2.15rem; }
   .site-header h1 { min-height: 2.15rem; padding-left: 2.9rem; font-size: 1.85rem; line-height: 2.15rem; }
+  body:not(.phone-open) .install-app { position: absolute; inset: .45rem 0 auto auto; }
+  body:not(.phone-open) .header-inner:has(.install-app:not([hidden])) h1 { padding-right: 5rem; }
   .site-header .slogan { margin-top: 0.5rem; font-size: 0.75rem; line-height: 1.3; }
   .site-header .lead, body:not(.phone-open) .site-footer { display: none; }
   .page-shell { padding-block: 0.75rem; }

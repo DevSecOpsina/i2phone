@@ -14,6 +14,9 @@ const WASM_PKG = join(REPO_ROOT, 'wasm-core', 'pkg');
 const BUILD_VERSION = '1';
 
 const ROOT_FILES = [
+  'manifest.webmanifest',
+  'icon-192.png',
+  'icon-512.png',
   'index.html',
   'styles.css',
   'app.js',

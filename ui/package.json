@@ -13,6 +13,9 @@
     "test": "node --test tests/*.test.mjs"
   },
   "files": [
+    "manifest.webmanifest",
+    "icon-192.png",
+    "icon-512.png",
     "index.html",
     "styles.css",
     "app.js",

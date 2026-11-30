@@ -1338,6 +1338,7 @@ test('npm build produces deterministic ui/dist artifacts with the JS fallback sh
   const result = spawnSync(process.execPath, ['build.mjs'], { cwd: UI_ROOT, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
   const required = [
+    'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
     'index.html', 'styles.css', 'app.js', 'worker.js', 'audio-worklet.js',
     'protocol.js', 'encoding.js', 'hash.js', 'crypto.js', 'vault.js',
     'wasm-loader.js', 'live-transport.js', 'call-controller.js', 'demo-card.js', 'session.js',

@@ -784,9 +784,9 @@ input[type="range"]::-moz-range-thumb {
   .page-shell { padding-block: 0.75rem; }
   .onboarding { padding: 0.9rem 1rem 1rem 2rem; }
   .onboarding::before { left: 0.45rem; }
+  .onboarding .eyebrow, .onboarding .prompt { display: none; }
   .onboarding .panel-heading { margin-bottom: 0.5rem; }
   .onboarding h2 { font-size: 1.5rem; }
-  .onboarding .prompt { margin-bottom: 0.75rem; font-size: 0.95rem; line-height: 1.35; }
   .onboarding .field-grid { gap: 0.7rem; }
   .onboarding .drop-zone { padding: 0.65rem; }
   .onboarding #card-code { field-sizing: fixed; height: 44px; overflow-y: auto; }

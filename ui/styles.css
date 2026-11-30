@@ -138,11 +138,14 @@ h1 {
 
 .page-shell { padding-block: 1.5rem 3rem; }
 
-/* With the phone open the header collapses to a single line. */
+.security-note { display: none; }
+
+/* Compact handset header with a wrapping security note. */
 body.phone-open .site-header { padding-bottom: 0; background-image: none; border-bottom: 2px solid var(--ink); }
 body.phone-open .header-inner { gap: 0.6rem; padding-block: 0.3rem; }
 body.phone-open .brand-mark { width: 1.4rem; height: 1.4rem; }
-body.phone-open .header-copy { display: flex; align-items: baseline; gap: 0.75rem; min-width: 0; }
+body.phone-open .header-copy { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; column-gap: 0.75rem; min-width: 0; }
+body.phone-open .security-note { display: block; grid-column: 1 / -1; font-size: 0.8125rem; line-height: 1.35; color: var(--muted); }
 body.phone-open h1 { font-size: 1.15rem; }
 body.phone-open .site-header .slogan {
   min-width: 0;

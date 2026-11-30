@@ -846,6 +846,14 @@ input[type="range"]::-moz-range-thumb {
   #lock-profile-button::before { content: '▣'; }
 }
 
+@media (max-width: 640px) and (max-height: 700px) {
+  .softphone-shell { gap: .35rem; }
+  .softphone-panel [role="tabpanel"] > .panel-body { padding: .6rem; }
+  .dialer-panel, .dial-settings, .dial-keys, .dialpad { gap: .25rem; }
+  .key { min-height: 44px; padding-block: .15rem; }
+  .call-controls .button, #target-number, .backspace { min-height: 44px; padding-block: .3rem; }
+}
+
 /* Let spare height frame the card; short viewports can still scroll naturally. */
 body:not(.phone-open, .popout) {
   display: grid;

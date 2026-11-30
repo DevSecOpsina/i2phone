@@ -39,6 +39,12 @@ const { readFile } = require('node:fs/promises');
       assert.ok(layout.scrollWidth <= width && layout.scrollHeight <= 640 && layout.actionBottom <= 640,
         JSON.stringify({ width, layout }));
     }
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.locator('#card-code').fill('I2CARD2-' + 'a'.repeat(1000));
+    assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= 640), 'long card code must not expand the form');
+    await page.locator('#card-code').fill('');
+    await page.locator('#import-card-button').click();
+    assert.ok(await page.locator('#onboarding-status').isVisible(), 'empty submission shows an error');
     const demo = await page.evaluate(async () => (await import('/demo-card.js')).DEMO_CARD_CODE);
     await page.locator('#card-code').fill(demo);
     await page.locator('#import-card-button').click();

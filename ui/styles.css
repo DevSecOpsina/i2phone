@@ -30,6 +30,7 @@ html { min-width: 320px; background: var(--bg); }
 body {
   margin: 0;
   min-height: 100vh;
+  min-height: 100svh;
   background: var(--bg);
   color: var(--text);
   overflow-x: hidden;
@@ -788,6 +789,7 @@ input[type="range"]::-moz-range-thumb {
   .onboarding .prompt { margin-bottom: 0.75rem; font-size: 0.95rem; line-height: 1.35; }
   .onboarding .field-grid { gap: 0.7rem; }
   .onboarding .drop-zone { padding: 0.65rem; }
+  .onboarding #card-code { field-sizing: fixed; height: 44px; overflow-y: auto; }
   .onboarding-actions { margin-top: 0.75rem; }
   .onboarding-actions .button { width: 100%; }
   .site-footer { padding-block: 1rem 1.5rem; }

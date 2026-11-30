@@ -35,8 +35,8 @@
         <div class="field-grid">
           <div class="field field-wide">
             <span class="field-label" id="drop-label">Virtual phone card file</span>
-            <div id="card-drop-zone" class="drop-zone" role="button" tabindex="0" aria-labelledby="drop-label" aria-describedby="drop-help">
-              <input type="file" id="card-file" name="cardFile" accept=".txt,text/plain" aria-label="Choose usercard.txt file">
+            <div id="card-drop-zone" class="drop-zone">
+              <input type="file" id="card-file" name="cardFile" accept=".txt,text/plain" aria-labelledby="drop-label" aria-describedby="drop-help">
               <p id="drop-help">Choose or drop <code>usercard.txt</code> to open your phone.</p>
             </div>
           </div>
@@ -48,10 +48,10 @@
           </div>
         </div>
 
+        <p id="onboarding-status" class="status-line" role="status" aria-live="polite"></p>
         <div class="button-row onboarding-actions">
           <button type="submit" id="import-card-button" class="button button-primary">Open Phone</button>
         </div>
-        <p id="onboarding-status" class="status-line" role="status" aria-live="polite"></p>
       </form>
     </section>
 

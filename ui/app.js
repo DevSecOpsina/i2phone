@@ -1234,12 +1234,6 @@ function wireEvents() {
       setStatus(ui.onboardingStatus, `The card file could not be read: ${error.message}`, 'error');
     });
   });
-  ui.dropZone?.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      ui.cardFile.click();
-    }
-  });
   ui.onboardingForm?.addEventListener('submit', (event) => {
     event.preventDefault();
     openCard(ui.cardCode.value);

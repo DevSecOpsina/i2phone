@@ -86,8 +86,11 @@ const { readFile } = require('node:fs/promises');
     const privacyNote = page.locator('.security-note');
     assert.ok(await privacyNote.isVisible());
     assert.match(await privacyNote.innerText(), /100% local browser client/);
-    const readyHeight = await page.evaluate(() => document.documentElement.scrollHeight);
-    assert.ok(readyHeight <= 640, `Ready handset is ${readyHeight}px tall at 320x640`);
+    for (const [width, height] of [[320, 640], [360, 720], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      const readyHeight = await page.evaluate(() => document.documentElement.scrollHeight);
+      assert.ok(readyHeight <= height, `Ready handset is ${readyHeight}px tall at ${width}x${height}`);
+    }
     for (const width of [320, 390, 768]) {
       await page.setViewportSize({ width, height: 820 });
       const layout = await page.evaluate(() => {

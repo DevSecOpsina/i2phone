@@ -184,6 +184,7 @@ body.popout .softphone-shell { width: 100%; }
 /* Card frame: three vertical bars down the left side, like a track sleeve. */
 .onboarding {
   max-width: 560px;
+  margin-inline: auto;
   padding-left: calc(clamp(1rem, 2.5vw, 1.6rem) + var(--band) + 0.9rem);
 }
 
@@ -249,7 +250,7 @@ textarea {
 .drop-zone {
   display: grid;
   gap: 0.5rem;
-  padding: 1rem;
+  padding: 0.85rem;
   border: 2px dashed var(--ink);
   background: var(--surface-subtle);
   cursor: pointer;
@@ -257,7 +258,28 @@ textarea {
 
 .drop-zone.is-dragging { border-style: solid; background: var(--grey); }
 
-.drop-zone input { border: 0; padding: 0; background: transparent; }
+.drop-zone input {
+  min-height: 44px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font-size: 0.8rem;
+}
+
+.drop-zone input::file-selector-button {
+  min-height: 44px;
+  margin-right: 0.4rem;
+  padding: 0.55rem 0.55rem;
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.drop-zone p { color: var(--muted); font-size: 0.875rem; line-height: 1.4; }
 
 .button-row { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1.2rem; }
 
@@ -751,8 +773,27 @@ input[type="range"]::-moz-range-thumb {
 
 @media (max-width: 640px) {
   :root { --stripe: 4px; --stripe-gap: 3px; }
-  .header-inner, .page-shell, .site-footer { width: min(100% - 1.25rem, 1180px); }
-  .brand-mark { width: 2.8rem; height: 2.8rem; }
+  .header-inner, .page-shell, .site-footer { width: min(100% - 2rem, 1180px); }
+  .site-header { padding-bottom: calc(var(--band) + 0.25rem); }
+  .header-inner { position: relative; display: block; padding-block: 1rem; }
+  .brand-mark { position: absolute; top: 1rem; left: 0.2rem; width: 2.35rem; height: 2.35rem; }
+  .site-header h1 { min-height: 2.35rem; padding-left: 3.2rem; font-size: 2rem; line-height: 2.35rem; }
+  .site-header .slogan { margin-top: 0.75rem; font-size: 0.85rem; line-height: 1.35; }
+  .lead { margin-top: 0.5rem; font-size: 0.875rem; line-height: 1.4; }
+  .page-shell { padding-block: 1rem 2rem; }
+  .onboarding { padding: 1.2rem 1rem 1.2rem 2rem; }
+  .onboarding::before { left: 0.45rem; }
+  .onboarding .panel-heading { margin-bottom: 0.75rem; }
+  .onboarding h2 { font-size: 1.65rem; }
+  .onboarding .prompt { margin-bottom: 1rem; font-size: 0.95rem; line-height: 1.4; }
+  .onboarding .field-grid { gap: 0.9rem; }
+  .onboarding-actions { margin-top: 1rem; }
+  .onboarding-actions .button { width: 100%; }
+  .site-footer { padding-block: 1rem 1.5rem; }
+  .site-footer .slogan { font-size: 0.8rem; line-height: 1.4; }
+  body.phone-open .header-inner { display: flex; }
+  body.phone-open .brand-mark { position: static; }
+  body.phone-open h1 { min-height: 0; padding-left: 0; line-height: 1; }
   .lane-matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .identity-facts { grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
   .identity-facts dd { margin-bottom: 0.35rem; }

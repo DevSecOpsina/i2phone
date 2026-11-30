@@ -34,10 +34,8 @@
   <main id="main" class="page-shell">
     <section id="onboarding" class="panel onboarding" aria-labelledby="onboarding-title">
       <div class="panel-heading">
-        <p class="eyebrow">Get started</p>
         <h2 id="onboarding-title">Open your phone</h2>
       </div>
-      <p class="prompt">Add your phone card to start calling.</p>
 
       <div class="field-grid">
         <div class="field field-wide">
@@ -98,81 +96,64 @@
 
           <div id="panel-dialpad" role="tabpanel" aria-labelledby="tab-dialpad">
             <div class="panel-body dialer-panel">
-              <div class="dial-display-container">
-                <div class="dial-display">
-                  <label for="target-number" class="visually-hidden">Phone number to dial</label>
-                  <input type="tel" id="target-number" name="targetNumber" inputmode="tel" autocomplete="off" placeholder="Enter phone number" aria-describedby="target-help target-location" aria-expanded="false" aria-haspopup="listbox">
-                  <button type="button" id="backspace-button" class="backspace" aria-label="Delete last digit">⌫</button>
-                </div>
-                <div id="target-location" class="target-location" aria-live="polite"></div>
-                <div id="recent-dropdown" class="recent-dropdown" hidden>
-                  <div class="recent-dropdown-title">Recent Numbers</div>
-                  <ol id="recent-calls" class="recent-list" aria-label="Recent calls"></ol>
-                </div>
-              </div>
-              <div id="contact-tools" hidden>
-                <button type="button" id="pick-contact" class="button button-secondary button-compact">Choose contact</button>
-                <input type="file" id="contact-file" accept=".vcf,text/vcard,text/x-vcard" hidden>
-              </div>
-              <select id="contact-numbers" aria-label="Choose a contact number" hidden></select>
-              <p class="field-help" id="target-help">Type a number or tap the keys. During a call, the keys send DTMF tones.</p>
-
-              <div class="field caller-field">
-                <label for="verified-caller-id">Your verified phone number*</label>
-                <div class="caller-choices">
-                  <select id="verified-caller-id" required aria-describedby="verified-caller-id-help"></select>
-                  <button type="button" id="add-caller" class="button button-secondary button-compact" aria-expanded="false" aria-controls="new-caller-form">Add number</button>
-                </div>
-                <form id="new-caller-form" class="caller-choices" hidden>
-                  <input id="new-caller" type="tel" aria-label="Number verified by your provider" placeholder="+15550100000" required>
-                  <button class="button button-secondary button-compact">Save</button>
-                </form>
-                <p class="field-help" id="verified-caller-id-help">Choose a caller ID verified by your phone provider.</p>
-              </div>
-
-              <div class="telephony-status-bar">
-                <div class="telephony-quality-strip">
-                  <span class="quality-label">Server Signal</span>
-                  <div id="telephony-quality-meter" class="signal-bars" data-quality="excellent" aria-label="Telephony connection quality">
-                    <span class="signal-bar active"></span>
-                    <span class="signal-bar active"></span>
-                    <span class="signal-bar active"></span>
-                    <span class="signal-bar active"></span>
-                    <span class="signal-bar active"></span>
+              <div class="dial-settings">
+                <div class="dial-display-container">
+                  <div class="dial-display">
+                    <label for="target-number" class="visually-hidden">Phone number to dial</label>
+                    <input type="tel" id="target-number" name="targetNumber" inputmode="tel" autocomplete="off" placeholder="Phone number" aria-describedby="target-help target-location" aria-expanded="false" aria-haspopup="listbox">
+                    <button type="button" id="backspace-button" class="backspace" aria-label="Delete last digit">⌫</button>
                   </div>
-                  <span id="telephony-quality-text" class="quality-text">16/16 Lanes • Ready</span>
+                  <div id="target-location" class="target-location" aria-live="polite"></div>
+                  <div id="recent-dropdown" class="recent-dropdown" hidden>
+                    <div class="recent-dropdown-title">Recent Numbers</div>
+                    <ol id="recent-calls" class="recent-list" aria-label="Recent calls"></ol>
+                  </div>
                 </div>
+                <div id="contact-tools" hidden>
+                  <button type="button" id="pick-contact" class="button button-secondary button-compact">Choose contact</button>
+                  <input type="file" id="contact-file" accept=".vcf,text/vcard,text/x-vcard" hidden>
+                </div>
+                <select id="contact-numbers" aria-label="Choose a contact number" hidden></select>
+                <p class="field-help" id="target-help">During a call, the keys send tones.</p>
 
-                <div id="telephony-ticker-wrap" class="ticker-wrap" role="region" aria-label="Telephony alerts">
-                  <span id="telephony-ticker-badge" class="ticker-badge" data-tone="info">INFO</span>
-                  <div class="ticker-viewport">
-                    <div class="ticker-track">
-                      <span id="telephony-ticker-text" class="ticker-text">In Rust We Trust • 16-lane garlic routing softphone • Encrypted</span>
+                <details class="caller-settings">
+                  <summary>Caller ID <span class="mono" id="caller-id-summary"></span></summary>
+                  <div class="field caller-field">
+                    <label for="verified-caller-id">Your verified phone number*</label>
+                    <div class="caller-choices">
+                      <select id="verified-caller-id" required aria-describedby="verified-caller-id-help"></select>
+                      <button type="button" id="add-caller" class="button button-secondary button-compact" aria-expanded="false" aria-controls="new-caller-form">Add number</button>
                     </div>
+                    <form id="new-caller-form" class="caller-choices" hidden>
+                      <input id="new-caller" type="tel" aria-label="Number verified by your provider" placeholder="+15550100000" required>
+                      <button class="button button-secondary button-compact">Save</button>
+                    </form>
+                    <p class="field-help" id="verified-caller-id-help">Choose a caller ID verified by your phone provider.</p>
                   </div>
+                </details>
+              </div>
+              <div class="dial-keys">
+                <div id="dialpad" class="dialpad" aria-label="Dialpad">
+                  <button type="button" class="key" data-digit="1" aria-label="1"><span class="key-main">1</span></button>
+                  <button type="button" class="key" data-digit="2" aria-label="2 ABC"><span class="key-main">2</span><span class="key-sub">ABC</span></button>
+                  <button type="button" class="key" data-digit="3" aria-label="3 DEF"><span class="key-main">3</span><span class="key-sub">DEF</span></button>
+                  <button type="button" class="key" data-digit="4" aria-label="4 GHI"><span class="key-main">4</span><span class="key-sub">GHI</span></button>
+                  <button type="button" class="key" data-digit="5" aria-label="5 JKL"><span class="key-main">5</span><span class="key-sub">JKL</span></button>
+                  <button type="button" class="key" data-digit="6" aria-label="6 MNO"><span class="key-main">6</span><span class="key-sub">MNO</span></button>
+                  <button type="button" class="key" data-digit="7" aria-label="7 PQRS"><span class="key-main">7</span><span class="key-sub">PQRS</span></button>
+                  <button type="button" class="key" data-digit="8" aria-label="8 TUV"><span class="key-main">8</span><span class="key-sub">TUV</span></button>
+                  <button type="button" class="key" data-digit="9" aria-label="9 WXYZ"><span class="key-main">9</span><span class="key-sub">WXYZ</span></button>
+                  <button type="button" class="key" data-digit="*" aria-label="Star"><span class="key-main">*</span></button>
+                  <button type="button" class="key" data-digit="0" data-plus aria-label="0, hold for plus"><span class="key-main">0</span><span class="key-sub">+</span></button>
+                  <button type="button" class="key" data-digit="#" aria-label="Hash"><span class="key-main">#</span></button>
                 </div>
-              </div>
 
-              <div id="dialpad" class="dialpad" aria-label="Dialpad">
-                <button type="button" class="key" data-digit="1" aria-label="1"><span class="key-main">1</span></button>
-                <button type="button" class="key" data-digit="2" aria-label="2 ABC"><span class="key-main">2</span><span class="key-sub">ABC</span></button>
-                <button type="button" class="key" data-digit="3" aria-label="3 DEF"><span class="key-main">3</span><span class="key-sub">DEF</span></button>
-                <button type="button" class="key" data-digit="4" aria-label="4 GHI"><span class="key-main">4</span><span class="key-sub">GHI</span></button>
-                <button type="button" class="key" data-digit="5" aria-label="5 JKL"><span class="key-main">5</span><span class="key-sub">JKL</span></button>
-                <button type="button" class="key" data-digit="6" aria-label="6 MNO"><span class="key-main">6</span><span class="key-sub">MNO</span></button>
-                <button type="button" class="key" data-digit="7" aria-label="7 PQRS"><span class="key-main">7</span><span class="key-sub">PQRS</span></button>
-                <button type="button" class="key" data-digit="8" aria-label="8 TUV"><span class="key-main">8</span><span class="key-sub">TUV</span></button>
-                <button type="button" class="key" data-digit="9" aria-label="9 WXYZ"><span class="key-main">9</span><span class="key-sub">WXYZ</span></button>
-                <button type="button" class="key" data-digit="*" aria-label="Star"><span class="key-main">*</span></button>
-                <button type="button" class="key" data-digit="0" data-plus aria-label="0, hold for plus"><span class="key-main">0</span><span class="key-sub">+</span></button>
-                <button type="button" class="key" data-digit="#" aria-label="Hash"><span class="key-main">#</span></button>
-              </div>
-
-              <div class="button-row call-controls">
-                <button type="button" id="call-button" class="button button-call" aria-label="Call" title="Call"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h4l2 5-3 2a15 15 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2C10 20 4 14 3 5a2 2 0 0 1 2-2Z"/></svg></button>
-                <button type="button" id="hangup-button" class="button button-hangup" disabled aria-label="Hang Up" title="Hang Up"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12q9-9 18 0v4l-5-1v-3a11 11 0 0 0-8 0v3l-5 1Z"/></svg></button>
-                <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false" aria-label="Mute" title="Mute"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4m-4 0h8"/><path class="mute-slash" d="m3 3 18 18"/></svg></button>
-                <button type="button" id="record-button" class="button button-secondary" aria-pressed="false" aria-label="Record call" title="Record call" disabled><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="12" cy="12" r="6"/></svg></button>
+                <div class="button-row call-controls">
+                  <button type="button" id="call-button" class="button button-call" aria-label="Call" title="Call"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h4l2 5-3 2a15 15 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2C10 20 4 14 3 5a2 2 0 0 1 2-2Z"/></svg></button>
+                  <button type="button" id="hangup-button" class="button button-hangup" disabled aria-label="Hang Up" title="Hang Up"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12q9-9 18 0v4l-5-1v-3a11 11 0 0 0-8 0v3l-5 1Z"/></svg></button>
+                  <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false" aria-label="Mute" title="Mute"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4m-4 0h8"/><path class="mute-slash" d="m3 3 18 18"/></svg></button>
+                  <button type="button" id="record-button" class="button button-secondary" aria-pressed="false" aria-label="Record call" title="Record call" disabled><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="12" cy="12" r="6"/></svg></button>
+                </div>
               </div>
             </div>
           </div>

@@ -325,6 +325,7 @@ function showConsole(card, profileName, { savedCallerId = null, savedCallerIds =
   if (savedCallerId) {
     try { ui.verifiedCallerId.value = validateVerifiedCallerId(savedCallerId); } catch { /* Keep card default. */ }
   }
+  element('caller-id-summary').textContent = ui.verifiedCallerId.value;
   element('new-caller').value = '';
   element('new-caller-form').hidden = true;
   element('add-caller').setAttribute('aria-expanded', 'false');
@@ -363,6 +364,7 @@ function showConsole(card, profileName, { savedCallerId = null, savedCallerIds =
 }
 
 async function saveCurrentVerifiedCallerId() {
+  element('caller-id-summary').textContent = ui.verifiedCallerId.value;
   if (!state.card || !state.profileName) return;
   // Captured before anything is awaited: the save belongs to this card only.
   const sessionGen = state.sessionGen;
@@ -518,7 +520,10 @@ async function placeCall() {
     if (sessionGen !== state.sessionGen || (callId && state.callId !== callId)) return;
     state.callId = '';
     state.activeTarget = '';
-    ui.verifiedCallerId.focus();
+    if (!ui.verifiedCallerId.validity.valid) {
+      ui.verifiedCallerId.closest('details').open = true;
+      ui.verifiedCallerId.focus();
+    }
     setCompactStatus('Ready');
     setStatusDetail(`Call blocked: ${error.message}`, 'error');
     syncCallStrip();

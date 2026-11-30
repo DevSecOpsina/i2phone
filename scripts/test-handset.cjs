@@ -99,6 +99,7 @@ const { readFile } = require('node:fs/promises');
     await page.locator('#pick-contact').click();
     await page.locator('#contact-numbers').selectOption('+12025550102');
     assert.equal(await page.locator('#target-number').inputValue(), '+1 (202) 555 0102');
+    await page.locator('.caller-settings summary').click();
     await page.locator('#add-caller').click();
     await page.locator('#new-caller').fill('+1 (202) 555-0199');
     await page.locator('#new-caller-form button').click();

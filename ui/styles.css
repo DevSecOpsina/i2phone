@@ -11,6 +11,9 @@
   --call: #157347;
   --danger: #c8102e;
   --warning: #8a5a00;
+  --gutter: clamp(.75rem, 3vw, 2rem);
+  --panel-space: clamp(.85rem, min(3vw, 3svh), 1.75rem);
+  --key-height: clamp(44px, 6.7svh, 68px);
   --stripe: 5px;
   --stripe-gap: 4px;
   /* Three parallel black bars; the band is 3 stripes + 2 gaps thick. */
@@ -31,7 +34,9 @@ body {
   margin: 0;
   min-height: 100vh;
   min-height: 100svh;
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: radial-gradient(#bcbeb7 .7px, transparent .9px);
+  background-size: 12px 12px;
   color: var(--text);
   overflow-x: hidden;
 }
@@ -93,7 +98,7 @@ code { padding: 0 0.25em; background: var(--grey); }
 .header-inner,
 .page-shell,
 .site-footer {
-  width: min(100% - 2rem, 1180px);
+  width: min(calc(100% - 2 * var(--gutter)), 68rem);
   margin-inline: auto;
 }
 
@@ -171,7 +176,7 @@ body.popout .softphone-shell { width: 100%; }
   min-width: 0;
   background: var(--panel);
   border: 2px solid var(--ink);
-  box-shadow: 0 8px 24px rgba(10, 10, 10, 0.08);
+  box-shadow: 3px 4px 0 #c4c5be, 0 12px 26px rgb(10 10 10 / 6%);
   padding: clamp(1rem, 2.5vw, 1.6rem);
 }
 
@@ -191,9 +196,10 @@ body.popout .softphone-shell { width: 100%; }
 
 /* Card frame: three vertical bars down the left side, like a track sleeve. */
 .onboarding {
-  max-width: 560px;
+  max-width: 49rem;
+  padding: var(--panel-space);
   margin-inline: auto;
-  padding-left: calc(clamp(1rem, 2.5vw, 1.6rem) + var(--band) + 0.9rem);
+  padding-left: calc(var(--panel-space) + var(--band) + 0.9rem);
 }
 
 .onboarding::before {
@@ -277,14 +283,14 @@ textarea {
 .drop-zone input::file-selector-button {
   min-height: 44px;
   margin-right: 0.4rem;
-  padding: 0.55rem 0.55rem;
+  padding: 0.55rem 0.8rem;
   border: 2px solid var(--ink);
   border-radius: 0;
-  background: var(--panel);
-  color: var(--ink);
   font: inherit;
   font-weight: 700;
   cursor: pointer;
+  background-color: var(--ink);
+  color: var(--panel);
 }
 
 .drop-zone p { color: var(--muted); font-size: 0.875rem; line-height: 1.4; }
@@ -341,7 +347,9 @@ textarea {
 .console { display: grid; gap: 1rem; }
 
 .softphone-shell {
-  width: min(100%, 500px);
+  width: min(100%, 49rem);
+  min-width: 0;
+  container-type: inline-size;
   margin-inline: auto;
   display: grid;
   gap: 0.75rem;
@@ -463,7 +471,8 @@ textarea {
 
 .zoiper-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   border-bottom: 2px solid var(--ink);
   background: var(--surface-subtle);
   padding-right: calc(var(--band) + 1.8rem);
@@ -500,9 +509,27 @@ textarea {
   border-block-end: 4px solid var(--ink);
 }
 
-.dialer-panel { display: grid; gap: 0.75rem; }
+.dialer-panel, .dial-settings, .dial-keys {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: clamp(.45rem, 1.25svh, .9rem);
+}
 
-.caller-field { margin-bottom: 0; }
+@container (min-width: 38rem) {
+  .dialer-panel { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: var(--panel-space); }
+  .dial-keys { padding-inline-start: var(--panel-space); border-inline-start: 1px solid var(--line); }
+}
+
+.caller-settings { border-top: 1px solid var(--line); }
+.caller-settings summary {
+  align-content: center;
+  min-height: 44px;
+  font-weight: 700;
+  cursor: pointer;
+}
+#caller-id-summary { color: var(--muted); font-size: .85rem; margin-inline-start: .25rem; }
+.caller-field { margin-bottom: .5rem; }
 .caller-field input { min-height: 44px; padding: 0.45rem 0.7rem; }
 
 .dial-display { display: grid; grid-template-columns: minmax(0, 1fr) 56px; gap: 0.45rem; }
@@ -550,7 +577,8 @@ textarea {
   justify-items: center;
   gap: 0;
   min-width: 0;
-  min-height: 52px;
+  min-height: var(--key-height);
+  box-shadow: 0 2px 0 #c4c5be;
   padding: 0.35rem 0.25rem;
   border: 2px solid var(--ink);
   border-radius: 0;
@@ -563,7 +591,7 @@ textarea {
 .key:hover { background: var(--grey); }
 .key:active { background: var(--ink); color: #ffffff; }
 
-.key-main { font-size: 1.5rem; font-weight: 800; line-height: 1; }
+.key-main { font-size: clamp(1.35rem, 4.8cqi, 1.85rem); font-weight: 800; line-height: 1; }
 .key-sub { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.14em; }
 
 .call-controls { margin-top: 0.25rem; }
@@ -713,7 +741,8 @@ input[type="range"]::-moz-range-thumb {
 .recent-empty { color: var(--muted); font-size: 0.9rem; }
 
 /* Technical details are available on demand, never in the primary flow. */
-.tech-details { border: 0; }
+.tech-details { width: min(100%, 49rem); margin-inline: auto; border: 0; }
+.tech-details[open] { width: 100%; }
 
 .tech-details summary {
   display: flex;
@@ -781,7 +810,6 @@ input[type="range"]::-moz-range-thumb {
 
 @media (max-width: 640px) {
   :root { --stripe: 4px; --stripe-gap: 3px; }
-  .header-inner, .page-shell, .site-footer { width: min(100% - 2rem, 1180px); }
   .site-header { padding-bottom: calc(var(--band) + 0.25rem); }
   .header-inner { position: relative; display: block; padding-block: 0.75rem; }
   .brand-mark { position: absolute; top: 0.75rem; left: 0.2rem; width: 2.15rem; height: 2.15rem; }
@@ -789,13 +817,13 @@ input[type="range"]::-moz-range-thumb {
   body:not(.phone-open) .install-app { position: absolute; inset: .45rem 0 auto auto; }
   body:not(.phone-open) .header-inner:has(.install-app:not([hidden])) h1 { padding-right: 5rem; }
   .site-header .slogan { margin-top: 0.5rem; font-size: 0.75rem; line-height: 1.3; }
+  body.phone-open .site-header .slogan { display: none; }
   .site-header .lead, body:not(.phone-open) .site-footer { display: none; }
   .page-shell { padding-block: 0.75rem; }
-  .onboarding { padding: 0.9rem 1rem 1rem 2rem; }
+  .onboarding { padding: var(--panel-space) var(--panel-space) var(--panel-space) calc(var(--panel-space) + var(--band) + .5rem); }
   .onboarding::before { left: 0.45rem; }
-  .onboarding .eyebrow, .onboarding .prompt { display: none; }
   .onboarding .panel-heading { margin-bottom: 0.5rem; }
-  .onboarding h2 { font-size: 1.5rem; }
+  .onboarding h2 { font-size: clamp(1.5rem, 6.5vw, 2rem); }
   .onboarding .field-grid { gap: 0.7rem; }
   .onboarding .drop-zone { padding: 0.65rem; }
   .onboarding #card-code { field-sizing: fixed; height: 44px; overflow-y: auto; }
@@ -818,6 +846,30 @@ input[type="range"]::-moz-range-thumb {
   #lock-profile-button::before { content: '▣'; }
 }
 
+/* Let spare height frame the card; short viewports can still scroll naturally. */
+body:not(.phone-open, .popout) {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+}
+body:not(.phone-open) .page-shell { align-self: center; padding-block: clamp(.75rem, 4svh, 3rem); }
+@media (min-width: 42rem) {
+  .onboarding .field-grid { grid-template-columns: 1fr 1fr; gap: var(--panel-space); align-items: start; }
+  .onboarding .field-wide { grid-column: auto; }
+  .onboarding .panel-heading { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+  .onboarding h2 { font-size: clamp(2rem, 4vw, 3rem); }
+}
+.drop-zone:focus-within, .drop-zone.is-dragging { background-color: #e5f1e9; border-color: var(--call); }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes panel-enter {
+    from { opacity: .65; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .onboarding, .softphone-shell { animation: panel-enter 200ms ease-out; }
+  .softphone-panel [role="tabpanel"]:not([hidden]) { animation: panel-enter 150ms ease-out; }
+  .key { transition: transform 100ms ease-out, box-shadow 100ms ease-out, background-color 100ms; }
+  .key:active { transform: translateY(2px); box-shadow: none; }
+  .drop-zone { transition: background-color 150ms, border-color 150ms; }
+}
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
+  *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
 }

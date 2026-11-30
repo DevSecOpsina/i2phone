@@ -29,6 +29,16 @@ const { readFile } = require('node:fs/promises');
       };
     });
     await page.goto('https://handset.test/');
+    for (const width of [320, 360, 390]) {
+      await page.setViewportSize({ width, height: 640 });
+      const layout = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        scrollHeight: document.documentElement.scrollHeight,
+        actionBottom: document.querySelector('#import-card-button').getBoundingClientRect().bottom,
+      }));
+      assert.ok(layout.scrollWidth <= width && layout.scrollHeight <= 640 && layout.actionBottom <= 640,
+        JSON.stringify({ width, layout }));
+    }
     const demo = await page.evaluate(async () => (await import('/demo-card.js')).DEMO_CARD_CODE);
     await page.locator('#card-code').fill(demo);
     await page.locator('#import-card-button').click();

@@ -63,7 +63,7 @@ The crate table and the feature list are in the [documentation index](README.md)
 Insert your virtual phone card (`usercard.txt`) or enter card code. A card contains the server Destination bytes, your Ed25519 credentials, the operator extension, lane settings, and a default verified Caller ID. See [docs/usercard-spec.md](usercard-spec.md) for every field.
 
 1. Open the built UI or the deployed Pages site.
-2. Drop `usercard.txt` onto the card area, choose it with the file picker, paste the `I2CARD2-...` (or legacy `I2CARD1-...`) code, or choose **Load built-in demo card**.
+2. Drop `usercard.txt` onto the card area, choose it with the file picker, or paste the entire card text or its code to open the phone immediately.
 3. That is all. The softphone asks for no passphrase and no PIN: the card file, or the code inside it, is the whole credential. Live cards are sealed `I2PHONE-CARD-V2` envelopes (`mode=0x00`), so the gateway address and the keys never appear in plaintext in the file.
 4. On later visits the saved card opens the console directly.
 

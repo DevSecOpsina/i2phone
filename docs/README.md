@@ -19,7 +19,7 @@ Next-generation open-source softphone powered by cutting-edge I2P garlic routing
 
 ## Features
 
-- Virtual phone card onboarding from encrypted `usercard.txt` (`I2PHONE-CARD-V2`), a pasted `I2CARD2-...` or `I2CARD1-...` code, drag and drop, or a built-in offline demo card.
+- Virtual phone card onboarding from encrypted `usercard.txt` (`I2PHONE-CARD-V2`), drag and drop, or pasted card text (including a single `I2CARD2-...` or legacy `I2CARD1-...` code).
 - Password-free: the card file or its code is all a user needs. Operator cards are sealed `I2PHONE-CARD-V2` envelopes (`mode=0x00`) that keep the gateway address and every credential out of plaintext.
 - The opened card is kept as AES-256-GCM ciphertext in OPFS under a non-extractable WebCrypto key held in IndexedDB (`i2phone-keystore`); nothing about it is written to `localStorage`. Recent calls are kept per card and removed with it.
 - Offline shell with a content-hashed cache: a reload after an update always runs the new build.

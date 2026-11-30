@@ -9,220 +9,25 @@ import {
   callProgressView, createInviteForDial, sendInviteWhenAudioReady, validateVerifiedCallerId,
 } from './call-controller.js';
 import {
-  createStorageQueue, loadRecentCalls, profileNameFor, queueCardOpen, queueCardRemoval, queueCardUpdate,
-  rememberRecentCall, takeLegacySession,
+  createStorageQueue, loadRecentCalls, profileNameFor, queueCardOpen, queueCardRemoval,
+  queueCardUpdate, rememberRecentCall, takeLegacySession,
 } from './session.js';
 import {
-  decryptProfile, findActiveCard, forgetActiveCard, loadDeviceProfile, saveCardUpdate, saveOpenedCard,
+  decryptProfile, findActiveCard, forgetActiveCard, loadDeviceProfile, saveCardUpdate,
+  saveOpenedCard,
 } from './vault.js';
 import { loadWasmRouter } from './wasm-loader.js';
-import { formatAndLocate, formatPhoneNumber, formatTargetNumberInput } from './phone-info.js';
-
-const element = (id) => document.getElementById(id);
-const ui = {
-  onboarding: element('onboarding'),
-  console: element('console'),
-  softphoneShell: element('softphone-shell'),
-  popoutButton: element('popout-button'),
-  popoutNote: element('popout-note'),
-  onboardingForm: element('onboarding-form'),
-  cardFile: element('card-file'),
-  cardCode: element('card-code'),
-  dropZone: element('card-drop-zone'),
-  importButton: element('import-card-button'),
-  onboardingStatus: element('onboarding-status'),
-  callStatus: element('call-status'),
-  statusDetail: element('status-detail'),
-  statusLed: element('status-led'),
-  recordButton: element('record-button'),
-  reconnectButton: element('reconnect-button'),
-  callStrip: element('call-strip'),
-  activeCallTarget: element('active-call-target'),
-  callStripLocation: element('call-strip-location'),
-  activeCallTimer: element('active-call-timer'),
-  stripSpkMeter: element('strip-spk-meter'),
-  stripMicMeter: element('strip-mic-meter'),
-  operatorExtension: element('operator-extension'),
-  verifiedCallerId: element('verified-caller-id'),
-  cardId: element('card-id'),
-  vaultStatus: element('vault-status'),
-  serverB32: element('server-b32'),
-  tunnelPool: element('tunnel-pool'),
-  tunnelLength: element('tunnel-length'),
-  routerMode: element('router-mode'),
-  transportMode: element('transport-mode'),
-  laneMatrix: element('lane-matrix'),
-  laneSummary: element('lane-summary'),
-  jitterStatus: element('jitter-status'),
-  targetNumber: element('target-number'),
-  targetLocation: element('target-location'),
-  backspaceButton: element('backspace-button'),
-  dialpad: element('dialpad'),
-  callButton: element('call-button'),
-  hangupButton: element('hangup-button'),
-  muteButton: element('mute-button'),
-  lockButton: element('lock-profile-button'),
-  recentCalls: element('recent-calls'),
-  tabSms: element('tab-sms'),
-  panelSms: element('panel-sms'),
-  smsSend: element('sms-send'),
-  smsStatus: element('sms-status'),
-  smsBody: element('sms-body'),
-  smsPhone: element('sms-phone'),
-  tabDialpad: element('tab-dialpad'),
-  tabHistory: element('tab-history'),
-  tabAudio: element('tab-audio'),
-  panelDialpad: element('panel-dialpad'),
-  panelHistory: element('panel-history'),
-  panelAudio: element('panel-audio'),
-  speakerVolume: element('speaker-volume'),
-  speakerVolumeValue: element('speaker-volume-value'),
-  speakerMeter: element('speaker-meter'),
-  micMeter: element('mic-meter'),
-  micSelect: element('mic-select'),
-  speakerSelect: element('speaker-select'),
-  speakerSelectHelp: element('speaker-select-help'),
-  testSpeakerButton: element('test-speaker-button'),
-  echoTestButton: element('echo-test-button'),
-  toneTestButton: element('tone-test-button'),
-};
-
-const DTMF_FREQS = {
-  1: [697, 1209],
-  2: [697, 1336],
-  3: [697, 1477],
-  4: [770, 1209],
-  5: [770, 1336],
-  6: [770, 1477],
-  7: [852, 1209],
-  8: [852, 1336],
-  9: [852, 1477],
-  '*': [941, 1209],
-  0: [941, 1336],
-  '#': [941, 1477],
-};
-
-const state = {
-  card: null,
-  // Storage identity of the open card; recent calls and the saved profile hang off it.
-  profileName: '',
-  // Incremented whenever the card session changes, so work that was started
-  // for one card can tell that it has been superseded.
-  sessionGen: 0,
-  // The origin-wide card epoch this tab holds for the open card (see
-  // vault.js). Another tab that replaces or removes the saved card moves the
-  // origin past it, and this tab can then no longer write or delete. Null
-  // while the card lives in this tab only.
-  originCardEpoch: null,
-  worker: null,
-  pendingSmsBody: null,
-  audioContext: null,
-  audioInitPromise: null,
-  gainNode: null,
-  compressorNode: null,
-  audioNode: null,
-  mediaStream: null,
-  mediaSource: null,
-  ringbackTimer: null,
-  ringbackOsc: null,
-  ringbackGain: null,
-  speakerVolume: 1.3,
-  muted: false,
-  selectedMicId: '',
-  selectedSpeakerId: '',
-  activeTarget: '',
-  laneElements: [],
-  callId: '',
-  callStartedAt: 0,
-  callTimer: null,
-  // Early media plays before ANSWER; DTMF and the microphone wait for ANSWER.
-  earlyMedia: false,
-  answered: false,
-  // Call recording: mic+remote mixed locally, downloaded as webm on stop/end.
-  recording: false,
-  recordingRequested: false,
-  recorder: null,
-  recordChunks: [],
-  recordDest: null,
-  recordTap: null,
-  recordStartedAt: 0,
-};
-
-function setStatus(node, text, tone = 'info') {
-  node.textContent = text;
-  node.dataset.tone = tone;
-}
-
-function setCompactStatus(text, tone = 'info') {
-  setStatus(ui.callStatus, text, tone);
-  if (ui.statusLed) {
-    if (state.answered) ui.statusLed.dataset.state = 'incall';
-    else if (ui.transportMode?.dataset.mode === 'live') ui.statusLed.dataset.state = 'live';
-    else if (ui.transportMode?.dataset.mode === 'loopback') ui.statusLed.dataset.state = 'offline';
-    else ui.statusLed.dataset.state = 'connecting';
-  }
-}
-
-function setStatusDetail(text, tone = 'info') {
-  if (!ui.statusDetail) return;
-  setStatus(ui.statusDetail, text, tone);
-}
-
-function selectTab(targetTabId) {
-  const tabs = [
-    [ui.tabDialpad, ui.panelDialpad],
-    [ui.tabSms, ui.panelSms],
-    [ui.tabHistory, ui.panelHistory],
-    [ui.tabAudio, ui.panelAudio],
-  ].filter(([tab, panel]) => tab && panel);
-  for (const [tab, panel] of tabs) {
-    const active = tab.id === targetTabId;
-    tab.setAttribute('aria-selected', String(active));
-    tab.tabIndex = active ? 0 : -1;
-    panel.hidden = !active;
-  }
-}
-
-function updateMeters(mic = 0, spk = 0) {
-  const clamp = (v) => Math.max(0, Math.min(1, Number(v) || 0));
-  const micVal = clamp(mic * 2.5);
-  const spkVal = clamp(spk * 2.5);
-  if (ui.micMeter) ui.micMeter.value = micVal;
-  if (ui.speakerMeter) ui.speakerMeter.value = spkVal;
-  if (ui.stripMicMeter) ui.stripMicMeter.value = micVal;
-  if (ui.stripSpkMeter) ui.stripSpkMeter.value = spkVal;
-}
-
-function syncVolumeUi() {
-  if (!ui.speakerVolume) return;
-  const pct = Number(ui.speakerVolume.value) || 0;
-  state.speakerVolume = pct / 100;
-  ui.speakerVolume.setAttribute('aria-valuetext', `${pct}%`);
-  ui.speakerVolume.style.setProperty('--attr-min', ui.speakerVolume.min || '0');
-  ui.speakerVolume.style.setProperty('--attr-max', ui.speakerVolume.max || '200');
-  ui.speakerVolume.style.setProperty('--control-value', String(pct));
-  if (ui.speakerVolumeValue) ui.speakerVolumeValue.textContent = `${pct}%`;
-  if (state.gainNode && state.audioContext) {
-    state.gainNode.gain.setValueAtTime(state.speakerVolume, state.audioContext.currentTime);
-  }
-}
-
-function syncCallStrip() {
-  if (!ui.callStrip) return;
-  const active = Boolean(state.callId);
-  ui.callStrip.hidden = !active;
-  if (!active) {
-    updateMeters(0, 0);
-    return;
-  }
-  const rawTarget = state.activeTarget || ui.targetNumber.value.trim() || '-';
-  const { formatted, location } = formatAndLocate(rawTarget);
-  if (ui.activeCallTarget) ui.activeCallTarget.textContent = formatted || rawTarget;
-  if (ui.callStripLocation) ui.callStripLocation.textContent = location;
-  if (ui.activeCallTimer && !state.answered) {
-    ui.activeCallTimer.textContent = state.earlyMedia ? 'Early Media' : 'Calling';
-  }
-}
+import { formatAndLocate, formatTargetNumberInput } from './phone-info.js';
+import {
+  state, element, ui, setStatus, setCompactStatus, setStatusDetail, selectTab, syncVolumeUi,
+  syncCallStrip, buildLaneMatrix, renderTelemetry, syncCallControls, startCallTimer,
+  clearCallTimer,
+} from './handset-view.js';
+import {
+  stopRingback, startRingback, ensureAudioContext, playDtmfTone, playTestChime,
+  refreshAudioDevices, openMicrophoneStream, startAudio, toggleCallRecording, stopAudio,
+  shutdownAudio, preloadAudioWorklet,
+} from './handset-audio.js';
 
 function randomHex(bytes = 16) {
   return bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(bytes)));
@@ -303,141 +108,6 @@ function rememberNumber(number) {
   rememberRecentCall(browserStorage(), state.profileName, number);
   renderRecentCalls();
 }
-
-function buildLaneMatrix() {
-  state.laneElements = [];
-  const fragment = document.createDocumentFragment();
-  for (let laneId = 0; laneId < LANE_COUNT; laneId += 1) {
-    const cell = document.createElement('div');
-    cell.className = 'lane';
-    cell.id = `lane-${laneId}`;
-    cell.dataset.lane = String(laneId);
-    cell.dataset.state = 'idle';
-    const title = document.createElement('strong');
-    title.textContent = `Lane ${laneId}`;
-    const stateLine = document.createElement('span');
-    stateLine.className = 'lane-state';
-    stateLine.textContent = 'Idle';
-    const counter = document.createElement('span');
-    counter.className = 'lane-counter';
-    counter.textContent = '0 packets';
-    const timing = document.createElement('span');
-    timing.className = 'lane-timing';
-    timing.textContent = 'RTT 0 ms';
-    const jitter = document.createElement('span');
-    jitter.className = 'lane-jitter';
-    jitter.textContent = 'Jitter 0%';
-    cell.append(title, stateLine, counter, timing, jitter);
-    fragment.append(cell);
-    state.laneElements.push({ cell, stateLine, counter, timing, jitter });
-  }
-  ui.laneMatrix.replaceChildren(fragment);
-}
-
-function renderTelemetry(telemetry) {
-  for (let laneId = 0; laneId < state.laneElements.length; laneId += 1) {
-    const stats = telemetry.lanes?.[laneId];
-    const view = state.laneElements[laneId];
-    if (!stats || !view) continue;
-    view.cell.dataset.state = stats.state;
-    view.stateLine.textContent = `State: ${stats.state}`;
-    view.counter.textContent = `${stats.frames} packets / ${stats.bytes} bytes`;
-    view.timing.textContent = `RTT ${stats.rttMs} ms`;
-    view.jitter.textContent = `Jitter buffer ${Math.round(stats.jitterFill * 100)}%`;
-  }
-  ui.laneSummary.textContent = `${telemetry.activeLanes} lanes ready - ${telemetry.totalFrames} frames striped`;
-  ui.tunnelPool.textContent = telemetry.tunnelPool;
-  const health = telemetry.jitter ?? {};
-  setStatus(
-    ui.jitterStatus,
-    `Jitter buffer: ${health.pending ?? 0} pending frames, ${health.reordered ?? 0} reordered, `
-    + `${health.lost ?? health.late ?? 0} lost, ${health.dropped ?? 0} dropped.`,
-  );
-}
-
-function syncCallControls() {
-  const connecting = ui.transportMode?.dataset.mode === 'connecting';
-  const inCall = Boolean(state.callId);
-  if (ui.callButton) ui.callButton.disabled = connecting || inCall;
-  if (ui.hangupButton) ui.hangupButton.disabled = !inCall;
-  if (ui.recordButton) {
-    const active = state.recording || state.recordingRequested;
-    ui.recordButton.disabled = !inCall && !state.recording;
-    ui.recordButton.setAttribute('aria-pressed', String(active));
-    ui.recordButton.title = active ? 'Stop recording' : 'Record call';
-    ui.recordButton.setAttribute('aria-label', active ? 'Stop recording' : 'Record call');
-  }
-  for (const button of ui.recentCalls?.querySelectorAll('.recent-call') ?? []) button.disabled = connecting || inCall;
-}
-
-function startCallTimer() {
-  if (state.callTimer) clearInterval(state.callTimer);
-  state.callStartedAt = Date.now();
-  const render = () => {
-    if (!state.answered) return;
-    const seconds = Math.floor((Date.now() - state.callStartedAt) / 1000);
-    const minutes = String(Math.floor(seconds / 60)).padStart(2, '0');
-    const clock = `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
-    setCompactStatus(`In Call ${clock}`, 'success');
-    if (ui.activeCallTimer) ui.activeCallTimer.textContent = clock;
-  };
-  render();
-  state.callTimer = setInterval(render, 1000);
-}
-
-function clearCallTimer() {
-  if (state.callTimer) clearInterval(state.callTimer);
-  state.callTimer = null;
-  state.callStartedAt = 0;
-}
-
-function stopRingback() {
-  if (state.ringbackTimer) clearInterval(state.ringbackTimer);
-  state.ringbackTimer = null;
-  try {
-    state.ringbackOsc?.stop();
-  } catch {
-    // Already stopped.
-  }
-  state.ringbackOsc?.disconnect();
-  state.ringbackGain?.disconnect();
-  state.ringbackOsc = null;
-  state.ringbackGain = null;
-}
-
-function startRingback() {
-  if (state.ringbackTimer) return;
-  try {
-    const ctx = ensureAudioContext();
-    const playBurst = () => {
-      if (!state.callId || state.answered || state.earlyMedia || !state.audioContext || !state.gainNode) {
-        stopRingback();
-        return;
-      }
-      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-      const now = ctx.currentTime;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(425, now);
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
-      gain.gain.setValueAtTime(0.12, now + 0.95);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.0);
-      osc.connect(gain);
-      gain.connect(state.gainNode);
-      osc.start(now);
-      osc.stop(now + 1.02);
-      state.ringbackOsc = osc;
-      state.ringbackGain = gain;
-    };
-    playBurst();
-    state.ringbackTimer = setInterval(playBurst, 4000);
-  } catch {
-    // Audio playback disabled in headless/restricted environment.
-  }
-}
-
 function startWorker(card) {
   if (state.worker) state.worker.terminate();
   state.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -568,292 +238,12 @@ function resetCallControls() {
   syncCallStrip();
   syncCallControls();
 }
-
-function ensureAudioContext() {
-  if (!state.audioContext || state.audioContext.state === 'closed') {
-    const AudioContextClass = globalThis.AudioContext ?? globalThis.webkitAudioContext;
-    if (!AudioContextClass) throw new Error('WebAudio is not available in this browser');
-    // Native device sample rate avoids OS mixer and getUserMedia sample-rate mismatches.
-    state.audioContext = new AudioContextClass();
-    state.gainNode = state.audioContext.createGain();
-    state.gainNode.gain.value = state.speakerVolume;
-    state.compressorNode = state.audioContext.createDynamicsCompressor();
-    state.compressorNode.threshold.value = -10;
-    state.compressorNode.ratio.value = 6;
-    state.gainNode.connect(state.compressorNode);
-    state.compressorNode.connect(state.audioContext.destination);
-    // Recording tap: remote audio + local mic mixed into a MediaStream.
-    state.recordMix = state.audioContext.createGain();
-    state.recordMix.gain.value = 1;
-    state.recordDest = state.audioContext.createMediaStreamDestination();
-    state.recordMix.connect(state.recordDest);
-    state.compressorNode.connect(state.recordMix);
-    if (state.selectedSpeakerId && typeof state.audioContext.setSinkId === 'function') {
-      state.audioContext.setSinkId(state.selectedSpeakerId).catch(() => {});
-    }
-    state.audioInitPromise = null;
-  }
-  if (state.audioContext.state === 'suspended') {
-    state.audioContext.resume().catch(() => {});
-  }
-  return state.audioContext;
-}
-
-function playTonePair(freqs, durationMs, level = 0.1) {
-  try {
-    const ctx = ensureAudioContext();
-    const now = ctx.currentTime;
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(level, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + durationMs / 1000);
-    gain.connect(state.gainNode);
-    for (const freq of freqs) {
-      const osc = ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, now);
-      osc.connect(gain);
-      osc.start(now);
-      osc.stop(now + durationMs / 1000 + 0.01);
-    }
-  } catch {
-    // Ignore when WebAudio cannot start.
-  }
-}
-
-function playDtmfTone(digit) {
-  const freqs = DTMF_FREQS[digit];
-  if (freqs) playTonePair(freqs, 110, 0.09);
-}
-
-function playTestChime() {
-  playTonePair([440], 180, 0.14);
-  setTimeout(() => playTonePair([660], 220, 0.14), 190);
-}
-
-async function refreshAudioDevices() {
-  if (!globalThis.navigator?.mediaDevices?.enumerateDevices) return;
-  try {
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    if (ui.micSelect) {
-      const previous = state.selectedMicId;
-      ui.micSelect.replaceChildren(new Option('System default microphone', ''));
-      let micCount = 0;
-      for (const dev of devices) {
-        if (dev.kind !== 'audioinput') continue;
-        micCount += 1;
-        ui.micSelect.append(new Option(dev.label || `Microphone ${micCount}`, dev.deviceId));
-      }
-      ui.micSelect.value = previous;
-    }
-    if (ui.speakerSelect) {
-      const canRoute = typeof (globalThis.AudioContext ?? globalThis.webkitAudioContext)?.prototype?.setSinkId === 'function';
-      ui.speakerSelect.disabled = !canRoute;
-      if (ui.speakerSelectHelp && !canRoute) {
-        ui.speakerSelectHelp.textContent = 'Browser output selection uses your system default speaker. Use Speaker volume above.';
-      }
-      const previous = state.selectedSpeakerId;
-      ui.speakerSelect.replaceChildren(new Option('System default speaker', ''));
-      let spkCount = 0;
-      for (const dev of devices) {
-        if (dev.kind !== 'audiooutput') continue;
-        spkCount += 1;
-        ui.speakerSelect.append(new Option(dev.label || `Speaker ${spkCount}`, dev.deviceId));
-      }
-      ui.speakerSelect.value = previous;
-    }
-  } catch {
-    // Enumeration is optional before permission is granted.
-  }
-}
-
-async function openMicrophoneStream() {
-  if (!globalThis.navigator?.mediaDevices?.getUserMedia || !state.audioContext || !state.audioNode) return;
-  const preferred = state.selectedMicId ? { deviceId: { exact: state.selectedMicId } } : {};
-  try {
-    try {
-      state.mediaStream = await navigator.mediaDevices.getUserMedia({
-        audio: { ...preferred, channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-    } catch {
-      state.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    }
-    state.mediaSource = state.audioContext.createMediaStreamSource(state.mediaStream);
-    state.mediaSource.connect(state.audioNode);
-    if (state.recordMix) {
-      state.recordTap?.disconnect();
-      state.recordTap = state.audioContext.createMediaStreamSource(state.mediaStream);
-      state.recordTap.connect(state.recordMix);
-    }
-    refreshAudioDevices();
-  } catch {
-    setStatusDetail('Microphone unavailable; call audio playback will continue.', 'error');
-  }
-}
-
-async function startAudio() {
-  const ctx = ensureAudioContext();
-  if (!state.audioNode) {
-    state.audioInitPromise ??= preloadAudioWorklet(ctx) ?? ctx.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
-    await state.audioInitPromise;
-    state.audioNode = new AudioWorkletNode(ctx, 'i2phone-audio', {
-      numberOfInputs: 1,
-      numberOfOutputs: 1,
-      outputChannelCount: [2],
-      processorOptions: { muted: state.muted },
-    });
-    state.audioNode.connect(state.gainNode);
-    state.audioNode.port.addEventListener('message', (event) => {
-      if (event.data?.type === 'audio' && state.worker) {
-        state.worker.postMessage({
-          type: 'audio',
-          payload: Array.from(event.data.payload),
-          timestampSamples: event.data.timestampSamples,
-        });
-      } else if (event.data?.type === 'levels') {
-        updateMeters(event.data.mic, event.data.spk);
-      }
-    });
-    state.audioNode.port.start();
-  }
-  state.audioNode.port.postMessage({ type: 'clear' });
-  await ctx.resume();
-  if (!state.mediaStream) await openMicrophoneStream();
-  if (state.recordingRequested && !state.recording) startCallRecording();
-}
-
-function pickRecordingMime() {
-  const MR = globalThis.MediaRecorder;
-  if (!MR?.isTypeSupported) return '';
-  for (const type of ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']) {
-    if (MR.isTypeSupported(type)) return type;
-  }
-  return '';
-}
-
-function downloadCallRecording() {
-  if (!state.recordChunks.length) return;
-  const mime = state.recorder?.mimeType || state.recordChunks[0]?.type || 'audio/webm';
-  const ext = mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'm4a' : 'webm';
-  const blob = new Blob(state.recordChunks, { type: mime });
-  state.recordChunks = [];
-  const stamp = new Date(state.recordStartedAt || Date.now()).toISOString().replace(/[:.]/g, '-');
-  const target = (state.activeTarget || 'call').replace(/[^\d+]/g, '') || 'call';
-  const a = document.createElement('a');
-  const url = URL.createObjectURL(blob);
-  a.href = url;
-  a.download = `i2phone-${target}-${stamp}.${ext}`;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 5000);
-}
-
-function stopCallRecording(save = true) {
-  state.recordingRequested = false;
-  const rec = state.recorder;
-  if (!rec) { state.recording = false; syncCallControls(); return; }
-  state.recorder = null;
-  state.recording = false;
-  syncCallControls();
-  if (rec.state === 'inactive') { if (save) downloadCallRecording(); return; }
-  rec.onstop = () => { if (save) downloadCallRecording(); };
-  try { rec.stop(); } catch { if (save) downloadCallRecording(); }
-}
-
-function startCallRecording() {
-  if (state.recording || !state.callId) return false;
-  if (!state.recordDest?.stream || typeof globalThis.MediaRecorder !== 'function') {
-    setStatusDetail('Call recording is not supported in this browser.', 'error');
-    return false;
-  }
-  const mime = pickRecordingMime();
-  try {
-    const rec = new MediaRecorder(state.recordDest.stream, mime ? { mimeType: mime } : undefined);
-    state.recordChunks = [];
-    state.recordStartedAt = Date.now();
-    rec.ondataavailable = (e) => { if (e.data?.size > 0) state.recordChunks.push(e.data); };
-    rec.onerror = () => { setStatusDetail('Call recording failed.', 'error'); stopCallRecording(false); };
-    rec.start(1000);
-    state.recorder = rec;
-    state.recording = true;
-    syncCallControls();
-    setStatusDetail('Recording started. The file will be downloaded when recording stops.');
-    return true;
-  } catch (error) {
-    setStatusDetail(`Could not start recording: ${error.message}`, 'error');
-    return false;
-  }
-}
-
-function toggleCallRecording() {
-  if (state.recording) { stopCallRecording(true); setStatusDetail('Recording saved.'); return; }
-  if (!state.callId) return;
-  if (state.audioContext && state.recordDest) {
-    startCallRecording();
-  } else {
-    state.recordingRequested = true;
-    syncCallControls();
-    setStatusDetail('Recording will start when audio is ready.');
-  }
-}
-
-function stopAudio() {
-  stopCallRecording(true);
-  state.recordTap?.disconnect();
-  state.recordTap = null;
-  state.mediaSource?.disconnect();
-  state.mediaStream?.getTracks().forEach((track) => track.stop());
-  state.mediaSource = null;
-  state.mediaStream = null;
-  state.audioNode?.port.postMessage({ type: 'clear' });
-  updateMeters(0, 0);
-}
-
-async function shutdownAudio() {
-  stopRingback();
-  stopAudio();
-  if (state.audioNode) {
-    try {
-      state.audioNode.port.close();
-    } catch {
-      // The port may already be closed.
-    }
-    state.audioNode.disconnect();
-    state.audioNode = null;
-  }
-  state.recordTap?.disconnect();
-  state.recordTap = null;
-  state.recordMix?.disconnect();
-  state.recordMix = null;
-  state.recordDest = null;
-  state.gainNode?.disconnect();
-  state.compressorNode?.disconnect();
-  state.gainNode = null;
-  state.compressorNode = null;
-  state.audioInitPromise = null;
-  if (state.audioContext && state.audioContext.state !== 'closed') await state.audioContext.close();
-  state.audioContext = null;
-}
-
 let routerPromise = null;
-let audioWorkletPromise = null;
 
 function loadRouter() {
   routerPromise ??= loadWasmRouter().catch(() => ({ mode: 'fallback', module: {} }));
   return routerPromise;
 }
-
-function preloadAudioWorklet(ctx) {
-  if (audioWorkletPromise) return audioWorkletPromise;
-  const context = ctx ?? (state.audioContext && state.audioContext.state !== 'closed' ? state.audioContext : null);
-  if (!context) return null;
-  audioWorkletPromise = context.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url)).catch((error) => {
-    audioWorkletPromise = null;
-    throw error;
-  });
-  return audioWorkletPromise;
-}
-
 async function loadRouterMode() {
   ui.routerMode.textContent = 'Loading';
   const router = await loadRouter();
@@ -993,29 +383,28 @@ async function saveCurrentVerifiedCallerId() {
 }
 
 // One step: parse the card, seal it under the device key, and open the phone.
-async function openCard(text) {
-  const trimmed = String(text ?? '').trim();
-  if (!trimmed) {
-    setStatus(ui.onboardingStatus, 'Add your card file or paste its code.', 'error');
-    ui.cardCode.focus();
-    return;
-  }
+async function openCard(source) {
+  state.sessionGen += 1;
+  const myGen = state.sessionGen;
+  setStatus(ui.onboardingStatus, '');
   try {
+    const text = typeof source === 'string' ? source : await source.text();
+    if (state.sessionGen !== myGen) return;
+    const trimmed = text.trim();
+    if (!trimmed && typeof source === 'string') return;
     const card = parseUserCard(trimmed);
     await verifyCardWithCore(trimmed, card);
+    if (state.sessionGen !== myGen) return;
     const cardCode = card.cardCode || (trimmed.startsWith('I2CARD1-') ? trimmed : encodeCardCode(card));
     card.cardCode = cardCode;
     const profileName = profileNameFor(card);
-    // Claim the session now: whatever was pending for a previous card, or a
-    // slower open of another card, is superseded from this point on.
-    state.sessionGen += 1;
-    const myGen = state.sessionGen;
     const { saved, cardEpoch } = await persistOpenedCard(
       profileName, { cardCode, verifiedCallerId: card.defaultVerifiedCallerId }, () => state.sessionGen === myGen,
     );
     if (state.sessionGen !== myGen) return;
     showConsole(card, profileName, { saved, sessionGen: myGen, originCardEpoch: cardEpoch });
   } catch (error) {
+    if (state.sessionGen !== myGen) return;
     setStatus(ui.onboardingStatus, `This card could not be opened: ${error.message}`, 'error');
   }
 }
@@ -1069,14 +458,6 @@ async function restoreStoredSession() {
     if (state.card || state.sessionGen !== restoreGen) return;
     setStatus(ui.onboardingStatus, 'The saved phone could not be opened. Add your card again.', 'error');
   }
-}
-
-async function handleFile(file) {
-  if (!file) return;
-  const text = await file.text();
-  ui.cardCode.value = text.trim();
-  setStatus(ui.onboardingStatus, `Opening ${file.name}...`, 'success');
-  await openCard(text);
 }
 
 function hangUp() {
@@ -1213,9 +594,9 @@ function wireContactPicker() {
 
 function wireEvents() {
   ui.cardFile?.addEventListener('change', () => {
-    handleFile(ui.cardFile.files?.[0]).catch((error) => {
-      setStatus(ui.onboardingStatus, `The card file could not be read: ${error.message}`, 'error');
-    });
+    const file = ui.cardFile.files?.[0];
+    ui.cardFile.value = '';
+    if (file) void openCard(file);
   });
   for (const eventName of ['dragenter', 'dragover']) {
     ui.dropZone?.addEventListener(eventName, (event) => {
@@ -1230,14 +611,10 @@ function wireEvents() {
     });
   }
   ui.dropZone?.addEventListener('drop', (event) => {
-    handleFile(event.dataTransfer?.files?.[0]).catch((error) => {
-      setStatus(ui.onboardingStatus, `The card file could not be read: ${error.message}`, 'error');
-    });
+    const file = event.dataTransfer?.files?.[0];
+    if (file) void openCard(file);
   });
-  ui.onboardingForm?.addEventListener('submit', (event) => {
-    event.preventDefault();
-    openCard(ui.cardCode.value);
-  });
+  ui.cardCode.addEventListener('input', () => { void openCard(ui.cardCode.value); });
   const callerForm = element('new-caller-form');
   const callerInput = element('new-caller');
   element('add-caller')?.addEventListener('click', event => {
@@ -1416,10 +793,11 @@ function wireEvents() {
     const profileName = state.profileName;
     const cardEpoch = state.originCardEpoch;
     state.sessionGen += 1;
-  hangUp();
-  state.worker?.terminate();
-  state.worker = null;
-  Object.assign(state, { card: null, profileName: '', originCardEpoch: null, earlyMedia: false, answered: false, recordingRequested: false });
+    const removalGen = state.sessionGen;
+    hangUp();
+    state.worker?.terminate();
+    state.worker = null;
+    Object.assign(state, { card: null, profileName: '', originCardEpoch: null, earlyMedia: false, answered: false, recordingRequested: false });
     renderRecentCalls();
     popoutWindow?.close();
     ui.console.hidden = true;
@@ -1427,12 +805,13 @@ function wireEvents() {
     document.body.classList.remove('phone-open');
     ui.cardCode.value = '';
     ui.targetNumber.value = '';
-    syncTargetLocation();
+    formatTargetNumberInput(ui.targetNumber, ui.targetLocation);
     // Queued behind any save that is still running for this card.
     // Removes the saved card only if this tab still holds it origin-wide.
     const removal = forgetCard(profileName, cardEpoch);
     await shutdownAudio();
     await removal;
+    if (state.sessionGen !== removalGen) return;
     setStatus(ui.onboardingStatus, 'Card removed. Add a card to continue.');
     setStatusDetail('');
   });

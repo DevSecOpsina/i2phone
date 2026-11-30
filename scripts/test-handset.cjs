@@ -42,7 +42,7 @@ const { readFile } = require('node:fs/promises');
       const layout = await page.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         scrollHeight: document.documentElement.scrollHeight,
-        actionBottom: document.querySelector('#import-card-button').getBoundingClientRect().bottom,
+        actionBottom: document.querySelector('#card-code').getBoundingClientRect().bottom,
       }));
       assert.ok(layout.scrollWidth <= width && layout.scrollHeight <= 640 && layout.actionBottom <= 640,
         JSON.stringify({ width, layout }));
@@ -51,15 +51,37 @@ const { readFile } = require('node:fs/promises');
     await installButton.click();
     assert.equal(await page.evaluate(() => window.installRequests), 1);
     assert.ok(await installButton.isHidden());
-    await page.locator('#card-code').fill('I2CARD2-' + 'a'.repeat(1000));
-    assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= 640), 'long card code must not expand the form');
-    await page.locator('#card-code').fill('');
-    await page.locator('#import-card-button').click();
-    assert.ok(await page.locator('#onboarding-status').isVisible(), 'empty submission shows an error');
-    const demo = await page.evaluate(async () => (await import('/demo-card.js')).DEMO_CARD_CODE);
-    await page.locator('#card-code').fill(demo);
-    await page.locator('#import-card-button').click();
+    const field = page.locator('#card-code');
+    await field.fill('I2CARD2-invalid');
+    await page.locator('#onboarding-status[data-tone="error"]').waitFor();
+    assert.ok(await page.locator('#onboarding').isVisible());
+    await field.fill('');
+    const sample = name => path.join(__dirname, '../server/sample-cards/demo', name);
+    const demo = (await readFile(sample('usercard-1001.txt'), 'utf8')).trim();
+    const oldFormat = `format = I2PHONE-CARD-V2\ncard_id = card-1001\ncard_code = ${demo}\n`;
+    // Supersede a slow file read with a pasted card before the read completes.
+    await page.evaluate(() => {
+      const data = new DataTransfer();
+      const file = new File([''], 'slow.txt');
+      file.text = () => new Promise(resolve => { window.finishFileRead = resolve; });
+      data.items.add(file);
+      document.querySelector('#card-drop-zone').dispatchEvent(new DragEvent('drop', { dataTransfer: data }));
+    });
+    for (const text of [demo, oldFormat]) {
+      await field.focus();
+      await page.keyboard.insertText(text);
+      await page.locator('#console').waitFor();
+      if (text === demo) {
+        await page.evaluate(() => window.finishFileRead('invalid stale card'));
+        assert.equal(await page.locator('#onboarding-status').textContent(), '');
+      }
+      assert.match(await page.locator('#operator-extension').innerText(), /1001/);
+      await page.locator('#lock-profile-button').click();
+      await field.waitFor();
+    }
+    await page.locator('#card-file').setInputFiles(sample('usercard-1002.txt'));
     await page.locator('#console').waitFor();
+    assert.match(await page.locator('#operator-extension').innerText(), /1002/);
     await page.waitForFunction(() => document.querySelector('#call-status').textContent === 'Ready');
     for (const width of [320, 390, 768]) {
       await page.setViewportSize({ width, height: 820 });

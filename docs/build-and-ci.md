@@ -35,7 +35,7 @@ python3 scripts/check_doc_paths.py
 
 ## UI test suite
 
-`ui/tests/usercard-and-ui.test.mjs` runs with `node --test` and verifies:
+The suites in `ui/tests/` run with `node --test` and verify:
 
 - Zero Cyrillic characters across `ui/`, `docs/`, workflows, and owned root documents.
 - Deterministic `.b32.i2p` derivation from `usercard.txt` and `I2CARD1-...` codes, including tamper rejection.

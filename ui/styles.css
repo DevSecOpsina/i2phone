@@ -799,8 +799,6 @@ input[type="range"]::-moz-range-thumb {
   .onboarding .field-grid { gap: 0.7rem; }
   .onboarding .drop-zone { padding: 0.65rem; }
   .onboarding #card-code { field-sizing: fixed; height: 44px; overflow-y: auto; }
-  .onboarding-actions { margin-top: 0.75rem; }
-  .onboarding-actions .button { width: 100%; }
   .site-footer { padding-block: 1rem 1.5rem; }
   .site-footer .slogan { font-size: 0.8rem; line-height: 1.4; }
   body.phone-open .header-inner { display: flex; }

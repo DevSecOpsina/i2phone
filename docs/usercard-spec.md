@@ -2,7 +2,7 @@
 
 > In Rust We Trust (c) Don't snitch on your own crew — nobody's clocking you.
 
-A virtual phone card is the only enrollment artifact a softphone user needs. It exists as an encrypted `usercard.txt` envelope (`I2PHONE-CARD-V2`) and as a single-line code beginning with `I2CARD2-` (or legacy plaintext `I2CARD1-`).
+A virtual phone card is the only enrollment artifact a softphone user needs. New encrypted `usercard.txt` files contain just the single-line `I2CARD2-` code. Older multi-line envelopes and legacy `I2CARD1-` cards are also accepted.
 
 In `I2PHONE-CARD-V2`, all endpoint URLs, gateway Destination bytes, SIP credentials, and Ed25519 keys are stored exclusively inside the XChaCha20-Poly1305 encrypted `card_code`. Plaintext `usercard.txt` never contains the server address or credentials.
 
@@ -26,6 +26,8 @@ The header is authenticated as associated data, so the mode cannot be changed wi
 A sealed card keeps the gateway address, Destination, capability, SIP password, and Ed25519 seed out of plaintext, so they do not show up in a file listing, a search index, a screenshot, or a casual read of the file. It is not protection against someone who has the file: the file is the credential. Hand it over like a key, and reissue the card if it is lost.
 
 ## Text format
+
+Choose the file or paste its entire contents to open the phone. Older files wrap the same code as follows.
 
 ```ini
 # i2phone Virtual Phone Card (v2, encrypted)

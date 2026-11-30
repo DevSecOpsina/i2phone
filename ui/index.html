@@ -39,28 +39,23 @@
       </div>
       <p class="prompt">Add your phone card to start calling.</p>
 
-      <form id="onboarding-form" novalidate>
-        <div class="field-grid">
-          <div class="field field-wide">
-            <span class="field-label" id="drop-label">Virtual phone card file</span>
-            <div id="card-drop-zone" class="drop-zone">
-              <input type="file" id="card-file" name="cardFile" accept=".txt,text/plain" aria-labelledby="drop-label" aria-describedby="drop-help">
-              <p id="drop-help">Choose or drop <code>usercard.txt</code> to open your phone.</p>
-            </div>
-          </div>
-
-          <div class="field field-wide">
-            <label for="card-code">Or paste a card code</label>
-            <textarea id="card-code" name="cardCode" rows="1" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Paste I2CARD2-... card code here" aria-describedby="card-code-help"></textarea>
-            <p class="field-help" id="card-code-help">Your card stays on this device.</p>
+      <div class="field-grid">
+        <div class="field field-wide">
+          <span class="field-label" id="drop-label">Virtual phone card file</span>
+          <div id="card-drop-zone" class="drop-zone">
+            <input type="file" id="card-file" name="cardFile" accept=".txt,text/plain" aria-labelledby="drop-label" aria-describedby="drop-help">
+            <p id="drop-help">Choose or drop <code>usercard.txt</code> to open your phone.</p>
           </div>
         </div>
 
-        <p id="onboarding-status" class="status-line" role="status" aria-live="polite"></p>
-        <div class="button-row onboarding-actions">
-          <button type="submit" id="import-card-button" class="button button-primary">Open Phone</button>
+        <div class="field field-wide">
+          <label for="card-code">Or paste your card</label>
+          <textarea id="card-code" name="cardCode" rows="1" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Card code or full card text" aria-describedby="card-code-help"></textarea>
+          <p class="field-help" id="card-code-help">Your phone opens automatically.</p>
         </div>
-      </form>
+      </div>
+
+      <p id="onboarding-status" class="status-line" role="status" aria-live="polite"></p>
     </section>
 
     <section id="console" class="console" aria-labelledby="console-title" hidden>

@@ -20,6 +20,8 @@ const ROOT_FILES = [
   'index.html',
   'styles.css',
   'app.js',
+  'handset-view.js',
+  'handset-audio.js',
   'worker.js',
   'audio-worklet.js',
   'protocol.js',

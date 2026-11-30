@@ -258,16 +258,7 @@ def card_text(card, pin=None, sealed=False):
     if pin is None and not sealed:
         return "# i2phone Virtual Phone Card (v1)\n" + "".join(
             f"{k} = {v}\n" for k, v in card.items()) + f"card_code = {encode_code(card)}\n"
-    code = encrypt_code(card, pin=pin, sealed=sealed)
-    cipher_label = "sealed-xchacha20poly1305" if sealed else "argon2id-xchacha20poly1305"
-    return (
-        "# i2phone Virtual Phone Card (v2, encrypted)\n"
-        "format = I2PHONE-CARD-V2\n"
-        f"card_id = {card['card_id']}\n"
-        f"operator_extension = {card['operator_extension']}\n"
-        f"encryption = {cipher_label}\n"
-        f"card_code = {code}\n"
-    )
+    return encrypt_code(card, pin=pin, sealed=sealed) + "\n"
 
 
 def generate(extension, destination, forwarder_url, capability, snapshot_url, snapshot_sha256,
@@ -368,7 +359,7 @@ def main():
         card = generate(args.extension, args.server_dest_pubkey_b64, args.forwarder_url,
                         args.capability_file.read_text().strip(), args.snapshot_url,
                         args.snapshot_sha256, args.default_verified_caller_id)
-        provision(args.authorized_cards, args.output, card, args.sip_user, pin=pin, sealed=args.sealed)
+        provision(args.authorized_cards, args.output, card, args.sip_user, pin=pin, sealed=args.sealed or pin is None)
         print(f"Operator {args.extension} card and code saved to {args.output}")
 
 

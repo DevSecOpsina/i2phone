@@ -19,6 +19,7 @@ const ROOT_FILES = [
   'icon-512.png',
   'index.html',
   'styles.css',
+  'handset.css',
   'app.js',
   'handset-view.js',
   'handset-audio.js',

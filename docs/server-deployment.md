@@ -65,7 +65,7 @@ The 16 lanes of a call are 16 streams to that one tunnel. They are unrelated to 
 
 Configure the browser build (or the Pages repository variable) with `I2PHONE_PUBLIC_BOOTSTRAP_JSON`. Supply `forwarder_url` (WSS), `snapshot_url` (HTTPS), a 43-character base64url public `capability`, and one snapshot trust anchor. Use `snapshot_signing_key` for the raw Ed25519 public key in unpadded base64url, or `snapshot_sha256` for a deployment-pinned archive digest. Refresh a fixed pin when replacing the snapshot. Treat the build configuration as public.
 
-Use a bridge and snapshot service hosted independently of the PBX. Check both resolved addresses, verify the TLS certificates and allow the handset origin on the bridge and snapshot. Keep the PBX bridge capability and Destination signing secrets off that host. Verify tunnel readiness on the first page, then import a public card and check all 16 streams register. A production build without a configured public entry cannot connect a public-bootstrap card.
+Use a bridge and snapshot service hosted independently of the PBX. Check both resolved addresses, verify the TLS certificates and allow the handset origin on the bridge and snapshot. Keep the PBX bridge capability and Destination signing secrets off that host. Verify tunnel readiness on the first page, then import a public card and check all 16 streams register. Without a configured public entry the handset opens and saves a valid public-bootstrap card, shows its extension offline and explains why calls are unavailable. Once the bridge configuration is deployed, reloading the site restores the saved card and starts registration.
 
 ### The NTCP2 bridge (`i2phone-forwarder`)
 

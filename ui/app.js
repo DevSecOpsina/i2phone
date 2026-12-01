@@ -208,6 +208,7 @@ function startWorker(card) {
           if (!state.callId) setCompactStatus(message.reconnecting ? 'Reconnecting...' : 'Offline', 'error');
           setStatusDetail(
             message.reason === 'Offline preview card' ? 'Demo card. Choose Change card and open a live phone card.'
+              : message.reason === missingPublicBootstrap ? 'Card opened. Calls are offline until this site configures its I2P bridge.'
               : message.reconnecting ? 'Reconnecting to I2P.' : 'I2P connection unavailable.',
             'error',
           );
@@ -282,7 +283,7 @@ function renderTransport(message) {
   ui.transportMode.textContent = label;
   ui.transportMode.dataset.mode = message.mode;
   ui.routerMode.textContent = { live: 'Emissary (WebAssembly)', connecting: 'Starting I2P', loopback: 'Offline preview', offline: 'Disconnected', expired: 'Disconnected' }[message.mode];
-  if (ui.reconnectButton) ui.reconnectButton.hidden = message.reason === 'Offline preview card' || !['offline', 'loopback'].includes(message.mode);
+  if (ui.reconnectButton) ui.reconnectButton.hidden = message.reason === missingPublicBootstrap || message.reason === 'Offline preview card' || !['offline', 'loopback'].includes(message.mode);
   syncCallControls();
 }
 
@@ -313,7 +314,7 @@ function loadRouter() {
 // it also checks the Ed25519 keypair, endpoints, and forwarder capability.
 async function verifyCardWithCore(text, card) {
   const configError = cardBootstrapError(card, publicBootstrap);
-  if (configError && configError !== 'Offline preview card') throw new Error(configError);
+  if (configError && configError !== missingPublicBootstrap && configError !== 'Offline preview card') throw new Error(configError);
   const router = await loadRouter();
   if (router.mode !== 'wasm' || typeof router.module.parse_usercard !== 'function') return;
   let summary;

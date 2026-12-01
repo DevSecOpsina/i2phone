@@ -112,12 +112,13 @@ function createGateway(card, script = {}) {
   };
 
   class GatewayStream {
-    constructor() {
+    constructor(authMode = '') {
       this.queue = [];
       this.waiting = null;
       this.closed = false;
       this.reader = new FrameReader();
       this.laneId = null;
+      this.authMode = authMode;
     }
 
     push(item) {
@@ -178,7 +179,8 @@ function createGateway(card, script = {}) {
           gateway.auths.push({ ...auth, valid });
           this.laneId = auth.lane_id;
           gateway.lanes.set(this.laneId, this);
-          this.reply(frame('', valid
+          if (this.authMode === 'silent-auth') continue;
+          this.reply(frame('', valid && this.authMode !== 'reject-auth'
             ? { type: 'AUTH_OK', session_id: auth.session_id, lane_id: auth.lane_id, server_b32: card.serverB32 }
             : { type: 'ERROR', reason: 'authentication failed' }));
         } else if (wire[4] === 1) {
@@ -233,6 +235,15 @@ function createGateway(card, script = {}) {
 
     connect(address, port) {
       const index = gateway.connects.push({ address, port }) - 1;
+      const recovery = index >= 16 ? gateway.script.recoverySteps?.shift() : undefined;
+      if (recovery === 'reject') return Promise.reject('temporary reconnect failure');
+      if (recovery === 'hang') return new Promise(() => {});
+      if (recovery === 'late') return new Promise(resolve => setTimeout(() => {
+        const stream = new GatewayStream();
+        gateway.active += 1;
+        gateway.streams.push(stream);
+        resolve(stream);
+      }, 90));
       if (gateway.active >= 16) return Promise.reject('concurrent stream limit reached (max 16)');
       gateway.active += 1;
       return new Promise((resolve, reject) => setImmediate(() => {
@@ -242,7 +253,7 @@ function createGateway(card, script = {}) {
           reject('connect failed: stream refused');
           return;
         }
-        const stream = new GatewayStream();
+        const stream = new GatewayStream(recovery);
         gateway.streams.push(stream);
         resolve(stream);
       }));
@@ -828,6 +839,66 @@ test('page startup and registration share the public router and never fetch the 
     disconnectLive(state);
     assert.equal(gateway.networks[0].closed, true);
   }
+});
+
+test('a lost data lane retries errors and timeouts without disturbing the other lanes', async (t) => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const gateway = createGateway(CARD, { recoverySteps: ['reject', 'hang', 'late', 'reject-auth', 'silent-auth'] });
+  const emitted = [];
+  const emit = (type, payload) => emitted.push({ type, payload });
+  const state = createWorkerState(CARD, 'f'.repeat(32), {
+    live: true, deps: { wasm, routerModule: gateway.routerModule, retryBaseMs: 2, connectTimeoutMs: 35 },
+  });
+  t.after(() => disconnectLive(state));
+  processMessage(state, { type: 'connect' }, emit);
+  assert.equal(await state.connecting, true);
+  const transport = state.live;
+  const sessionId = transport.sessionId;
+  const healthy = [...gateway.lanes.entries()].filter(([id]) => id !== 5);
+  const previousAuths = gateway.auths.length;
+  const transportEvents = emitted.filter(event => event.type === 'transport').length;
+  gateway.drop(5);
+  await until(() => laneTelemetry(state).activeLanes === 15, 'lane 5 retired');
+  assert.equal(state.live, transport);
+  assert.equal(gateway.active, 15);
+  await until(() => gateway.connects.length >= 22 && laneTelemetry(state).activeLanes === 16, 'lane 5 restored');
+  assert.equal(state.live, transport);
+  assert.equal(transport.sessionId, sessionId);
+  assert.equal(gateway.starts, 1);
+  assert.equal(gateway.active, 16);
+  assert.equal(gateway.controls.filter(item => item.message.type === 'REGISTER').length, 1);
+  assert.ok(gateway.auths.length >= previousAuths + 3, 'rejected and timed-out AUTH attempts are retried');
+  assert.ok(gateway.auths.slice(previousAuths).every(auth => auth.lane_id === 5 && auth.valid));
+  assert.equal(emitted.filter(event => event.type === 'transport').length, transportEvents, 'a recovered lane does not restart the transport');
+  assert.ok(emitted.some(event => event.type === 'telemetry' && event.payload.activeLanes === 16));
+  for (const [id, stream] of healthy) {
+    assert.equal(gateway.lanes.get(id), stream, `lane ${id} was not replaced`);
+    assert.equal(stream.closed, false);
+  }
+  assert.ok(gateway.streams.some(stream => stream.laneId === null && stream.closed), 'late connection is closed');
+});
+
+test('closing during lane recovery cancels retries and closes a late stream', async (t) => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const gateway = createGateway(CARD, { recoverySteps: ['late'] });
+  const state = createWorkerState(CARD, 'f'.repeat(32), {
+    live: true, deps: { wasm, routerModule: gateway.routerModule, retryBaseMs: 2, connectTimeoutMs: 35 },
+  });
+  const emit = () => {};
+  t.after(() => disconnectLive(state));
+  processMessage(state, { type: 'connect' }, emit);
+  assert.equal(await state.connecting, true);
+  gateway.drop(5);
+  await until(() => gateway.connects.length === 17, 'recovery connection started');
+  const transport = state.live;
+  disconnectLive(state);
+  await new Promise(resolve => setTimeout(resolve, 130));
+  assert.equal(transport.closed, true);
+  assert.equal(gateway.connects.length, 17, 'no retry after disconnect');
+  assert.equal(gateway.active, 0, 'the late stream is released');
+  assert.ok(gateway.streams.some(stream => stream.laneId === null && stream.closed));
 });
 
 test('idle lanes send no phone PINGs and live drop triggers auto and manual reconnect', async (t) => {

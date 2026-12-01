@@ -240,10 +240,13 @@ body.phone-open:has(#hangup-button:not(:disabled)) .tech-details[open] #details-
 }
 @media (min-width: 641px) and (max-height: 800px) {
   body.phone-open .page-shell { padding-block: .5rem; }
+  body.phone-open .header-inner { padding-block: .35rem; }
+  body.phone-open .header-copy { display: flex; align-items: center; gap: .75rem; }
+  body.phone-open .security-note { max-width: none; margin: 0; }
   .softphone-shell { padding: 1rem; }
   .softphone-panel [role="tabpanel"] > .panel-body { padding-top: .75rem; }
 }
-@media (max-width: 640px) and (max-height: 760px) {
+@media (max-width: 640px) and (max-height: 960px) {
   .audio-panel { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem .6rem; }
   .audio-panel .field { gap: .15rem; }
   .audio-panel label { font-size: .8rem; line-height: 1.2; }
@@ -256,6 +259,11 @@ body.phone-open:has(#hangup-button:not(:disabled)) .tech-details[open] #details-
 @supports (zoom: calc(100svh / 680px)) {
   @media (max-width: 640px) and (max-height: 680px) {
     .softphone-shell { zoom: clamp(.82, calc(100svh / 680px), 1); }
+  }
+}
+@supports (zoom: calc(100svh / 680px)) {
+  @media (min-width: 641px) and (max-height: 700px) {
+    body.phone-open .softphone-shell { zoom: clamp(.55, calc((100svh - 90px) / 580px), 1); }
   }
 }
 /* A 4K viewport has room for a proportionally larger, readable handset. */

@@ -75,30 +75,6 @@ jobs:
           cp -a ui/dist/. _site/
           cp README.md SECURITY.md NOTICE _site/
 
-      - name: Bundle the Isolated Web App for Direct Sockets
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.24'
-          cache: false
-
-      - name: Build the unsigned IWA bundle
-        run: |
-          go install github.com/WICG/webpackage/go/bundle/cmd/gen-bundle@latest
-          mkdir -p iwa
-          "$(go env GOPATH)/bin/gen-bundle" \
-            -dir ui/dist \
-            -baseURL "isolated-app://i2phone" \
-            -primaryURL "isolated-app://i2phone/index.html" \
-            -o iwa/i2phone.wbn
-
-      - name: Keep the unsigned IWA bundle
-        uses: actions/upload-artifact@v7
-        with:
-          name: i2phone-iwa-bundle
-          path: iwa/i2phone.wbn
-          if-no-files-found: error
-          retention-days: 14
-
       - name: Upload the Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:

@@ -1,6 +1,23 @@
 import { state, ui, setStatusDetail, updateMeters, syncCallControls } from './handset-view.js';
+import { scriptURL } from './script-url.js';
 
 const workletLoads = new WeakMap();
+
+export async function resumeCallAudio(context, timeoutMs = 5000) {
+  // Some Chromium builds never settle resume() when already running.
+  if (context.state === 'running') return;
+  let timer;
+  try {
+    await Promise.race([
+      context.resume(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Audio output did not start. Check the audio device and try again.')), timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 const DTMF_FREQS = {
   1: [697, 1209],
@@ -219,7 +236,7 @@ export async function startAudio(masked) {
     masked ? loadVoiceModule().then(module => {
       if (state.callId === call) setStatusDetail('Preparing call audio…');
       return module;
-    }) : null, ctx.resume(), preloadAudioWorklet(ctx),
+    }) : null, resumeCallAudio(ctx), preloadAudioWorklet(ctx),
   ]);
   if (!call || state.callId !== call || state.audioContext !== ctx) return;
   const node = new AudioWorkletNode(ctx, 'i2phone-audio', {
@@ -369,7 +386,7 @@ export function preloadAudioWorklet(ctx) {
   const context = ctx ?? (state.audioContext && state.audioContext.state !== 'closed' ? state.audioContext : null);
   if (!context) return null;
   if (!workletLoads.has(context)) {
-    workletLoads.set(context, context.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url)).catch(error => {
+    workletLoads.set(context, context.audioWorklet.addModule(scriptURL('worklet')).catch(error => {
       workletLoads.delete(context);
       throw error;
     }));

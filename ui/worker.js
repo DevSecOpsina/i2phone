@@ -19,6 +19,7 @@ import {
 } from './protocol.js';
 import { bytesToHex, utf8Encode } from './encoding.js';
 import { publicBootstrap } from './public-bootstrap.js';
+import { createRawSocket } from './raw-socket.js';
 import { cardBootstrapError } from './router-bootstrap.js';
 import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigured } from './browser-router.js';
 import { LiveTransport, TRANSPORT_LIVE, TRANSPORT_LOOPBACK } from './live-transport.js';
@@ -369,6 +370,7 @@ export async function connectLive(state, emit, message = {}) {
         mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', phase: 'lines', ready, total,
       }),
       onLaneClosed: () => current() && broadcast(state, emit, 'telemetry'),
+      onLaneRestored: () => current() && broadcast(state, emit, 'telemetry'),
       onClosed: (reason) => {
         if (!current()) return;
         const messageReason = `gateway connection lost: ${reason}`;
@@ -669,6 +671,7 @@ function updateLaneHealth(state) {
 }
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
+  self.gipnyRawSocket = createRawSocket;
   let state = createWorkerState(null);
   const emit = (type, payload) => self.postMessage({ type, ...payload });
   self.addEventListener('message', (event) => {

@@ -1,0 +1,44 @@
+--- a/src/socket.rs
++++ b/src/socket.rs
+@@ -548,7 +548,7 @@
+ struct SocketGuard {
+     ws: TransportSocket,
+     _open: Closure<dyn FnMut(Event)>,
+-    _message: Closure<dyn FnMut(MessageEvent)>,
++    _message: Closure<dyn FnMut(MessageEvent) -> bool>,
+     _error: Closure<dyn FnMut(Event)>,
+     _close: Closure<dyn FnMut(CloseEvent)>,
+     terminal: Arc<Terminal>,
+@@ -611,23 +611,22 @@
+         let tx = incoming_tx.clone();
+         let ws = ws.clone();
+         let state = terminal.clone();
+-        Closure::new(move |event: MessageEvent| {
++        Closure::new(move |event: MessageEvent| -> bool {
+             let data = event.data();
+-            // Reject text and oversize messages before copying into Rust.
+-            // A saturated bounded queue closes the stream instead of growing.
+             if let Some(array) = data.dyn_ref::<js_sys::ArrayBuffer>() {
+-                if array.byte_length() <= MAX_FRAME as u32
+-                    && tx
+-                        .borrow_mut()
+-                        .try_send(js_sys::Uint8Array::new(array).to_vec())
+-                        .is_ok()
+-                {
+-                    return;
++                if array.byte_length() <= MAX_FRAME as u32 {
++                    match tx.borrow_mut().try_send(js_sys::Uint8Array::new(array).to_vec()) {
++                        Ok(()) => return true,
++                        // Raw TCP can pause its reader and retry the same frame.
++                        Err(error) if raw && error.is_full() => return false,
++                        Err(_) => {}
++                    }
+                 }
+             }
+             state.finish(true);
+             tx.borrow_mut().close_channel();
+             let _ = ws.close();
++            true
+         })
+     };
+     let error = {

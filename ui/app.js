@@ -4,6 +4,8 @@
 // user-facing strings are in English.
 
 import { voiceChoice } from './voice-choice.js';
+import { scriptURL } from './script-url.js';
+import { observeWorker, startupNotice } from './worker-diagnostics.js';
 import { publicBootstrap } from './public-bootstrap.js';
 import { cardBootstrapError, fullTrialRequired, missingPublicBootstrap, mixedBootstrap } from './router-bootstrap.js';
 import { connectionProgress } from './connection-progress.js';
@@ -33,7 +35,10 @@ import {
   shutdownAudio, preloadAudioWorklet,
 } from './handset-audio.js';
 
-const outgoingVoice = voiceChoice(element('voice-choice'), element('voice-setting'));
+const outgoingVoice = voiceChoice(element('voice-choice'), element('voice-setting'), () => {
+  // Run in the actual click event while the browser grants audio activation.
+  try { ensureAudioContext(); } catch { /* startAudio reports failures */ }
+});
 
 // Only known, complete messages may reach a status line from a card, gateway or browser.
 const publicErrors = new Set([
@@ -45,6 +50,7 @@ const publicErrors = new Set([
   'Your verified phone number* must contain 6 to 15 digits with an optional leading plus',
   'Voice mask unavailable. Try again or choose a natural voice.',
   'Microphone processor failed', 'Microphone processor did not start',
+  'Audio output did not start. Check the audio device and try again.',
   'DTMF tones are available after the call is answered',
   'Select a single contact file under 1 MB.',
   'Enter an international number starting with +.', 'Enter a message of up to 160 characters.',
@@ -134,37 +140,60 @@ function rememberNumber(number) {
   renderRecentCalls();
 }
 function createPhoneWorker() {
-  return new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  return new Worker(scriptURL('worker'), { type: 'module' });
 }
 
 let preparedWorker = null;
+let stopPreparedDiagnostics = null;
+let stopActiveDiagnostics = null;
 function preparePhoneWorker() {
   const bar = element('bootstrap-progress');
+  const notice = element('network-requirements');
+  const noticeText = startupNotice(publicBootstrap, typeof globalThis.TCPSocket === 'function');
+  notice.textContent = noticeText;
+  notice.hidden = !noticeText;
   bar.hidden = !publicBootstrap;
   const update = publicBootstrap && connectionProgress(bar, element('bootstrap-phase'), element('bootstrap-percent'), true);
   try {
     const worker = createPhoneWorker();
     preparedWorker = worker;
+    stopPreparedDiagnostics?.();
+    stopPreparedDiagnostics = update ? observeWorker(worker, {
+      active: () => worker === preparedWorker,
+      onFailure: phase => update({ mode: 'offline', phase }),
+    }) : null;
     if (update) {
       worker.addEventListener('message', ({ data }) => {
         if (worker === preparedWorker && data.type === 'transport') update(data);
       });
-      worker.addEventListener('error', () => { if (worker === preparedWorker) update({ mode: 'offline' }); });
     }
     preparedWorker.postMessage({ type: 'prepare-router' });
   } catch {
     preparedWorker?.terminate();
     preparedWorker = null;
-    if (update) update({ mode: 'offline' });
+    console.info('[i2phone startup] phone engine could not be created');
+    if (update) update({ mode: 'offline', phase: 'engine-error' });
   }
 }
 
 function startWorker(card) {
   if (state.worker) state.worker.terminate();
+  stopActiveDiagnostics?.();
+  stopPreparedDiagnostics?.();
+  stopPreparedDiagnostics = null;
   state.worker = preparedWorker ?? createPhoneWorker();
   preparedWorker = null;
   const updateProgress = connectionProgress(element('network-progress'), element('network-phase'), element('network-percent'));
   const worker = state.worker;
+  stopActiveDiagnostics = observeWorker(worker, {
+    active: () => worker === state.worker,
+    onFailure: phase => {
+      updateProgress({ mode: 'offline', phase });
+      renderTransport({ mode: 'offline' });
+      setCompactStatus('Offline', 'error');
+      setStatusDetail(phase === 'engine-timeout' ? 'Phone engine did not respond. Reload to retry.' : 'Phone engine failed to start. Reload to retry.', 'error');
+    },
+  });
   worker.addEventListener('message', (event) => {
     if (worker !== state.worker) return;
     const message = event.data;
@@ -207,7 +236,7 @@ function startWorker(card) {
           if (!state.callId) setCompactStatus(message.reconnecting ? 'Reconnecting...' : 'Offline', 'error');
           setStatusDetail(
             message.reason === 'Offline preview card' ? 'Demo card. Choose Change card and open a live phone card.'
-              : message.reason === missingPublicBootstrap ? 'Card opened. Calls are offline until this site configures its I2P bridge.'
+              : message.reason === missingPublicBootstrap ? startupNotice(publicBootstrap, typeof globalThis.TCPSocket === 'function')
               : message.reconnecting ? 'Reconnecting to I2P.' : 'I2P connection unavailable.',
             'error',
           );
@@ -573,6 +602,7 @@ async function placeCall() {
     // A failure that surfaces after the card or the call changed belongs to
     // the old session and must not disturb the current one.
     if (sessionGen !== state.sessionGen || (callId && state.callId !== callId)) return;
+    if (callId) stopAudio();
     state.callId = '';
     state.activeTarget = '';
     if (!ui.verifiedCallerId.validity.valid) {
@@ -923,5 +953,5 @@ void loadRouter();
 restoreStoredSession();
 
 if (globalThis.navigator?.serviceWorker) {
-  navigator.serviceWorker.register(new URL('./sw.js', import.meta.url)).catch(() => {});
+  navigator.serviceWorker.register(scriptURL('serviceWorker')).catch(() => {});
 }

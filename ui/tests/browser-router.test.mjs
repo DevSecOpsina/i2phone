@@ -191,14 +191,23 @@ test('only a fresh snapshot digest signed by the card Destination can replace it
   const message = new TextEncoder().encode(`I2PHONE-NETDB-V1\n${issued}\n${sha256}\n`);
   const signature = Buffer.from(await crypto.subtle.sign('Ed25519', privateKey, message)).toString('base64url');
   const manifest = { sha256, issued, signature };
+  const publicConfig = {
+    transport: 'raw', snapshot_url: card.snapshotUrl,
+    snapshot_signing_key: Buffer.from(destBytes.subarray(352, 384)).toString('base64url'),
+  };
+  const { publicRouterConfig } = await import('../router-bootstrap.js');
   const fetchManifest = (record) => async (url, options) => {
     assert.equal(url.href, card.snapshotUrl + '.json');
     assert.equal(options.credentials, 'omit');
     return new Response(JSON.stringify(record));
   };
   assert.equal(await renewedSnapshotDigest(card, fetchManifest(manifest)), sha256);
+  assert.deepEqual(await publicRouterConfig(publicConfig, fetchManifest(manifest)), {
+    transport: 'raw', snapshot_url: card.snapshotUrl, snapshot_sha256: sha256,
+  });
   for (const invalid of [{ sha256: original }, { issued: issued - 86401 }, { signature: 'A'.repeat(86) }]) {
     assert.equal(await renewedSnapshotDigest(card, fetchManifest({ ...manifest, ...invalid })), original);
+    await assert.rejects(publicRouterConfig(publicConfig, fetchManifest({ ...manifest, ...invalid })), /verification failed/);
   }
 });
 

@@ -13,6 +13,7 @@
   ],
   "permissions_policy": {
     "direct-sockets": ["self"],
-    "cross-origin-isolated": ["self"]
+    "cross-origin-isolated": ["self"],
+    "microphone": ["self"]
   }
 }

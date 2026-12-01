@@ -12,9 +12,9 @@ export async function renewedSnapshotDigest(card, fetcher = globalThis.fetch) {
 // Reject unknown fields before publishing the deployment's bootstrap configuration.
 export function validatePublicBootstrap(value) {
   const raw = !Object.hasOwn(value ?? {}, 'forwarder_url');
-  const signed = !raw && Object.hasOwn(value, 'snapshot_signing_key');
-  const fields = raw ? ['snapshot_url', 'snapshot_sha256']
-    : ['forwarder_url', 'snapshot_url', 'capability', signed ? 'snapshot_signing_key' : 'snapshot_sha256'];
+  const signed = Object.hasOwn(value ?? {}, 'snapshot_signing_key');
+  const anchor = signed ? 'snapshot_signing_key' : 'snapshot_sha256';
+  const fields = raw ? ['snapshot_url', anchor] : ['forwarder_url', 'snapshot_url', 'capability', anchor];
   if (raw && value?.transport === 'raw') fields.push('transport');
   if (!value || Object.keys(value).length !== fields.length ||
       fields.some(name => typeof value[name] !== 'string' || !Object.hasOwn(value, name))) {
@@ -32,18 +32,18 @@ export function validatePublicBootstrap(value) {
     }
   }
   if (!signed && !/^[0-9a-f]{64}$/i.test(value.snapshot_sha256)) throw new Error('Invalid public snapshot digest');
-  if (raw) return { snapshot_url: value.snapshot_url, snapshot_sha256: value.snapshot_sha256, transport: 'raw' };
-  for (const field of signed ? ['capability', 'snapshot_signing_key'] : ['capability']) {
+  for (const field of fields.filter(name => name === 'capability' || name === 'snapshot_signing_key')) {
     const token = value[field];
     if (!/^[A-Za-z0-9_-]{43}$/.test(token) || base64urlEncode(base64urlDecode(token)) !== token) {
       throw new Error('Invalid public bootstrap key or capability');
     }
   }
+  if (raw) return { snapshot_url: value.snapshot_url, [anchor]: value[anchor], transport: 'raw' };
   return Object.fromEntries(fields.map(name => [name, value[name]]));
 }
 
-export const missingPublicBootstrap = 'This phone needs a deployment with a public I2P bridge.';
-export const mixedBootstrap = 'This card shares its private bridge settings with the public deployment.';
+export const missingPublicBootstrap = 'This deployment needs a public I2P bootstrap configuration.';
+export const mixedBootstrap = 'This card shares its private bootstrap settings with the public deployment.';
 export const fullTrialRequired = 'Use the full I2CARD2 code from your trial card.';
 
 export function cardBootstrapError(card, config) {
@@ -62,9 +62,9 @@ export function cardBootstrapError(card, config) {
 
 export async function publicRouterConfig(publicBootstrap, fetcher) {
   const config = validatePublicBootstrap(publicBootstrap);
-  if (config.transport === 'raw') return { ...config, snapshot_sha256: config.snapshot_sha256.toLowerCase() };
   const digest = config.snapshot_sha256?.toLowerCase() ?? await signedSnapshotDigest(config.snapshot_url, base64urlDecode(config.snapshot_signing_key), fetcher);
   if (!digest) throw new Error('Public I2P snapshot verification failed');
+  if (config.transport === 'raw') return { transport: 'raw', snapshot_url: config.snapshot_url, snapshot_sha256: digest };
   return { forwarder_url: config.forwarder_url, snapshot_url: config.snapshot_url, capability: config.capability,
     snapshot_sha256: digest, transport: 'wss' };
 }

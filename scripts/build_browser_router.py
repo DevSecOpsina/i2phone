@@ -17,7 +17,7 @@ def main():
         subprocess.run([*git, "checkout", "--quiet", "--detach", REVISION], check=True)
         router = source / "browser-router"
         subprocess.run(["python3", "scripts/prepare_emissary.py"], cwd=router, check=True)
-        for patch in ["one-hop.patch", "idle-streams.patch"]:
+        for patch in ["one-hop.patch", "idle-streams.patch", "raw-backpressure.patch"]:
             subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
                             str(ROOT / "scripts/router" / patch)], cwd=router, check=True)
         # Add the phone entry point to the pinned network module, where the

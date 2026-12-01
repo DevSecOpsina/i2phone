@@ -19,13 +19,19 @@ function remember(value) {
   } catch { tabPreference = value; }
 }
 
-export function voiceChoice(dialog, setting) {
+export function voiceChoice(dialog, setting, onSelect = () => {}) {
   const checkbox = dialog.querySelector('input');
   const sync = () => { setting.value = preference(); };
   sync();
   setting.addEventListener('change', () => remember(setting.value));
   window.addEventListener('storage', sync);
   let pending = null;
+  // The close event may run after transient user activation has expired.
+  // Prepare audio directly in the chosen button's click handler instead.
+  dialog.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (pending && button && choices.includes(button.value)) onSelect(button.value);
+  });
   dialog.addEventListener('close', () => {
     if (!pending) return;
     const choice = choices.includes(dialog.returnValue) ? dialog.returnValue : null;
@@ -41,7 +47,10 @@ export function voiceChoice(dialog, setting) {
     choose() {
       if (pending) return null;
       const saved = preference();
-      if (saved !== 'ask') return saved;
+      if (saved !== 'ask') {
+        onSelect(saved);
+        return saved;
+      }
       checkbox.checked = false;
       dialog.returnValue = '';
       dialog.showModal();

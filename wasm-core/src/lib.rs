@@ -122,7 +122,10 @@ impl VaultSession {
         config.insert("i2p_lanes".into(), c.i2p_lanes.into());
         config.insert("i2p_tunnel_length".into(), c.i2p_tunnel_length.into());
         config.insert("i2p_inbound_quantity".into(), c.i2p_inbound_quantity.into());
-        config.insert("i2p_outbound_quantity".into(), c.i2p_outbound_quantity.into());
+        config.insert(
+            "i2p_outbound_quantity".into(),
+            c.i2p_outbound_quantity.into(),
+        );
         config.insert("i2p_window_size".into(), c.i2p_window_size.into());
         serde_json::Value::Object(config).to_string()
     }

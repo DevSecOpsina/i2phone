@@ -16,6 +16,7 @@ const MAX_FRAME_BYTES = 16 * 1024;
 const MAX_LANE_BACKLOG = 16384;
 const OPEN_ATTEMPTS = 3;
 const RETRY_BASE_MS = 250;
+const RETRY_MAX_MS = 30_000;
 // All 16 streams connect at once over a router that already has its tunnels.
 // A stream connect can take up to LANE_CONNECT_TIMEOUT_MS, so one retry fits.
 const OPEN_TIMEOUT_MS = 2 * LANE_CONNECT_TIMEOUT_MS;
@@ -77,7 +78,7 @@ export class LiveTransport {
   constructor({
     card, wasm, router, port = STREAM_PORT, connectTimeoutMs = LANE_CONNECT_TIMEOUT_MS, timeoutMs = OPEN_TIMEOUT_MS,
     openAttempts = OPEN_ATTEMPTS, retryBaseMs = RETRY_BASE_MS, redundantLanes = true,
-    onControl, onAudio, onProgress, onLaneClosed, onClosed,
+    onControl, onAudio, onProgress, onLaneClosed, onLaneRestored, onClosed,
   }) {
     if (!card?.serverB32 || !card?.cardCode) throw new Error('Card has no I2P destination');
     if (typeof router?.connect !== 'function') throw new Error('Browser I2P router is not available');
@@ -94,6 +95,7 @@ export class LiveTransport {
     this.onAudio = onAudio ?? (() => {});
     this.onProgress = onProgress ?? (() => {});
     this.onLaneClosed = onLaneClosed ?? (() => {});
+    this.onLaneRestored = onLaneRestored ?? (() => {});
     this.onClosed = onClosed ?? (() => {});
     this.engine = null;
     // Per lane: { lane, reader, backlog, closed, lost } for the current stream.
@@ -157,14 +159,21 @@ export class LiveTransport {
   // explicit rejection by the gateway is final.
   openLane(laneId, attempt, fail, established) {
     if (this.closed) return;
-    const slot = { lane: null, reader: new FrameReader(), backlog: 0, closed: false, lost: null };
+    const slot = { lane: null, reader: new FrameReader(), backlog: 0, closed: false, lost: null, deadline: null };
     this.lanes[laneId] = slot;
     let sentAt = 0;
     const current = () => !this.closed && this.lanes[laneId] === slot;
     const lost = (reason) => {
       if (!current() || slot.closed) return;
       if (this.established) {
-        this.laneLost(laneId, reason);
+        if (this.authenticated.has(laneId)) {
+          this.laneLost(laneId, reason);
+        } else {
+          this.releaseSlot(slot);
+          this.lanes[laneId] = null;
+          engineCall(() => this.engine.close_lane(laneId));
+          this.scheduleLaneRetry(laneId, attempt + 1);
+        }
       } else if (this.authenticated.has(laneId) || attempt >= this.openAttempts) {
         fail(reason);
       } else {
@@ -183,7 +192,10 @@ export class LiveTransport {
         for (const frame of slot.reader.push(bytes)) {
           if (!this.authenticated.has(laneId)) {
             this.acceptAuth(laneId, frame, Date.now() - sentAt);
-            if (this.authenticated.size === LANE_COUNT) this.send(0, engineCall(() => this.engine.register()));
+            if (slot.deadline) clearTimeout(slot.deadline);
+            slot.deadline = null;
+            if (this.established) this.onLaneRestored(laneId);
+            else if (this.authenticated.size === LANE_COUNT) this.send(0, engineCall(() => this.engine.register()));
           } else if (!this.established) {
             const message = this.control(laneId, frame);
             if (message?.type === 'REGISTERED') {
@@ -196,7 +208,7 @@ export class LiveTransport {
           }
         }
       } catch (error) {
-        if (this.established) this.laneLost(laneId, error.message);
+        if (this.established) lost(error.message);
         else fail(error.message);
       }
     };
@@ -212,7 +224,11 @@ export class LiveTransport {
         lost(error?.message || 'lane stream closed');
       }
     };
-    this.router.connect(this.card.serverB32, this.port, this.connectTimeoutMs).then((lane) => {
+    if (this.established) {
+      // Bound both a stuck connect and a peer that never replies to AUTH.
+      slot.deadline = setTimeout(() => lost('lane recovery timed out'), this.connectTimeoutMs);
+    }
+    Promise.resolve().then(() => this.router.connect(this.card.serverB32, this.port, this.connectTimeoutMs)).then((lane) => {
       if (!current()) {
         lane.close();
         return;
@@ -222,7 +238,7 @@ export class LiveTransport {
         sentAt = Date.now();
         this.write(laneId, slot, engineCall(() => this.engine.auth_frame(laneId)));
       } catch (error) {
-        fail(error.message);
+        lost(error.message);
         return;
       }
       pump();
@@ -231,6 +247,8 @@ export class LiveTransport {
 
   releaseSlot(slot) {
     slot.closed = true;
+    if (slot.deadline) clearTimeout(slot.deadline);
+    slot.deadline = null;
     try {
       slot.lane?.close();
     } catch {
@@ -250,7 +268,7 @@ export class LiveTransport {
     engineCall(() => this.engine.accept_auth_ok(laneId, frame));
     engineCall(() => this.engine.set_lane_rtt(laneId, Math.max(0, rttMs)));
     this.authenticated.add(laneId);
-    this.onProgress(this.authenticated.size, LANE_COUNT);
+    if (!this.established) this.onProgress(this.authenticated.size, LANE_COUNT);
   }
 
   control(laneId, frame) {
@@ -297,7 +315,18 @@ export class LiveTransport {
       this.onClosed(reason);
     } else {
       this.onLaneClosed(laneId, reason);
+      this.scheduleLaneRetry(laneId, 1);
     }
+  }
+
+  scheduleLaneRetry(laneId, attempt) {
+    if (this.closed) return;
+    const delay = Math.min(RETRY_MAX_MS, this.retryBaseMs * 2 ** Math.min(attempt - 1, 8));
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(timer);
+      this.openLane(laneId, attempt, () => {}, () => {});
+    }, delay);
+    this.retryTimers.add(timer);
   }
 
   // Queues one whole frame on the lane. The lane keeps writes in call order;

@@ -58,6 +58,19 @@ const { createServer } = require('node:http');
     });
     const installButton = page.getByRole('button', { name: 'Install web app', exact: true });
     assert.ok(await installButton.isHidden());
+    for (const [width, height] of [[320, 568], [933, 410], [1400, 615], [3840, 2160]]) {
+      await page.setViewportSize({ width, height });
+      const layout = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        scrollHeight: document.documentElement.scrollHeight,
+        items: ['.site-header .slogan', '.site-header .lead', '#card-file', '#card-code', '.site-footer'].map(selector => {
+          const node = document.querySelector(selector), box = node.getBoundingClientRect();
+          return { selector, visible: getComputedStyle(node).display !== 'none', top: box.top, bottom: box.bottom };
+        }),
+      }));
+      assert.ok(layout.scrollWidth <= width && layout.scrollHeight <= height &&
+        layout.items.every(item => item.visible && item.top >= 0 && item.bottom <= height), JSON.stringify({ width, height, layout }));
+    }
     for (const width of [320, 360, 390]) {
       await page.setViewportSize({ width, height: 640 });
       const layout = await page.evaluate(() => ({
@@ -137,6 +150,14 @@ const { createServer } = require('node:http');
     assert.ok(await privacyNote.isVisible());
     assert.match(await privacyNote.innerText(), /100% local browser client/);
     assert.ok(await installButton.isVisible());
+    for (const [width, height] of [[867, 380], [1280, 570], [1400, 615], [3840, 2160]]) {
+      await page.setViewportSize({ width, height });
+      const layout = await page.evaluate(() => ({
+        width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight,
+        phoneBottom: document.querySelector('#softphone-shell').getBoundingClientRect().bottom,
+      }));
+      assert.ok(layout.width <= width && layout.height <= height && layout.phoneBottom <= height, JSON.stringify({ width, height, layout }));
+    }
     const progress = page.getByRole('progressbar', { name: 'I2P connection' });
     assert.equal(await progress.getAttribute('aria-valuenow'), '100');
     assert.match(await progress.innerText(), /Connected via I2P/);

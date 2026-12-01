@@ -13,7 +13,11 @@ export function connectionProgress(bar, label, value, routerOnly = false) {
   let lanes = 0;
   function render({ mode, phase, boot, trial, reconnecting, retryInMs, total = 16, ready = 0 }) {
     let text = label.textContent;
-    if (phase === 'start') {
+    if (phase === 'engine-timeout') {
+      text = 'Phone engine did not respond · Reload to retry';
+    } else if (phase === 'engine-error') {
+      text = 'Phone engine failed to start · Reload to retry';
+    } else if (phase === 'start') {
       completed.clear();
       lanes = 0;
       text = 'Starting phone engine';

@@ -126,6 +126,8 @@ export function setCompactStatus(text, tone = 'info') {
 export function setStatusDetail(text, tone = 'info') {
   if (!ui.statusDetail) return;
   setStatus(ui.statusDetail, text, tone);
+  const dialogText = element('status-dialog-text');
+  if (dialogText) dialogText.textContent = text;
 }
 
 export function selectTab(targetTabId) {
@@ -211,6 +213,51 @@ export function buildLaneMatrix() {
     state.laneElements.push({ cell, stateLine, counter, timing, jitter });
   }
   ui.laneMatrix.replaceChildren(fragment);
+  setupConnectionPages();
+}
+
+// Keep diagnostics navigable in a compact viewport without truncating lanes.
+function setupConnectionPages() {
+  const details = document.querySelector('.tech-details');
+  const nav = details.querySelector('.details-pages');
+  const previous = element('details-prev');
+  const next = element('details-next');
+  const label = element('details-page');
+  const identity = element('details-identity');
+  const server = element('details-server');
+  const lanes = details.querySelector('.lane-panel');
+  const summary = details.querySelector('summary');
+  const render = () => {
+    const page = Number(details.dataset.page || 0);
+    identity.hidden = page !== 0;
+    server.hidden = page !== 1;
+    lanes.hidden = page < 2;
+    for (const [index, view] of state.laneElements.entries()) {
+      view.cell.hidden = page < 2 || Math.floor(index / 4) !== page - 2;
+    }
+    label.textContent = page === 0 ? 'Card (1 of 6)' : page === 1 ? 'Connection (2 of 6)' :
+      `Lanes ${(page - 2) * 4}–${(page - 1) * 4 - 1} (${page + 1} of 6)`;
+    previous.disabled = page === 0;
+    next.disabled = page === 5;
+  };
+  if (!details.dataset.paginationReady) {
+    details.dataset.paginationReady = 'true';
+    element('details-hangup').addEventListener('click', () => ui.hangupButton.click());
+    element('caller-hangup').addEventListener('click', () => ui.hangupButton.click());
+    element('status-more').addEventListener('click', () => {
+      element('status-dialog-text').textContent = ui.statusDetail.textContent;
+      element('status-dialog').showModal();
+    });
+    previous.addEventListener('click', () => { details.dataset.page = String(Math.max(0, Number(details.dataset.page) - 1)); render(); });
+    next.addEventListener('click', () => { details.dataset.page = String(Math.min(5, Number(details.dataset.page) + 1)); render(); });
+    details.addEventListener('toggle', () => {
+      summary.textContent = details.open ? 'Back to phone' : 'Connection details';
+      if (details.open) { details.dataset.page = '0'; render(); }
+    });
+  }
+  details.dataset.page = '0';
+  nav.hidden = false;
+  render();
 }
 
 export function renderTelemetry(telemetry) {
@@ -233,9 +280,24 @@ export function renderTelemetry(telemetry) {
   );
 }
 
+let hadActiveCall = false;
+let restoreCallerAfterCall = false;
 export function syncCallControls() {
   const unavailable = ['connecting', 'offline', 'expired'].includes(ui.transportMode?.dataset.mode);
   const inCall = Boolean(state.callId);
+  // Make room for call controls; the user may reopen Caller ID at any time.
+  if (inCall && !hadActiveCall && globalThis.matchMedia?.('(max-width: 640px) and (max-height: 880px)').matches) {
+    const callerSettings = ui.verifiedCallerId?.closest('details');
+    if (callerSettings) {
+      restoreCallerAfterCall = callerSettings.open;
+      callerSettings.open = false;
+    }
+  } else if (!inCall && hadActiveCall && restoreCallerAfterCall) {
+    const callerSettings = ui.verifiedCallerId?.closest('details');
+    if (callerSettings) callerSettings.open = true;
+    restoreCallerAfterCall = false;
+  }
+  hadActiveCall = inCall;
   for (const button of [ui.callButton, ui.echoTestButton, ui.toneTestButton]) {
     if (button) button.disabled = unavailable || inCall;
   }

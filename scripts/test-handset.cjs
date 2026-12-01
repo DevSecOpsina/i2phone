@@ -151,11 +151,72 @@ const { createServer } = require('node:http');
     await page.locator('#tab-dialpad').click();
     assert.ok(await smsNotice.isHidden());
     const shell = page.locator('#softphone-shell');
-    const closedHeight = (await shell.boundingBox()).height;
     const drawer = shell.locator('.tech-details');
     await drawer.locator('summary').click();
-    assert.ok((await shell.boundingBox()).height > closedHeight);
+    await page.waitForFunction(() => document.querySelector('.tech-details summary').textContent === 'Back to phone');
+    assert.ok(await drawer.locator('summary').isVisible());
+    assert.ok(await page.locator('#details-identity').isVisible());
+    await page.locator('#details-next').click();
+    assert.ok(await page.locator('#details-server').isVisible());
+    const seenLanes = [];
+    for (let pageNumber = 0; pageNumber < 4; pageNumber++) {
+      await page.locator('#details-next').click();
+      seenLanes.push(...await page.locator('#lane-matrix .lane:visible').evaluateAll(items => items.map(item => item.id)));
+    }
+    assert.deepEqual(seenLanes, Array.from({ length: 16 }, (_, i) => `lane-${i}`));
+    assert.ok(await page.locator('#details-next').isDisabled());
+    await page.locator('#details-prev').click();
+    assert.match(await page.locator('#details-page').innerText(), /Lanes 8–11/);
+    await page.evaluate(() => {
+      const hangup = document.querySelector('#hangup-button');
+      hangup.disabled = false;
+      hangup.addEventListener('click', () => { window.testDetailsHangup = true; }, { once: true });
+    });
+    await page.locator('#details-hangup').click();
+    assert.equal(await page.evaluate(() => window.testDetailsHangup), true);
     await drawer.locator('summary').click();
+    assert.ok(await page.locator('#tab-dialpad').isVisible());
+    await page.setViewportSize({ width: 320, height: 568 });
+    const longStatus = 'Connection failed. Check your network settings and try again. The remote I2P connection is unavailable.';
+    await page.evaluate(async text => {
+      const view = await import('./handset-view.js');
+      view.state.callId = 'layout-test';
+      view.ui.callStrip.hidden = false;
+      view.setStatusDetail(text);
+      view.syncCallControls();
+    }, longStatus);
+    assert.ok(await page.locator('#hangup-button').isVisible());
+    assert.ok(await page.locator('#hangup-button').isEnabled());
+    assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
+    await page.getByRole('button', { name: 'Show full status' }).focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#status-dialog-text').innerText(), longStatus);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'status-more');
+    await page.locator('.caller-settings summary').click();
+    assert.ok(await page.locator('#caller-hangup').isVisible());
+    await page.locator('#add-caller').click();
+    assert.ok(await page.locator('#new-caller').isVisible());
+    assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
+    await page.evaluate(() => {
+      document.querySelector('#hangup-button').addEventListener('click', event => {
+        window.testCallerHangup = true;
+        event.stopImmediatePropagation();
+      }, { capture: true, once: true });
+    });
+    await page.locator('#caller-hangup').click();
+    assert.equal(await page.evaluate(() => window.testCallerHangup), true);
+    await page.locator('#add-caller').click();
+    await page.locator('.caller-settings summary').click();
+    assert.ok(await page.locator('#hangup-button').isVisible());
+    await page.evaluate(async () => {
+      const view = await import('./handset-view.js');
+      view.state.callId = null;
+      view.ui.callStrip.hidden = true;
+      view.setStatusDetail('');
+      view.syncCallControls();
+    });
+    assert.ok(await page.locator('.caller-settings').evaluate(el => el.open));
     const panel = page.getByRole('region', { name: 'Softphone', exact: true });
     const transport = mode => page.evaluate(mode => window.testPhoneWorker.dispatchEvent(new MessageEvent('message', {
       data: { type: 'transport', mode, label: 'test' },

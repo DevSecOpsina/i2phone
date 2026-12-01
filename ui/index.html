@@ -86,6 +86,7 @@
           <span id="operator-extension" class="operator-badge">Ext 1001</span>
           <p id="call-status" class="status-badge" role="status" aria-live="polite">Connecting...</p>
           <div class="console-actions">
+            <button type="button" id="status-more" class="button button-secondary button-compact" aria-label="Show full status" aria-haspopup="dialog" aria-describedby="status-detail">Status</button>
             <button id="install-app" type="button" class="button install-app" title="Add i2phone from your browser and open it as a standalone app" hidden>Install web app</button>
             <button type="button" id="reconnect-button" aria-label="Reconnect" title="Reconnect" class="button button-secondary button-compact" hidden>Reconnect</button>
             <button type="button" id="lock-profile-button" aria-label="Change card" title="Change card" class="button button-ghost button-compact">Change card</button>
@@ -96,7 +97,14 @@
              aria-label="I2P connection" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
           <span id="network-phase">Starting phone engine</span><span id="network-percent">0%</span>
         </div>
-        <p id="status-detail" class="status-detail" role="status" aria-live="polite"></p>
+        <div class="status-detail-wrap">
+          <p id="status-detail" class="status-detail" role="status" aria-live="polite"></p>
+        </div>
+        <dialog id="status-dialog" aria-labelledby="status-dialog-title" aria-describedby="status-dialog-text">
+          <h2 id="status-dialog-title">Phone status</h2>
+          <p id="status-dialog-text"></p>
+          <form method="dialog"><button class="button" autofocus>Close</button></form>
+        </dialog>
         <div id="call-strip" class="call-strip" role="status" aria-live="polite" hidden>
           <div class="call-strip-info">
             <span id="active-call-target" class="mono">-</span>
@@ -155,6 +163,7 @@
                     </form>
                     <p class="field-help" id="verified-caller-id-help">Choose a caller ID verified by your phone provider.</p>
                   </div>
+                  <button type="button" id="caller-hangup" class="button button-hangup">Hang up</button>
                 </details>
               </div>
               <div class="dial-keys">
@@ -257,8 +266,9 @@
 
         <details class="tech-details">
           <summary>Connection details</summary>
+          <button type="button" id="details-hangup" class="button button-hangup">Hang up</button>
           <div class="tech-grid">
-            <section class="panel" aria-labelledby="identity-title">
+            <section class="panel" id="details-identity" aria-labelledby="identity-title">
               <h3 id="identity-title">Card and identity</h3>
               <dl class="identity-facts">
                 <dt>Card identifier</dt>
@@ -268,7 +278,7 @@
               </dl>
             </section>
 
-            <section class="panel" aria-labelledby="server-title">
+            <section class="panel" id="details-server" aria-labelledby="server-title">
               <h3 id="server-title">Connection</h3>
               <dl class="identity-facts">
                 <dt>Server tunnel pool (card)</dt>
@@ -291,6 +301,11 @@
               <p id="jitter-status" class="status-line" aria-live="polite">Jitter buffer: idle.</p>
             </section>
           </div>
+          <nav class="details-pages" aria-label="Connection detail pages" hidden>
+            <button type="button" id="details-prev" class="button button-secondary button-compact">Previous</button>
+            <span id="details-page" role="status" aria-live="polite"></span>
+            <button type="button" id="details-next" class="button button-secondary button-compact">Next</button>
+          </nav>
         </details>
       </div>
     </section>

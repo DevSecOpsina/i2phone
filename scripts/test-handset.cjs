@@ -374,6 +374,33 @@ const { createServer } = require('node:http');
     await publicPage.waitForFunction(() => document.querySelector('#bootstrap-progress').getAttribute('aria-valuenow') === '100');
     assert.match(await bootstrapBar.innerText(), /I2P tunnels ready/);
     assert.ok(await publicPage.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
+    // A configured bootstrap and its diagnostic notice can coexist. Exercise
+    // wider fallback font metrics, not only the fonts on the developer's host.
+    await publicPage.setViewportSize({ width: 320, height: 568 });
+    await publicPage.evaluate(() => {
+      const notice = document.querySelector('#network-requirements');
+      notice.hidden = false;
+      notice.textContent = 'I2P bootstrap is not configured. Direct Sockets is unavailable here; use a supported installed app.';
+    });
+    for (const font of ['Arial, sans-serif', '"DejaVu Sans", sans-serif', '"Liberation Sans", sans-serif']) {
+      const fontStyle = await publicPage.addStyleTag({ content: `body, body * { font-family: ${font} !important; }` });
+      const layout = await publicPage.evaluate(() => {
+        const card = document.querySelector('#onboarding').getBoundingClientRect();
+        const footer = document.querySelector('.site-footer').getBoundingClientRect();
+        const selectors = ['.site-header .slogan', '.site-header .lead', '#network-requirements', '#bootstrap-progress', '#card-file', '#card-code', '.site-footer'];
+        const visible = selectors.every(selector => {
+          const node = document.querySelector(selector), box = node.getBoundingClientRect();
+          return getComputedStyle(node).display !== 'none' && box.top >= 0 && box.bottom <= innerHeight;
+        });
+        return { height: document.documentElement.scrollHeight, gap: footer.top - card.bottom, visible,
+          header: document.querySelector('.site-header').getBoundingClientRect().height,
+          footer: footer.height };
+      });
+      assert.ok(layout.height <= 568 && layout.gap >= 20 && layout.visible, JSON.stringify({ font, layout }));
+      await fontStyle.evaluate(node => node.remove());
+    }
+    await publicPage.evaluate(() => { document.querySelector('#network-requirements').hidden = true; });
+    await publicPage.setViewportSize({ width: 320, height: 640 });
     await publicPage.locator('#card-code').fill('T1-trial.invalid:' + secret.toString('base64url'));
     await publicPage.getByText('Use the full I2CARD2 code from your trial card.').waitFor();
     await publicPage.locator('#card-file').setInputFiles(path.join(__dirname, '../ui/tests/public-demo-card.txt'));

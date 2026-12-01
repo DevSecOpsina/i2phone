@@ -71,7 +71,12 @@ jobs:
       - name: Build the browser distribution
         env:
           I2PHONE_PUBLIC_BOOTSTRAP_JSON: ${{ vars.I2PHONE_PUBLIC_BOOTSTRAP_JSON }}
-        run: npm run build --prefix ui
+        run: |
+          if [[ -n "$I2PHONE_PUBLIC_BOOTSTRAP_JSON" ]]; then
+            # Ordinary tabs reach the same signed I2P snapshot through Yggdrasil.
+            I2PHONE_PUBLIC_BOOTSTRAP_JSON=$(jq -ce 'if .transport == "raw" then .transport = "ygg" else . end' <<< "$I2PHONE_PUBLIC_BOOTSTRAP_JSON")
+          fi
+          npm run build --prefix ui
 
       - name: Check the handset in Chrome before publishing
         run: |

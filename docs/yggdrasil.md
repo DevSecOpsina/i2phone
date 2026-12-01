@@ -14,6 +14,8 @@ The tab runs a Yggdrasil node and a TCP/IPv6 stack in WebAssembly. A public Yggd
 
 Set `transport` to `ygg` in the public bootstrap. Keep the existing `snapshot_url` and `snapshot_signing_key` (or pinned `snapshot_sha256`). An explicit `ygg_peers` array selects the operator's public WSS peers. Omitting that field uses the [catalog of browser candidates](../ui/ygg-peers.json) at build time. At least one peer must accept the site's browser Origin and complete Yggdrasil peering. The overlay peer and the I2P router may be different nodes. The WSS peer sees the browser's network address and Yggdrasil peering traffic.
 
+The GitHub Pages workflow also selects `ygg` when the shared repository configuration specifies `raw`. Both builds use the same snapshot URL and trust anchor. An explicit Yggdrasil peer list or forwarder configuration passes through the Pages workflow unchanged.
+
 The [directory snapshot](yggdrasil-public-peers.csv) contains all 423 distinct URIs in the [upstream directory at b267a17](https://github.com/yggdrasil-network/public-peers/tree/b267a17b958d792fb9aa1a62b8815ea2dc4576fc). Seven advertise WSS. The [expanded WSS inventory](yggdrasil-wss.csv) records those seven plus six candidates from browser clients, operator sites and published configurations. It also preserves eight retired or retracted entries, including the [operator's WSS correction](https://github.com/yggdrasil-network/public-peers/pull/661). Each row supplies the full URI, its source and its test or archival status.
 
 ### Browser results on December 1, 2026

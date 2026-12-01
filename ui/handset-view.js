@@ -27,7 +27,6 @@ export const ui = {
   verifiedCallerId: element('verified-caller-id'),
   cardId: element('card-id'),
   vaultStatus: element('vault-status'),
-  serverB32: element('server-b32'),
   tunnelPool: element('tunnel-pool'),
   tunnelLength: element('tunnel-length'),
   routerMode: element('router-mode'),

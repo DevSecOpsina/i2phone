@@ -1,7 +1,4 @@
-# Provisioned credentials are local files. CI uses disposable operator identities.
-/usercard-*.txt
-/usercard-*.pin
-/*.crt
-
-/trial-*.txt
-/trial-cards.zip
+# Only disposable demo cards belong in the repository.
+/*
+!/.gitignore
+!/demo/

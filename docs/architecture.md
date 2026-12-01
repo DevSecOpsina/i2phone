@@ -84,7 +84,7 @@ Insert your virtual phone card (`usercard.txt`) or enter card code. A card conta
 
 ### Console layout
 
-The console follows the plain layout of a desktop softphone such as Zoiper 5: the number field and dialpad, the call, hangup, and mute buttons, the call status line, and the required **Your verified phone number*** field. Everything a caller does not need while dialing (the derived `.b32.i2p` address, the card's server tunnel pool and length, router mode, transport mode, the 16-lane matrix, and the jitter counters) is collapsed under **connection details** and can be opened for diagnostics.
+The console follows the plain layout of a desktop softphone such as Zoiper 5: the number field and dialpad, the call, hangup, and mute buttons, the call status line, and the required **Your verified phone number*** field. Everything a caller does not need while dialing (the card's server tunnel pool and length, router mode, transport mode, the 16-lane matrix, and the jitter counters) is collapsed under **connection details** and can be opened for diagnostics.
 
 The card parser verifies `server_b32` when present and rejects non-canonical card codes, so a modified destination cannot silently reroute your calls.
 

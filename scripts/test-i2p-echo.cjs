@@ -21,7 +21,9 @@ async function main() {
             if (data.type === 'playback') window.echoProbe.receivedFrames += data.frames.length;
             if (data.type === 'telemetry') window.echoProbe.lanes = data.activeLanes;
             if (data.type === 'transport') {
-              Object.assign(window.echoProbe, { mode: data.mode, stage: data.boot?.stage ?? '' });
+              const stage = data.boot?.stage;
+              Object.assign(window.echoProbe, { mode: data.mode,
+                stage: ['router', 'session', 'inbound', 'outbound', 'tunnels'].includes(stage) ? stage : '' });
             }
           });
         }
@@ -39,8 +41,7 @@ async function main() {
       previous = stage;
       if (probe.mode === 'live' && probe.lanes === 16) break;
       if (probe.mode === 'loopback') {
-        // Worker errors have already had the transport capability redacted.
-        throw new Error(await page.locator('#status-detail').innerText());
+        throw new Error('I2P connection unavailable.');
       }
       await page.waitForTimeout(1000);
     }

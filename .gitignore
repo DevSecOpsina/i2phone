@@ -11,3 +11,4 @@ __pycache__/
 
 # Local secrets and enrollment material
 *.i2vault
+/test-cards-offline/

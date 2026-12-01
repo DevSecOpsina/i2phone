@@ -171,6 +171,20 @@ const { createServer } = require('node:http');
     await page.reload();
     await page.locator('#tab-audio').click();
     assert.equal(await page.locator('#voice-setting').inputValue(), 'natural');
+    await page.evaluate(() => {
+      const detail = 'private-endpoint.invalid';
+      for (const data of [
+        { type: 'transport', mode: 'connecting', label: detail, boot: { stage: 'router', detail } },
+        { type: 'transport', mode: 'offline', label: detail, reason: detail },
+        { type: 'sms-result', accepted: false, detail },
+        { type: 'error', reason: detail },
+      ]) {
+        window.testPhoneWorker.dispatchEvent(new MessageEvent('message', { data }));
+        if (document.body.textContent.includes(detail) || document.querySelector('#network-progress').getAttribute('aria-valuetext').includes(detail)) {
+          throw new Error('The handset rendered a raw endpoint');
+        }
+      }
+    });
     await page.evaluate(() => window.testPhoneWorker.dispatchEvent(new MessageEvent('message', {
       data: { type: 'transport', mode: 'expired', label: 'Trial finished' },
     })));

@@ -160,7 +160,7 @@ test('first screen has no passwords or profiles and the softphone keeps a clean 
     'call-status', 'status-led', 'reconnect-button', 'call-strip', 'operator-extension', 'target-number',
     'backspace-button', 'recent-calls', 'tab-dialpad', 'tab-history', 'tab-audio', 'speaker-volume',
     'speaker-meter', 'mic-meter', 'mic-select', 'speaker-select', 'test-speaker-button', 'echo-test-button',
-    'tone-test-button', 'server-b32', 'card-id', 'vault-status', 'tunnel-pool', 'tunnel-length', 'router-mode',
+    'tone-test-button', 'card-id', 'vault-status', 'tunnel-pool', 'tunnel-length', 'router-mode',
     'transport-mode', 'lane-matrix', 'lane-summary', 'jitter-status',
   ]) {
     assert.match(html, new RegExp(`id="${id}"`), id);

@@ -34,6 +34,25 @@ import {
 
 const outgoingVoice = voiceChoice(element('voice-choice'), element('voice-setting'));
 
+// Only known, complete messages may reach a status line from a card, gateway or browser.
+const publicErrors = new Set([
+  'Trial card is unavailable', 'Incomplete trial card code', 'Invalid trial card code',
+  'Trial call reached 30 seconds', 'Trial finished.', 'operator busy',
+  'Enter a valid target phone number or extension',
+  'Your verified phone number* is required before dialing',
+  'Your verified phone number* must contain 6 to 15 digits with an optional leading plus',
+  'Voice mask unavailable. Try again or choose a natural voice.',
+  'Microphone processor failed', 'Microphone processor did not start',
+  'DTMF tones are available after the call is answered',
+  'Select a single contact file under 1 MB.',
+  'Enter an international number starting with +.', 'Enter a message of up to 160 characters.',
+  "Textbelt's free quota is exhausted.", 'Out of quota',
+  'SMS status unknown. Check with the recipient before resending.',
+]);
+function publicErrorText(message, fallback) {
+  return publicErrors.has(message) ? message : fallback;
+}
+
 function randomHex(bytes = 16) {
   return bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(bytes)));
 }
@@ -126,7 +145,8 @@ function startWorker(card) {
         renderTelemetry(message);
         break;
       case 'sms-result':
-        if (ui.smsStatus) ui.smsStatus.textContent = message.detail;
+        if (ui.smsStatus) ui.smsStatus.textContent = message.accepted ? 'SMS accepted.' :
+          publicErrorText(message.detail, 'SMS could not be sent.');
         if (ui.smsSend) ui.smsSend.disabled = false;
         if (message.accepted && ui.smsBody?.value === state.pendingSmsBody) ui.smsBody.value = '';
         state.pendingSmsBody = null;
@@ -156,8 +176,7 @@ function startWorker(card) {
         } else if (message.mode === 'loopback' || message.mode === 'offline') {
           if (!state.callId) setCompactStatus(message.reconnecting ? 'Reconnecting...' : 'Offline', 'error');
           setStatusDetail(
-            `${message.reconnecting ? 'Reconnecting to phone network' : 'Offline: no phone network connection'}`
-            + `${message.reason ? ` (${message.reason})` : ''}.`,
+            message.reconnecting ? 'Reconnecting to I2P.' : 'I2P connection unavailable.',
             'error',
           );
         }
@@ -207,7 +226,7 @@ function startWorker(card) {
       }
       case 'call-ended':
         resetCallControls();
-        setStatusDetail(`Call ended: ${message.reason}.`);
+        setStatusDetail(publicErrorText(message.reason, 'Call ended.'));
         break;
       case 'playback':
         stopRingback();
@@ -215,7 +234,7 @@ function startWorker(card) {
         if (state.audioNode) state.audioNode.port.postMessage({ type: 'playback', frames: message.frames });
         break;
       case 'error':
-        setStatusDetail(message.reason, 'error');
+        setStatusDetail(publicErrorText(message.reason, 'Phone request failed.'), 'error');
         break;
       default:
         break;
@@ -228,7 +247,7 @@ function startWorker(card) {
 }
 
 function renderTransport(message) {
-  const label = `${message.label[0].toUpperCase()}${message.label.slice(1)}`;
+  const label = { live: 'I2P', connecting: 'Connecting to I2P', loopback: 'Offline preview', offline: 'Offline', expired: 'Trial finished' }[message.mode] ?? 'I2P';
   ui.transportMode.textContent = label;
   ui.transportMode.dataset.mode = message.mode;
   ui.routerMode.textContent = { live: 'Emissary (WebAssembly)', connecting: 'Starting I2P', loopback: 'Offline preview', offline: 'Disconnected', expired: 'Disconnected' }[message.mode];
@@ -310,7 +329,7 @@ async function togglePopout() {
       ui.popoutButton.setAttribute('aria-label', 'Pop out');
     });
   } catch (error) {
-    setStatusDetail(`Floating window unavailable: ${error.message}`, 'error');
+    setStatusDetail('Floating window unavailable.', 'error');
   }
 }
 
@@ -353,7 +372,7 @@ function showConsole(card, profileName, { savedCallerId = null, savedCallerIds =
   }
   ui.operatorExtension.textContent = `Ext ${card.operatorExtension}`;
   ui.cardId.textContent = card.cardId;
-  ui.serverB32.textContent = card.serverB32;
+  ui.cardCode.value = '';
   ui.tunnelPool.textContent = `${card.inboundQuantity} in / ${card.outboundQuantity} out`;
   ui.tunnelLength.textContent = `${card.tunnelLength} hop${card.tunnelLength === 1 ? '' : 's'}`;
   ui.vaultStatus.textContent = saved ? 'Saved on this device' : 'This tab only';
@@ -391,7 +410,7 @@ async function saveCurrentVerifiedCallerId() {
     if (!isOwner()) return;
     setStatusDetail(saved ? 'Your caller ID was saved on this device.' : 'Your caller ID is kept for this tab only.');
   } catch (error) {
-    setStatusDetail(`Caller ID was not saved: ${error.message}`, 'error');
+    setStatusDetail('Caller ID could not be saved.', 'error');
   }
 }
 
@@ -424,7 +443,7 @@ async function openCard(source) {
     showConsole(card, profileName, { saved, sessionGen: myGen, originCardEpoch: cardEpoch });
   } catch (error) {
     if (state.sessionGen !== myGen) return;
-    setStatus(ui.onboardingStatus, `This card could not be opened: ${error.message}`, 'error');
+    setStatus(ui.onboardingStatus, publicErrorText(error.message, 'This card could not be opened. Check the file or paste the full code.'), 'error');
   }
 }
 
@@ -556,7 +575,7 @@ async function placeCall() {
       ui.verifiedCallerId.focus();
     }
     setCompactStatus('Ready');
-    setStatusDetail(`Call blocked: ${error.message}`, 'error');
+    setStatusDetail(`Call blocked: ${publicErrorText(error.message, 'Could not start the call.')}`, 'error');
     syncCallStrip();
     syncCallControls();
   }
@@ -624,7 +643,7 @@ function wireContactPicker() {
       const text = (await selected.text()).replace(/\r?\n[ \t]/g, '');
       if (session !== state.sessionGen) return;
       useNumbers(Array.from(text.matchAll(/^(?:[\w-]+\.)?TEL(?:;[^:\r\n]*)?:(?:tel:)?([^\r\n]+)/gim), m => m[1]));
-    } catch (error) { if (session === state.sessionGen) setStatusDetail(error.message, 'error'); }
+    } catch (error) { if (session === state.sessionGen) setStatusDetail(publicErrorText(error.message, 'Could not read contact file.'), 'error'); }
   });
 }
 
@@ -671,7 +690,7 @@ function wireEvents() {
       element('add-caller').setAttribute('aria-expanded', 'false');
       ui.verifiedCallerId.focus();
       void saveCurrentVerifiedCallerId();
-    } catch (error) { setStatusDetail(error.message, 'error'); }
+    } catch (error) { setStatusDetail(publicErrorText(error.message, 'Invalid caller ID.'), 'error'); }
   });
   wireContactPicker();
   ui.verifiedCallerId?.addEventListener('change', saveCurrentVerifiedCallerId);
@@ -802,7 +821,7 @@ function wireEvents() {
         await state.audioContext.setSinkId(state.selectedSpeakerId);
         setStatusDetail('Speaker output updated.');
       } catch (error) {
-        setStatusDetail(`Could not switch speaker: ${error.message}`, 'error');
+        setStatusDetail('Could not switch speaker.', 'error');
       }
     }
   });

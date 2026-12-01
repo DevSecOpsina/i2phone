@@ -322,7 +322,7 @@ function startCallRecording() {
     setStatusDetail('Recording started. The file will be downloaded when recording stops.');
     return true;
   } catch (error) {
-    setStatusDetail(`Could not start recording: ${error.message}`, 'error');
+    setStatusDetail('Could not start recording.', 'error');
     return false;
   }
 }

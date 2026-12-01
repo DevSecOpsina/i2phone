@@ -1,6 +1,7 @@
 // Each router milestone, authenticated lane and final REGISTERED reply counts once.
 const milestones = ['router', 'session', 'inbound', 'outbound', 'tunnels'];
 const phaseText = {
+  router: 'Starting I2P router',
   session: 'Starting I2P session',
   inbound: 'Building inbound tunnel',
   outbound: 'Building outbound tunnel',
@@ -22,9 +23,9 @@ export function connectionProgress(bar, label, value) {
       text = 'Checking I2P bootstrap data';
     } else if (boot) {
       if (boot.state === 'done' && milestones.includes(boot.stage)) completed.add(boot.stage);
-      text = boot.stage === 'router' ? boot.detail : (phaseText[boot.stage] ?? boot.detail);
+      text = Object.hasOwn(phaseText, boot.stage) ? phaseText[boot.stage] : 'Connecting to I2P';
       if (boot.state === 'done') {
-        text = { session: 'I2P identity ready', inbound: 'Inbound tunnel ready',
+        text = { router: 'I2P router ready', session: 'I2P identity ready', inbound: 'Inbound tunnel ready',
           outbound: 'Outbound tunnel ready', tunnels: 'Opening I2P streams' }[boot.stage] ?? text;
       }
     } else if (phase === 'lines') {

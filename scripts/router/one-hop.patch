@@ -1,6 +1,9 @@
+diff --git a/src/router.rs b/src/router.rs
+index 652f4a2..de6bf81 100644
 --- a/src/router.rs
 +++ b/src/router.rs
-@@ -36,5 +36,10 @@
+@@ -35,7 +35,12 @@ pub(crate) fn client_config(routers: Vec<Vec<u8>>) -> Config {
+         net_id: Some(2),
          refresh_interval: Some(1),
          metrics: Some(MetricsConfig { port: 0 }),
 -        // Default exploratory pool: 3 inbound + 3 outbound, 2 hops each.
@@ -12,10 +15,19 @@
 +        }),
          // No transit, SAM/I2CP, UDP/SSU2, local IPs or insecure hop selection.
          ..Config::default()
+     }
+diff --git a/upstream/emissary/emissary-core/src/sam/mod.rs b/upstream/emissary/emissary-core/src/sam/mod.rs
+index 00de69c..4d16670 100644
 --- a/upstream/emissary/emissary-core/src/sam/mod.rs
 +++ b/upstream/emissary/emissary-core/src/sam/mod.rs
-@@ -144,2 +144,2 @@
--        pub const INBOUND_HOPS: usize = 3;
--        pub const OUTBOUND_HOPS: usize = 3;
+@@ -141,8 +141,8 @@ pub mod embedded {
+ 
+     impl<R: Runtime> ClientHandle<R> {
+         // Application policy, independent of upstream exploratory defaults.
+-        pub const INBOUND_HOPS: usize = 2;
+-        pub const OUTBOUND_HOPS: usize = 2;
 +        pub const INBOUND_HOPS: usize = 1;
 +        pub const OUTBOUND_HOPS: usize = 1;
+ 
+         pub(crate) fn new(netdb: NetDbHandle, tunnels: TunnelManagerHandle, profiles: ProfileStorage<R>, events: EventHandle<R>) -> Self {
+             Self { netdb, tunnels, profiles, events }

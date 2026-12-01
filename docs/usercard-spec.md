@@ -67,7 +67,7 @@ Blank lines and lines starting with `#` are ignored. Values are trimmed. A card 
 
 ## Public-bootstrap cards
 
-Distributed handset files contain one sealed `I2CARD2-` line. Their payload sets `bootstrap_mode` to `public`, identifies the service by its I2P Destination and omits all four legacy bootstrap fields. Opening a public card requires a handset built with an independent public entry bridge. The deployment script exports all ten handset files on the PBX and downloads the exports. SIP authentication remains on the gateway.
+Distributed handset files contain one sealed `I2CARD2-` line. Their payload sets `bootstrap_mode` to `public`, identifies the service by its I2P Destination and omits all four legacy bootstrap fields. The handset supplies the public bootstrap configuration. A public `snapshot_url` and `snapshot_sha256` select Direct Sockets, optionally with an explicit `"transport": "raw"`. A configuration with a forwarder uses WSS. The deployment script exports all ten handset files on the PBX and downloads the exports. SIP authentication remains on the gateway.
 
 ## Field reference
 
@@ -87,14 +87,16 @@ Distributed handset files contain one sealed `I2CARD2-` line. Their payload sets
 | `i2p_outbound_quantity` | No | Outbound tunnels of the gateway's server tunnel, fixed at `16` |
 | `i2p_tunnel_length` | No | Hops of the gateway's server tunnel, fixed at `1` |
 | `i2p_window_size` | No | I2P stream window of the gateway's server tunnel, fixed at `256` |
-| `forwarder_url` | Yes | WebSocket URL of the NTCP2 bridge (`wss:`, or `ws:` on loopback). The browser router uses it for NTCP2 only |
-| `forwarder_capability` | Yes (core) | 43-character base64url capability token for the NTCP2 bridge |
+| `forwarder_url` | WSS only | WebSocket URL of the NTCP2 bridge (`wss:`, or `ws:` on loopback). Omit for Direct Sockets |
+| `forwarder_capability` | WSS only | 43-character base64url capability token for the NTCP2 bridge. Omit for Direct Sockets |
 | `snapshot_url` | Yes | Bootstrap snapshot download URL (`https:`, or `http:` on loopback) |
 | `snapshot_sha256` | Yes (core) | Hex SHA-256 of the bootstrap snapshot, the router's default pin. A signed renewal may supersede it (see below) |
 
 The `i2p_*` rows are protocol constants. `wasm-core` rejects a card whose values differ from `16`, `16`, `16`, `1`, `256`, and the browser adapter does not hand them to the router. The tunnel pool and tunnel length of the browser router are not card settings: the router build fixes the length at 1 hop (`scripts/router/one-hop.patch`) and keeps the router's default tunnel counts. The console shows these card values under **Server tunnel pool (card)** and **Server tunnel length (card)**; they are not router measurements.
 
-For legacy cards, "Yes" means both card parsers reject a card without the field: the JavaScript parser in `ui/protocol.js` and the Rust core in `wasm-core`. "Yes (core)" means the Rust core rejects the card, while the JavaScript parser tolerates the absence. The JavaScript parser exists for the offline preview and tests. Live mode needs all five of `server_b32` (always derived from the Destination), `forwarder_url`, `forwarder_capability`, `snapshot_url`, and `snapshot_sha256`, and a card that lacks the capability or the digest therefore never leaves the offline preview, which sends nothing. With the compiled core present such a card does not open at all. Gateway-issued cards always carry all of them. The built-in demo card carries reserved `.invalid` endpoints, so its router can never start and it stays in the preview too. The card holds the server Destination and no client Destination: the browser router generates a fresh, memory-only one on every start.
+For a card with its own bootstrap, the browser router needs the derived `server_b32`, `snapshot_url`, and `snapshot_sha256`. When `forwarder_url` is absent, it selects `raw` and connects directly to NTCP2 peers through Direct Sockets. A card that supplies a forwarder URL must also supply its capability to start the router.
+
+The JavaScript card parser accepts raw cards. During import, handsets with the compiled `wasm-core` parser still require both forwarder fields on cards that carry their own bootstrap. These handsets can use Direct Sockets with a public-bootstrap card and a raw deployment configuration. The built-in demo card uses reserved `.invalid` endpoints and stays in offline preview. The browser router generates a fresh, memory-only client Destination on every start.
 
 ## Canonical card code
 

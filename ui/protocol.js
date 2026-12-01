@@ -115,7 +115,6 @@ function normalizeCard(raw) {
     }
     return card;
   }
-  if (!card.forwarderUrl) throw new Error('Virtual phone card is missing forwarder_url');
   if (!card.snapshotUrl) throw new Error('Virtual phone card is missing snapshot_url');
   return card;
 }

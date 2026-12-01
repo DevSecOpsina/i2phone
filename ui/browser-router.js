@@ -1,5 +1,5 @@
 // Browser-hosted I2P router adapter. The router is the Rust/WASM Emissary build
-// (client-only NTCP2 over a WSS entry forwarder); every call lane is an I2P
+// (client-only NTCP2 over Direct Sockets or a WSS entry forwarder); every call lane is an I2P
 // Streaming connection to the Destination on the card. The card's forwarder is
 // the router's NTCP2 bridge only: no I2PHONE/1 byte ever crosses it in clear.
 //
@@ -38,18 +38,20 @@ export class RouterConfigError extends Error {
 }
 
 function parseUrl(value, what) {
+  let url;
   try {
-    const url = new URL(value);
+    url = new URL(value);
     if (url.username || url.password || url.hash) throw new Error('credentials or fragment');
-    return url;
   } catch {
     throw new RouterConfigError(`card ${what} is not a valid URL without credentials or fragment`);
   }
+  if (url.hostname === 'invalid' || url.hostname.endsWith('.invalid')) throw new RouterConfigError('Offline preview card');
+  return url;
 }
 
 // True when the card carries everything the browser router needs.
 export function routerConfigured(card) {
-  return Boolean(card?.serverB32 && card.forwarderUrl && card.forwarderCapability && card.snapshotUrl && card.snapshotSha256);
+  return Boolean(card?.serverB32 && card.snapshotUrl && card.snapshotSha256 && (!card.forwarderUrl || card.forwarderCapability));
 }
 
 // The router configuration, built from the card exactly as the Rust side
@@ -60,21 +62,20 @@ export function routerConfigFromCard(card) {
   if (!(snapshot.protocol === 'https:' || (snapshot.protocol === 'http:' && LOOPBACK_HOSTS.has(snapshot.hostname)))) {
     throw new RouterConfigError('card snapshot_url requires HTTPS or loopback HTTP');
   }
+  if (!SNAPSHOT_SHA256.test(card.snapshotSha256)) throw new RouterConfigError('card snapshot_sha256 must be 64 hex digits');
+  if (!/^[a-z2-7]{52}\.b32\.i2p$/.test(card.serverB32)) throw new RouterConfigError('card server_b32 is not a .b32.i2p address');
+  const config = { snapshot_url: card.snapshotUrl, snapshot_sha256: card.snapshotSha256.toLowerCase() };
+  if (!card.forwarderUrl) return { ...config, transport: 'raw' };
+
   const forwarder = parseUrl(card.forwarderUrl, 'forwarder_url');
-  if ([forwarder, snapshot].some(url => url.hostname === 'invalid' || url.hostname.endsWith('.invalid'))) {
-    throw new RouterConfigError('Offline preview card');
-  }
   if (!(forwarder.protocol === 'wss:' || (forwarder.protocol === 'ws:' && LOOPBACK_HOSTS.has(forwarder.hostname)))) {
     throw new RouterConfigError('card forwarder_url requires wss, or ws on loopback');
   }
-  if (!SNAPSHOT_SHA256.test(card.snapshotSha256)) throw new RouterConfigError('card snapshot_sha256 must be 64 hex digits');
   if (!CAPABILITY.test(card.forwarderCapability)) {
     throw new RouterConfigError('card forwarder_capability must be a 43-character base64url token');
   }
-  if (!/^[a-z2-7]{52}\.b32\.i2p$/.test(card.serverB32)) throw new RouterConfigError('card server_b32 is not a .b32.i2p address');
   return {
-    snapshot_url: card.snapshotUrl,
-    snapshot_sha256: card.snapshotSha256.toLowerCase(),
+    ...config,
     forwarder_url: card.forwarderUrl,
     capability: card.forwarderCapability,
     transport: 'wss',

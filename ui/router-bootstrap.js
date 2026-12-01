@@ -9,16 +9,19 @@ export async function renewedSnapshotDigest(card, fetcher = globalThis.fetch) {
   return await signedSnapshotDigest(card.snapshotUrl, dest.slice(352, 384), fetcher) ?? pin;
 }
 
-// Only the explicitly provisioned independent bridge is public. Reject unknown
-// fields instead of copying arbitrary deployment JSON into a downloadable asset.
+// Reject unknown fields before publishing the deployment's bootstrap configuration.
 export function validatePublicBootstrap(value) {
-  const signed = Object.hasOwn(value ?? {}, 'snapshot_signing_key');
-  const fields = ['forwarder_url', 'snapshot_url', 'capability', signed ? 'snapshot_signing_key' : 'snapshot_sha256'];
+  const raw = !Object.hasOwn(value ?? {}, 'forwarder_url');
+  const signed = !raw && Object.hasOwn(value, 'snapshot_signing_key');
+  const fields = raw ? ['snapshot_url', 'snapshot_sha256']
+    : ['forwarder_url', 'snapshot_url', 'capability', signed ? 'snapshot_signing_key' : 'snapshot_sha256'];
+  if (raw && value?.transport === 'raw') fields.push('transport');
   if (!value || Object.keys(value).length !== fields.length ||
       fields.some(name => typeof value[name] !== 'string' || !Object.hasOwn(value, name))) {
     throw new Error('Invalid public bootstrap fields');
   }
   for (const [name, protocol] of [['forwarder_url', 'wss:'], ['snapshot_url', 'https:']]) {
+    if (raw && name === 'forwarder_url') continue;
     let url;
     try { url = new URL(value[name]); } catch { throw new Error('Invalid public bootstrap URL'); }
     const host = url.hostname.replace(/\.$/, '');
@@ -29,6 +32,7 @@ export function validatePublicBootstrap(value) {
     }
   }
   if (!signed && !/^[0-9a-f]{64}$/i.test(value.snapshot_sha256)) throw new Error('Invalid public snapshot digest');
+  if (raw) return { snapshot_url: value.snapshot_url, snapshot_sha256: value.snapshot_sha256, transport: 'raw' };
   for (const field of signed ? ['capability', 'snapshot_signing_key'] : ['capability']) {
     const token = value[field];
     if (!/^[A-Za-z0-9_-]{43}$/.test(token) || base64urlEncode(base64urlDecode(token)) !== token) {
@@ -45,7 +49,7 @@ export const fullTrialRequired = 'Use the full I2CARD2 code from your trial card
 export function cardBootstrapError(card, config) {
   if (!config) return card.bootstrapMode === 'public' ? missingPublicBootstrap : null;
   if (card.bootstrapMode === 'public') return null;
-  const publicHosts = [config.forwarder_url, config.snapshot_url].map(value => new URL(value).hostname.replace(/\.$/, ''));
+  const publicHosts = [config.forwarder_url, config.snapshot_url].filter(Boolean).map(value => new URL(value).hostname.replace(/\.$/, ''));
   for (const value of [card.forwarderUrl, card.snapshotUrl]) {
     if (!value) continue;
     let url;
@@ -53,11 +57,12 @@ export function cardBootstrapError(card, config) {
     if (publicHosts.includes(url.hostname.replace(/\.$/, ''))) return mixedBootstrap;
     if (url.hostname === 'invalid' || url.hostname.endsWith('.invalid')) return 'Offline preview card';
   }
-  return config.capability === card.forwarderCapability ? mixedBootstrap : null;
+  return config.capability && config.capability === card.forwarderCapability ? mixedBootstrap : null;
 }
 
 export async function publicRouterConfig(publicBootstrap, fetcher) {
   const config = validatePublicBootstrap(publicBootstrap);
+  if (config.transport === 'raw') return { ...config, snapshot_sha256: config.snapshot_sha256.toLowerCase() };
   const digest = config.snapshot_sha256?.toLowerCase() ?? await signedSnapshotDigest(config.snapshot_url, base64urlDecode(config.snapshot_signing_key), fetcher);
   if (!digest) throw new Error('Public I2P snapshot verification failed');
   return { forwarder_url: config.forwarder_url, snapshot_url: config.snapshot_url, capability: config.capability,

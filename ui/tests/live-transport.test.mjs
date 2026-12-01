@@ -548,7 +548,7 @@ test('a card without router endpoints is never sent to the router', async (t) =>
   processMessage(state, { type: 'connect' }, (type, payload) => events.push({ type, payload }));
   assert.equal(gateway.starts, 0);
   assert.equal(events.find((entry) => entry.type === 'connected').payload.transport, 'loopback');
-  assert.equal(routerConfigured({ ...CARD, forwarderUrl: '' }), false);
+  assert.equal(routerConfigured({ ...CARD, forwarderUrl: undefined, forwarderCapability: undefined }), true);
   assert.equal(routerConfigured(CARD), true);
   t.after(() => disconnectLive(state));
 });

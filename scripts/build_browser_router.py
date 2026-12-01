@@ -5,7 +5,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/gluckdev/gipny-i2p.git"
-REVISION = "c0f394293a29496a68a060c4eba379ae0cb98433"
+REVISION = "fafd5b9bcdfb0e3005752d975a786ad32e847be5"
 
 
 def main():

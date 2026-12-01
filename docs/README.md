@@ -19,6 +19,8 @@ Next-generation open-source softphone powered by an I2P router that runs inside 
 
 The 16 lanes are 16 application streams to the card's I2P address (port `0`), not 16 tunnels; the tunnel pool belongs to the router. A WebSocket bridge carries only the router's NTCP2 bytes to allowlisted public NTCP2 peers. If the router cannot start, regular cards offer a local offline preview and trial cards wait for registration. A saved card connects on page load. The progress strip reaches 100% when the gateway confirms registration.
 
+Open the [published handset](https://devsecopsina.github.io/i2phone/) and import your card. The browser keeps each site’s encrypted profile under its own origin, so the new Pages address needs a fresh import.
+
 ## Features
 
 - Virtual phone card onboarding from encrypted `usercard.txt` (`I2PHONE-CARD-V2`), drag and drop, or pasted card text (including a single `I2CARD2-...` or legacy `I2CARD1-...` code).

@@ -67,7 +67,7 @@ The bridge lets the browser router, which cannot open raw TCP, reach public NTCP
 
 The bridge listens on `127.0.0.1:18767` and refuses a non-loopback `--listen`. Only nginx reaches it, through `location = /stream` on `443`. It upgrades a request only when all of these hold:
 
-- `Host` equals `--host` (the deployment domain) and `Origin` equals one of the `--origin` values. `install.sh` allows `https://gluckdev.github.io`, `https://<domain>`, `http://localhost:8000`, and `http://127.0.0.1:8000`. A softphone served from any other origin is refused until you add it to `ALLOWED_ORIGINS` in `install.sh`, which rewrites `/etc/i2phone/forwarder.env` on every run.
+- `Host` equals `--host` (the deployment domain) and `Origin` equals one of the `--origin` values. `install.sh` allows the current Pages origin `https://devsecopsina.github.io`, the previous origin `https://gluckdev.github.io`, `https://<domain>`, `http://localhost:8000`, and `http://127.0.0.1:8000`. A softphone served from any other origin is refused until you add it to `ALLOWED_ORIGINS` in `install.sh`, which rewrites `/etc/i2phone/forwarder.env` on every run.
 - The WebSocket subprotocol is `gipny.ntcp2.v1.<capability>` or `i2phone.ntcp2.v1.<capability>`. The old `i2phone.v1` name is rejected.
 - `?target=<ip:port>` is present and is a line of the allowlist `/etc/i2phone/ntcp2-targets`. There is no default target.
 

@@ -28,7 +28,7 @@ if [[ -f i2phone-forwarder ]]; then chmod 755 i2phone-forwarder; fi
 install -m644 deploy/{i2phone-server,i2phone-forwarder,i2phone-netdb}.service deploy/i2phone-netdb.timer /etc/systemd/system/
 cat > /etc/i2phone/forwarder.env <<CONFIG
 FORWARDER_HOST=$DOMAIN
-ALLOWED_ORIGINS="--origin https://gluckdev.github.io --origin https://$DOMAIN --origin http://localhost:8000 --origin http://127.0.0.1:8000"
+ALLOWED_ORIGINS="--origin https://devsecopsina.github.io --origin https://gluckdev.github.io --origin https://$DOMAIN --origin http://localhost:8000 --origin http://127.0.0.1:8000"
 CONFIG
 systemctl daemon-reload
 systemctl start i2phone-netdb.service

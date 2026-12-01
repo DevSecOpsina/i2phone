@@ -1,0 +1,62 @@
+// Open a provisioned card in a fresh Chromium profile and dial the PBX echo service.
+const { chromium } = require('playwright-core');
+const assert = require('node:assert/strict');
+
+async function main() {
+  const [url, cardFile] = process.argv.slice(2);
+  assert.ok(url && cardFile, 'Usage: node scripts/test-i2p-echo.cjs <site-url> <card-file>');
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+  });
+  try {
+    const page = await browser.newPage({ permissions: ['microphone'], serviceWorkers: 'block' });
+    await page.addInitScript(() => {
+      window.echoProbe = { mode: '', receivedFrames: 0, lanes: 0, stage: '' };
+      const RealWorker = window.Worker;
+      window.Worker = class extends RealWorker {
+        constructor(...args) {
+          super(...args);
+          this.addEventListener('message', ({ data }) => {
+            if (data.type === 'playback') window.echoProbe.receivedFrames += data.frames.length;
+            if (data.type === 'telemetry') window.echoProbe.lanes = data.activeLanes;
+            if (data.type === 'transport') {
+              Object.assign(window.echoProbe, { mode: data.mode, stage: data.boot?.stage ?? '' });
+            }
+          });
+        }
+      };
+    });
+    await page.goto(url);
+    await page.locator('#card-file').setInputFiles(cardFile);
+    await page.locator('#console').waitFor({ timeout: 30000 });
+    let previous = '';
+    const deadline = Date.now() + 9 * 60 * 1000;
+    while (Date.now() < deadline) {
+      const probe = await page.evaluate(() => window.echoProbe);
+      const stage = [probe.mode, probe.stage, await page.locator('#call-status').textContent()].join(' ');
+      if (stage !== previous) console.log(stage);
+      previous = stage;
+      if (probe.mode === 'live' && probe.lanes === 16) break;
+      if (probe.mode === 'loopback') {
+        // Worker errors have already had the transport capability redacted.
+        throw new Error(await page.locator('#status-detail').innerText());
+      }
+      await page.waitForTimeout(1000);
+    }
+    assert.equal(await page.evaluate(() => window.echoProbe.mode), 'live');
+    await page.locator('#tab-audio').click();
+    await page.locator('#echo-test-button').click();
+    await page.waitForFunction(() => window.echoProbe.receivedFrames > 0 &&
+      document.querySelector('#call-status').textContent.startsWith('In Call'), undefined, { timeout: 60000 });
+    const result = await page.evaluate(() => window.echoProbe);
+    assert.equal(result.mode, 'live');
+    assert.equal(result.lanes, 16);
+    await page.locator('#hangup-button').click();
+    await page.waitForFunction(() => document.querySelector('#call-status').textContent === 'Ready');
+    console.log('9196 answered over 16 live I2P streams;', result.receivedFrames, 'audio frames played; call released.');
+  } finally {
+    await browser.close();
+  }
+}
+main().catch(error => { console.error(error.message); process.exitCode = 1; });

@@ -1,0 +1,287 @@
+// Browser-hosted I2P router adapter. The router is the Rust/WASM Emissary build
+// (client-only NTCP2 over a WSS entry forwarder); every call lane is an I2P
+// Streaming connection to the Destination on the card. The card's forwarder is
+// the router's NTCP2 bridge only: no I2PHONE/1 byte ever crosses it in clear.
+//
+// Expected WASM surface (wasm-bindgen --target web):
+//   start_phone_network(config_json: string, on_event: (json: string) => void): Promise<BrowserNetwork>
+//   BrowserNetwork  { destination(): string, connect(address: string, port: number): Promise<BrowserStream>, close(), free() }
+//   BrowserStream   { read_frame(): Promise<Uint8Array>, write_frame(bytes: Uint8Array): Promise<void>, close(), free() }
+// read_frame/write_frame carry one u32-length-prefixed frame each, with the
+// prefix stripped on the wire side of this API. StreamLane re-adds and checks it,
+// so the lane the transport sees is exactly the I2PHONE/1 byte stream.
+
+import { renewedSnapshotDigest } from './router-bootstrap.js';
+import { readU32be } from './encoding.js';
+
+export const ROUTER_MODULE_PATH = './router-pkg/i2phone_router.js';
+// Streaming TO_PORT. The server tunnel is `inport = 0`; override with deps.streamPort.
+export const STREAM_PORT = 0;
+// The router's own startup deadline is 300 s; the JS guard fires a little later.
+export const ROUTER_START_TIMEOUT_MS = 330000;
+// Matches CONNECT_DEADLINE_MS inside the router.
+export const LANE_CONNECT_TIMEOUT_MS = 90000;
+
+const CAPABILITY = /^[A-Za-z0-9_-]{43}$/;
+const SNAPSHOT_SHA256 = /^[0-9a-fA-F]{64}$/;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+// Router failures after which the whole router must be started again.
+const ROUTER_FATAL = /router stopped|network closed|profile locked/i;
+
+export class RouterConfigError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'RouterConfigError';
+    // Retrying cannot fix a card the router refuses.
+    this.permanent = true;
+  }
+}
+
+function parseUrl(value, what) {
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || url.hash) throw new Error('credentials or fragment');
+    return url;
+  } catch {
+    throw new RouterConfigError(`card ${what} is not a valid URL without credentials or fragment`);
+  }
+}
+
+// True when the card carries everything the browser router needs.
+export function routerConfigured(card) {
+  return Boolean(card?.serverB32 && card.forwarderUrl && card.forwarderCapability && card.snapshotUrl && card.snapshotSha256);
+}
+
+// The router configuration, built from the card exactly as the Rust side
+// validates it. It holds the forwarder capability: keep it inside the worker.
+export function routerConfigFromCard(card) {
+  if (!routerConfigured(card)) throw new RouterConfigError('Card has no browser router endpoints');
+  const snapshot = parseUrl(card.snapshotUrl, 'snapshot_url');
+  if (!(snapshot.protocol === 'https:' || (snapshot.protocol === 'http:' && LOOPBACK_HOSTS.has(snapshot.hostname)))) {
+    throw new RouterConfigError('card snapshot_url requires HTTPS or loopback HTTP');
+  }
+  const forwarder = parseUrl(card.forwarderUrl, 'forwarder_url');
+  if ([forwarder, snapshot].some(url => url.hostname === 'invalid' || url.hostname.endsWith('.invalid'))) {
+    throw new RouterConfigError('Offline preview card');
+  }
+  if (!(forwarder.protocol === 'wss:' || (forwarder.protocol === 'ws:' && LOOPBACK_HOSTS.has(forwarder.hostname)))) {
+    throw new RouterConfigError('card forwarder_url requires wss, or ws on loopback');
+  }
+  if (!SNAPSHOT_SHA256.test(card.snapshotSha256)) throw new RouterConfigError('card snapshot_sha256 must be 64 hex digits');
+  if (!CAPABILITY.test(card.forwarderCapability)) {
+    throw new RouterConfigError('card forwarder_capability must be a 43-character base64url token');
+  }
+  if (!/^[a-z2-7]{52}\.b32\.i2p$/.test(card.serverB32)) throw new RouterConfigError('card server_b32 is not a .b32.i2p address');
+  return {
+    snapshot_url: card.snapshotUrl,
+    snapshot_sha256: card.snapshotSha256.toLowerCase(),
+    forwarder_url: card.forwarderUrl,
+    capability: card.forwarderCapability,
+    transport: 'wss',
+  };
+}
+
+// The router lives in its own wasm-pack package, or is linked into the core
+// package. wasm-bindgen reports Rust errors as plain strings.
+export async function loadBrowserRouterModule(core, path = ROUTER_MODULE_PATH) {
+  if (typeof core?.start_phone_network === 'function') return core;
+  let module;
+  try {
+    module = await import(/* @vite-ignore */ path);
+    const initialize = module.default ?? module.init;
+    if (typeof initialize === 'function') await initialize();
+  } catch (error) {
+    throw new Error(`Browser I2P router package could not be loaded (${path}): ${asError(error).message}`);
+  }
+  if (typeof module.start_phone_network !== 'function') throw new Error('Browser router module has no start_phone_network export');
+  return module;
+}
+
+const asError = (error) => (error instanceof Error ? error : new Error(String(error)));
+
+function redact(message, secret) {
+  return secret ? String(message).split(secret).join('[REDACTED]') : String(message);
+}
+
+function withTimeout(promise, ms, message, onLate) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer)).catch((error) => {
+    // A result that arrives after the deadline must not leak a stream or router.
+    if (onLate) promise.then(onLate, () => {});
+    throw error;
+  });
+}
+
+function releaseStream(stream) {
+  try {
+    stream.close();
+  } catch {
+    // Already closed.
+  }
+  try {
+    stream.free?.();
+  } catch {
+    // Freed with its wrapper.
+  }
+}
+
+// One I2P Streaming connection as an ordered I2PHONE/1 byte stream. read()
+// resolves with one complete length-prefixed frame and rejects when the stream
+// ends; write() takes complete frames and keeps them in call order.
+export class StreamLane {
+  constructor(stream, { onFailure = () => {}, onClose = () => {} } = {}) {
+    this.stream = stream;
+    this.onFailure = onFailure;
+    this.onClose = onClose;
+    this.tail = Promise.resolve();
+    this.closed = false;
+  }
+
+  async read() {
+    if (this.closed) throw new Error('stream closed');
+    let payload;
+    try {
+      payload = await this.stream.read_frame();
+    } catch (error) {
+      throw this.fail(error);
+    }
+    if (payload.byteLength === 0 || payload.byteLength > 16384) throw this.fail('Invalid I2PHONE/1 frame length');
+    const bytes = new Uint8Array(payload.byteLength + 4);
+    new DataView(bytes.buffer).setUint32(0, payload.byteLength);
+    bytes.set(new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength), 4);
+    return bytes;
+  }
+
+  write(frame) {
+    if (this.closed) return Promise.reject(new Error('stream closed'));
+    const bytes = new Uint8Array(frame.buffer, frame.byteOffset, frame.byteLength);
+    if (bytes.length <= 4 || readU32be(bytes, 0) !== bytes.length - 4) {
+      return Promise.reject(new Error('lane frame is not a complete length-prefixed frame'));
+    }
+    // The router writes its own length prefix; the payload is copied before the caller reuses the buffer.
+    const payload = bytes.slice(4);
+    const written = this.tail.then(() => {
+      if (this.closed) throw new Error('stream closed');
+      return this.stream.write_frame(payload);
+    }).catch((error) => {
+      throw this.fail(error);
+    });
+    this.tail = written.catch(() => {});
+    return written;
+  }
+
+  fail(error) {
+    const wrapped = asError(error);
+    this.onFailure(wrapped);
+    return wrapped;
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.onClose(this);
+    releaseStream(this.stream);
+  }
+}
+
+export class BrowserI2PRouter {
+  constructor(network, secret = '') {
+    this.network = network;
+    this.secret = secret;
+    this.closed = false;
+    this.failure = null;
+    this.lanes = new Set();
+  }
+
+  // Boots the router and builds the application tunnels. Takes minutes on a
+  // cold start; onBoot receives the router's {stage, state, detail} events.
+  static async start({ module, card, onBoot = () => {}, timeoutMs = ROUTER_START_TIMEOUT_MS }) {
+    const config = routerConfigFromCard(card);
+    config.snapshot_sha256 = await renewedSnapshotDigest(card);
+    const secret = config.capability;
+    const onEvent = (json) => {
+      try {
+        const event = JSON.parse(json);
+        onBoot({ stage: String(event.stage), state: String(event.state), detail: redact(event.detail ?? '', secret) });
+      } catch {
+        // A malformed boot event is only progress information.
+      }
+    };
+    let starting;
+    try {
+      starting = Promise.resolve(module.start_phone_network(JSON.stringify(config), onEvent));
+    } catch (error) {
+      throw new Error(`I2P router could not start: ${redact(asError(error).message, secret)}`);
+    }
+    let network;
+    try {
+      network = await withTimeout(starting, timeoutMs, 'I2P router startup timed out', (late) => {
+        try {
+          late.close();
+        } catch {
+          // Already stopped.
+        }
+      });
+    } catch (error) {
+      throw new Error(`I2P router could not start: ${redact(asError(error).message, secret)}`);
+    }
+    return new BrowserI2PRouter(network, secret);
+  }
+
+  get destination() {
+    return this.network.destination();
+  }
+
+  // One Streaming lane to address:port. A rejected or late connect holds no stream.
+  async connect(address, port = STREAM_PORT, timeoutMs = LANE_CONNECT_TIMEOUT_MS) {
+    if (this.closed) throw new Error('network closed');
+    let stream;
+    try {
+      stream = await withTimeout(
+        Promise.resolve(this.network.connect(address, port)),
+        timeoutMs,
+        `I2P stream connect timed out after ${Math.round(timeoutMs / 1000)} s`,
+        releaseStream,
+      );
+    } catch (error) {
+      throw this.note(error);
+    }
+    if (this.closed) {
+      releaseStream(stream);
+      throw new Error('network closed');
+    }
+    const lane = new StreamLane(stream, {
+      onFailure: (error) => this.note(error),
+      onClose: (closed) => this.lanes.delete(closed),
+    });
+    this.lanes.add(lane);
+    return lane;
+  }
+
+  // Records a failure that only a fresh router can recover from.
+  note(error) {
+    const wrapped = new Error(redact(asError(error).message, this.secret));
+    if (ROUTER_FATAL.test(wrapped.message) && !this.closed) this.failure = wrapped.message;
+    return wrapped;
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    for (const lane of [...this.lanes]) lane.close();
+    try {
+      this.network.close();
+    } catch {
+      // Already stopped.
+    }
+    try {
+      this.network.free?.();
+    } catch {
+      // Freed with its wrapper.
+    }
+  }
+}

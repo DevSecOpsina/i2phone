@@ -78,15 +78,19 @@ Blank lines and lines starting with `#` are ignored. Values are trimmed. A card 
 | `client_ed25519_seed_hex` | Yes | 32-byte private seed in hex |
 | `client_ed25519_pubkey_hex` | Yes | 32-byte public key in hex |
 | `sip_password` | No | Operator password used by the server bridge |
-| `i2p_lanes` | No | Active parallel lanes, default `16` |
-| `i2p_inbound_quantity` | No | Inbound tunnel count, default `16` |
-| `i2p_outbound_quantity` | No | Outbound tunnel count, default `16` |
-| `i2p_tunnel_length` | No | Tunnel hops, default `1` |
-| `i2p_window_size` | No | I2P stream window, default `256` |
-| `forwarder_url` | No | WebSocket URL of the NTCP2 entry forwarder |
-| `forwarder_capability` | No | 43-character base64url capability token |
-| `snapshot_url` | No | Router snapshot download URL |
-| `snapshot_sha256` | No | Hex SHA-256 of the router snapshot |
+| `i2p_lanes` | No | Application streams, fixed at `16`: the number of I2P Streaming connections opened to the card Destination, each to port `0`. This is not a tunnel count |
+| `i2p_inbound_quantity` | No | Inbound tunnels of the gateway's server tunnel, fixed at `16` |
+| `i2p_outbound_quantity` | No | Outbound tunnels of the gateway's server tunnel, fixed at `16` |
+| `i2p_tunnel_length` | No | Hops of the gateway's server tunnel, fixed at `1` |
+| `i2p_window_size` | No | I2P stream window of the gateway's server tunnel, fixed at `256` |
+| `forwarder_url` | Yes | WebSocket URL of the NTCP2 bridge (`wss:`, or `ws:` on loopback). The browser router uses it for NTCP2 only |
+| `forwarder_capability` | Yes (core) | 43-character base64url capability token for the NTCP2 bridge |
+| `snapshot_url` | Yes | Bootstrap snapshot download URL (`https:`, or `http:` on loopback) |
+| `snapshot_sha256` | Yes (core) | Hex SHA-256 of the bootstrap snapshot, the router's default pin. A signed renewal may supersede it (see below) |
+
+The `i2p_*` rows are protocol constants. `wasm-core` rejects a card whose values differ from `16`, `16`, `16`, `1`, `256`, and the browser adapter does not hand them to the router. The tunnel pool and tunnel length of the browser router are not card settings: the router build fixes the length at 1 hop (`scripts/router/one-hop.patch`) and keeps the router's default tunnel counts. The console shows these card values under **Server tunnel pool (card)** and **Server tunnel length (card)**; they are not router measurements.
+
+"Yes" means both card parsers reject a card without the field: the JavaScript parser in `ui/protocol.js` and the Rust core in `wasm-core`. "Yes (core)" means the Rust core rejects the card, while the JavaScript parser tolerates the absence. The JavaScript parser exists for the offline preview and tests. Live mode needs all five of `server_b32` (always derived from the Destination), `forwarder_url`, `forwarder_capability`, `snapshot_url`, and `snapshot_sha256`, and a card that lacks the capability or the digest therefore never leaves the offline preview, which sends nothing. With the compiled core present such a card does not open at all. Gateway-issued cards always carry all of them. The built-in demo card carries reserved `.invalid` endpoints, so its router can never start and it stays in the preview too. The card holds the server Destination and no client Destination: the browser router generates a fresh, memory-only one on every start.
 
 ## Canonical card code
 
@@ -107,6 +111,10 @@ Canonical JSON uses snake_case keys, lexicographically sorted object keys, no in
 5. If `server_b32` is present, compare it with the computed value and reject tampered cards.
 
 The browser implementation lives in `ui/protocol.js`; the server generator lives in `server/cardgen.py`. Both must produce identical output for the same card.
+
+## Snapshot pin and signed renewal
+
+The router starts from a snapshot of public RouterInfos and checks the archive's SHA-256 before using it. Public RouterInfos expire, so the digest in an old card goes stale while the card itself stays valid. For that reason the gateway also publishes a sidecar next to the snapshot, `snapshot.tar.gz.json`, with a new digest, an issue time, and an Ed25519 signature made with the server Destination's key. The browser verifies it with the key inside the card's Destination bytes and then uses the new digest. If the sidecar is missing, too old, malformed, or fails verification, the browser uses the card's `snapshot_sha256`. The exact format is in [protocol/spec.md](../protocol/spec.md), section 2.3.
 
 ## Demo card
 

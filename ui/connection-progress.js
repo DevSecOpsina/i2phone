@@ -1,0 +1,47 @@
+// Each router milestone, authenticated lane and final REGISTERED reply counts once.
+const milestones = ['router', 'session', 'inbound', 'outbound', 'tunnels'];
+const phaseText = {
+  session: 'Starting I2P session',
+  inbound: 'Building inbound tunnel',
+  outbound: 'Building outbound tunnel',
+  tunnels: 'Preparing phone destination',
+};
+
+export function connectionProgress(bar, label, value) {
+  const completed = new Set();
+  let lanes = 0;
+  function render({ mode, phase, boot, total = 16, ready = 0 }) {
+    let text = label.textContent;
+    if (phase === 'start') {
+      completed.clear();
+      lanes = 0;
+      text = 'Loading I2P router';
+    } else if (boot) {
+      if (boot.state === 'done' && milestones.includes(boot.stage)) completed.add(boot.stage);
+      text = boot.stage === 'router' ? boot.detail : (phaseText[boot.stage] ?? boot.detail);
+      if (boot.state === 'done') {
+        text = { session: 'I2P identity ready', inbound: 'Inbound tunnel ready',
+          outbound: 'Outbound tunnel ready', tunnels: 'Opening I2P streams' }[boot.stage] ?? text;
+      }
+    } else if (phase === 'lines') {
+      for (const stage of milestones) completed.add(stage);
+      lanes = Math.min(total, Math.max(0, ready));
+      text = lanes === total ? 'Registering phone' : `Authenticating lines · ${lanes}/${total}`;
+    } else if (mode === 'loopback') {
+      completed.clear();
+      lanes = 0;
+      text = 'I2P disconnected';
+    } else if (mode === 'live') {
+      text = 'Connected via I2P';
+    }
+    const percent = mode === 'live' ? 100 : Math.round(100 * (completed.size + lanes) / (milestones.length + total + 1));
+    bar.style.setProperty('--completed', `${percent}%`);
+    bar.setAttribute('aria-valuenow', String(percent));
+    bar.setAttribute('aria-valuetext', `${text}, ${percent}%`);
+    bar.dataset.mode = mode;
+    label.textContent = text;
+    value.textContent = `${percent}%`;
+  }
+  render({ mode: 'connecting', phase: 'start' });
+  return render;
+}

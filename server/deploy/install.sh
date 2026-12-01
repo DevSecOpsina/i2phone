@@ -25,12 +25,14 @@ if [[ -f i2phone-forwarder.new ]]; then
     rm -f i2phone-forwarder.new
 fi
 if [[ -f i2phone-forwarder ]]; then chmod 755 i2phone-forwarder; fi
-install -m644 deploy/{i2phone-server,i2phone-forwarder}.service /etc/systemd/system/
+install -m644 deploy/{i2phone-server,i2phone-forwarder,i2phone-netdb}.service deploy/i2phone-netdb.timer /etc/systemd/system/
 cat > /etc/i2phone/forwarder.env <<CONFIG
 FORWARDER_HOST=$DOMAIN
 ALLOWED_ORIGINS="--origin https://gluckdev.github.io --origin https://$DOMAIN --origin http://localhost:8000 --origin http://127.0.0.1:8000"
 CONFIG
 systemctl daemon-reload
+systemctl start i2phone-netdb.service
+systemctl enable --now i2phone-netdb.timer
 systemctl enable i2phone-server i2phone-forwarder nginx
 systemctl reset-failed i2phone-forwarder 2>/dev/null || true
 systemctl restart i2phone-server i2phone-forwarder

@@ -5,7 +5,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
-import { DEMO_CARD, DEMO_CARD_CODE } from '../demo-card.js';
+import {
+  routerConfigured,
+} from '../browser-router.js';
 import { hexToBytes } from '../encoding.js';
 import {
   FrameReader, muLawToFloat, payloadBytes, TRANSPORT_LIVE, TRANSPORT_LOOPBACK,
@@ -15,8 +17,22 @@ import { createWorkerState, disconnectLive, laneTelemetry, processMessage } from
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PKG = join(REPO_ROOT, 'wasm-core', 'pkg');
-const CARD = { ...DEMO_CARD, cardCode: DEMO_CARD_CODE };
+import { CARD } from './router-test-card.mjs';
 const tick = () => new Promise((done) => setImmediate(done));
+
+// Call data must never use a WebSocket: the card's forwarder carries only the
+// router's own NTCP2 bytes, and that WebSocket lives inside the WASM router.
+const webSocketAttempts = [];
+Object.defineProperty(globalThis, 'WebSocket', {
+  configurable: true,
+  writable: true,
+  value: class {
+    constructor(...args) {
+      webSocketAttempts.push(args);
+      throw new Error('the card WebSocket must not carry call data');
+    }
+  },
+});
 
 async function until(condition, what, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
@@ -54,61 +70,101 @@ function frame(kind, message) {
   return Buffer.concat([header, body]);
 }
 
-// In-memory stand-in for the forwarder plus gateway. It verifies the Ed25519
-// AUTH transcript exactly like server/i2phone_server.py and echoes audio once
-// per sequence, mirrored on a second lane when the INVITE negotiated it.
+// In-memory stand-in for the I2P side: a browser router module with the WASM
+// API of the real router (start_phone_network, connect, read_frame, write_frame),
+// and the gateway behind its streams. The gateway verifies the Ed25519 AUTH
+// transcript exactly like server/i2phone_server.py and echoes audio once per
+// sequence, mirrored on a second lane when the INVITE negotiated it. Like the
+// router, it admits at most 16 concurrent streams.
 function createGateway(card, script = {}) {
   const publicKey = createPublicKey({
     key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(hexToBytes(card.clientPubkeyHex)).toString('base64url') },
     format: 'jwk',
   });
   const gateway = {
-    sockets: [], auths: [], controls: [], pings: [], audio: [], lanes: new Map(), protocols: new Set(),
+    streams: [], connects: [], configs: [], boot: [], networks: [], starts: 0, active: 0,
+    auths: [], controls: [], pings: [], audio: [], lanes: new Map(),
     script: { earlyMedia: false, autoAnswer: true, echo: true, failFirst: new Set(), ...script },
     redundant: false,
     echoed: new Set(),
-    opened: new Map(),
-    // Deliver raw data to the client on one lane, exactly as given.
-    deliver(laneId, data) {
-      const socket = gateway.lanes.get(laneId);
-      setImmediate(() => socket.onmessage?.({ data }));
+    // Holds back write completion on every stream: nothing leaves the lane.
+    stalled: false,
+    held: [],
+    // Deliver one length-prefixed frame to the client on one lane. The payload
+    // is a view into a larger buffer, as wasm-bindgen may hand it out.
+    deliver(laneId, wire) {
+      const padded = new Uint8Array(wire.length + 6).fill(0xee);
+      padded.set(wire, 3);
+      const view = padded.subarray(3 + 4, 3 + wire.length);
+      setImmediate(() => gateway.lanes.get(laneId).push({ payload: view }));
     },
     control(type, fields = {}) {
       gateway.lanes.get(0).reply(frame('\x01', { type, ...fields }));
     },
+    // The stream ends under the client: its pending read fails.
+    drop(laneId, reason = 'lane stream closed') {
+      gateway.lanes.get(laneId).push({ error: new Error(reason) });
+    },
+    release() {
+      gateway.stalled = false;
+      for (const done of gateway.held.splice(0)) done();
+    },
   };
 
-  class GatewaySocket {
-    constructor(url, protocols) {
-      this.url = url;
-      this.readyState = 0;
-      this.bufferedAmount = 0;
+  class GatewayStream {
+    constructor() {
+      this.queue = [];
+      this.waiting = null;
+      this.closed = false;
       this.reader = new FrameReader();
       this.laneId = null;
-      gateway.protocols.add(protocols[0]);
-      const index = gateway.sockets.push(this) - 1;
-      const attempt = (gateway.opened.get(index % 16) ?? 0) + 1;
-      if (index < 16) gateway.opened.set(index, attempt);
-      setImmediate(() => {
-        // Scripted transient failure of the first connection of a lane.
-        if (index < 16 && gateway.script.failFirst.has(index)) {
-          this.readyState = 3;
-          this.onerror?.();
-          this.onclose?.();
-          return;
-        }
-        this.readyState = 1;
-        this.onopen?.();
+    }
+
+    push(item) {
+      if (this.waiting) {
+        const { resolve, reject } = this.waiting;
+        this.waiting = null;
+        if (item.error) reject(item.error);
+        else resolve(item.payload);
+      } else {
+        this.queue.push(item);
+      }
+    }
+
+    read_frame() {
+      if (this.closed) return Promise.reject('stream closed');
+      return new Promise((resolve, reject) => {
+        const item = this.queue.shift();
+        if (!item) this.waiting = { resolve, reject };
+        else if (item.error) reject(item.error);
+        else resolve(item.payload);
       });
     }
 
-    // Split every reply so the client must reassemble the byte stream.
+    write_frame(payload) {
+      if (this.closed) return Promise.reject('stream closed');
+      const wire = Buffer.alloc(4 + payload.length);
+      wire.writeUInt32BE(payload.length);
+      wire.set(payload, 4);
+      const done = Promise.resolve().then(() => this.send(wire));
+      if (!gateway.stalled) return done;
+      return new Promise((resolve) => gateway.held.push(() => resolve(done)));
+    }
+
+    close() {
+      if (this.closed) return;
+      this.closed = true;
+      gateway.active -= 1;
+      this.waiting?.reject('stream closed');
+      this.waiting = null;
+    }
+
+    free() {}
+
+    // Replies go out as whole frames; the router strips their length prefix.
     reply(bytes) {
-      const cut = Math.min(3, bytes.length);
-      for (const part of [bytes.subarray(0, cut), bytes.subarray(cut)]) {
-        const copy = new Uint8Array(part).buffer;
-        setImmediate(() => this.onmessage?.({ data: copy }));
-      }
+      const payload = new Uint8Array(bytes).subarray(4);
+      setImmediate(() => this.push({ payload }));
     }
 
     send(data) {
@@ -161,14 +217,63 @@ function createGateway(card, script = {}) {
       }
     }
 
-    close() {
-      this.readyState = 3;
-    }
   }
 
-  gateway.WebSocketClass = GatewaySocket;
+  class GatewayNetwork {
+    constructor() {
+      this.closed = false;
+    }
+
+    destination() {
+      return 'fake-client-destination';
+    }
+
+    connect(address, port) {
+      const index = gateway.connects.push({ address, port }) - 1;
+      if (gateway.active >= 16) return Promise.reject('concurrent stream limit reached (max 16)');
+      gateway.active += 1;
+      return new Promise((resolve, reject) => setImmediate(() => {
+        // Scripted transient failure of the first connection of a lane.
+        if (gateway.script.connectFails || (index < 16 && gateway.script.failFirst.has(index))) {
+          gateway.active -= 1;
+          reject('connect failed: stream refused');
+          return;
+        }
+        const stream = new GatewayStream();
+        gateway.streams.push(stream);
+        resolve(stream);
+      }));
+    }
+
+    close() {
+      this.closed = true;
+      for (const stream of gateway.streams) stream.close();
+    }
+
+    free() {}
+  }
+
+  // What wasm-bindgen exports: the router boots, reports progress, and hands out the network.
+  gateway.routerModule = {
+    start_phone_network(configJson, onEvent) {
+      gateway.starts += 1;
+      gateway.configs.push(JSON.parse(configJson));
+      if (gateway.script.routerFails) return Promise.reject('RouterBuilder failed: no peers');
+      for (const [stage, state, detail] of [['router', 'active', 'Fetching NetDb bootstrap snapshot'],
+        ['tunnels', 'done', `Application destination ready for ${CARD.forwarderCapability}`]]) {
+        gateway.boot.push({ stage, state });
+        onEvent(JSON.stringify({ stage, state, detail }));
+      }
+      const network = new GatewayNetwork();
+      gateway.networks.push(network);
+      return Promise.resolve(network);
+    },
+  };
   return gateway;
 }
+
+// Streams of the gateway that are still open.
+const openStreams = (gateway) => gateway.streams.filter((stream) => !stream.closed);
 
 test('frame reader reassembles split and coalesced lane frames', () => {
   const reader = new FrameReader();
@@ -191,19 +296,36 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
   const emit = (type, payload) => emitted.push({ type, payload });
   const of = (type) => emitted.filter((entry) => entry.type === type);
   const state = createWorkerState(CARD, 'c'.repeat(32), {
-    live: true, deps: { wasm, WebSocketClass: gateway.WebSocketClass },
+    live: true, deps: { wasm, routerModule: gateway.routerModule },
   });
   t.after(() => disconnectLive(state));
 
   processMessage(state, { type: 'connect' }, emit);
   assert.equal(await state.connecting, true);
 
-  assert.deepEqual(of('transport').map((entry) => entry.payload.mode), [...Array(17).fill('connecting'), 'live']);
+  // Router boot events and the 16 lane acknowledgements are progress; the last event is "live".
+  const modes = of('transport').map((entry) => entry.payload.mode);
+  assert.equal(modes.at(-1), 'live');
+  assert.ok(modes.slice(0, -1).every((mode) => mode === 'connecting'));
+  assert.deepEqual(of('transport').filter((entry) => entry.payload.boot).map((entry) => entry.payload.boot.stage),
+    ['router', 'tunnels']);
   assert.equal(of('transport').at(-1).payload.label, TRANSPORT_LIVE);
   assert.equal(of('auth-frame').length, 0, 'placeholder AUTH frames must not be produced in live mode');
-  assert.deepEqual([...gateway.protocols], [`i2phone.v1.${CARD.forwarderCapability}`]);
-  assert.equal(gateway.sockets.length, 16);
-  assert.equal(gateway.sockets[0].url, CARD.forwarderUrl);
+  // The capability reaches the router, and nothing the UI can see.
+  assert.deepEqual(gateway.configs, [{
+    snapshot_url: CARD.snapshotUrl,
+    snapshot_sha256: CARD.snapshotSha256.toLowerCase(),
+    forwarder_url: CARD.forwarderUrl,
+    capability: CARD.forwarderCapability,
+    transport: 'wss',
+  }]);
+  assert.ok(!JSON.stringify(emitted).includes(CARD.forwarderCapability), 'the forwarder capability must stay in the worker');
+  assert.equal(gateway.starts, 1);
+  // One I2P Streaming lane per lane id, all to the Destination on the card.
+  assert.equal(gateway.connects.length, 16);
+  assert.ok(gateway.connects.every((connect) => connect.address === CARD.serverB32 && connect.port === 0));
+  assert.equal(openStreams(gateway).length, 16);
+  assert.deepEqual(webSocketAttempts, [], 'no call lane may use a WebSocket');
   assert.deepEqual(gateway.auths.map((auth) => auth.lane_id).sort((a, b) => a - b), [...Array(16).keys()]);
   for (const auth of gateway.auths) {
     assert.equal(auth.valid, true, `lane ${auth.lane_id} must carry a valid Ed25519 signature`);
@@ -227,6 +349,7 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
 
   const invite = buildInvite({ callId: 'call-live-1', targetNumber: '049301234567', verifiedCallerId: '+15550100000' });
   processMessage(state, { type: 'invite', payload: invite }, emit);
+  await tick();
   assert.deepEqual(gateway.controls[1], {
     laneId: 0,
     message: {
@@ -241,12 +364,14 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
 
   const payload = new Uint8Array(160).fill(0x9c);
   for (let seq = 0; seq < 48; seq += 1) processMessage(state, { type: 'audio', payload }, emit);
+  await tick();
   // Every frame leaves twice: on its lane and mirrored eight lanes away.
   assert.equal(gateway.audio.length, 96);
   for (let seq = 0; seq < 48; seq += 1) {
-    const [primary, secondary] = gateway.audio.slice(seq * 2, seq * 2 + 2);
-    assert.deepEqual([primary.laneId, secondary.laneId], [seq % 16, (seq % 16 + 8) % 16]);
-    for (const { laneId, wire } of [primary, secondary]) {
+    const copies = gateway.audio.filter(({ wire }) => Buffer.from(wire).readUInt32BE(6) === seq);
+    assert.equal(copies.length, 2);
+    assert.deepEqual(new Set(copies.map(({ laneId }) => laneId)), new Set([seq % 16, (seq + 8) % 16]));
+    for (const { laneId, wire } of copies) {
       assert.equal(wire[4], 2);
       assert.equal(wire[5], laneId, 'the stripe byte names the socket that carries the copy');
       assert.equal(Buffer.from(wire).readUInt32BE(6), seq);
@@ -280,6 +405,7 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
 
   processMessage(state, { type: 'dtmf', callId: 'call-live-1', digit: '5' }, emit);
   processMessage(state, { type: 'bye', callId: 'call-live-1' }, emit);
+  await tick();
   assert.deepEqual(gateway.controls.slice(2).map((entry) => entry.message), [
     { type: 'DTMF', call_id: 'call-live-1', digit: '5' },
     { type: 'BYE', call_id: 'call-live-1' },
@@ -292,43 +418,29 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
 test('unreachable forwarder degrades to the loopback preview and keeps dialing usable', async (t) => {
   const wasm = await loadWasm(t);
   if (!wasm) return;
-  class DeadSocket {
-    constructor() {
-      this.readyState = 0;
-      setImmediate(() => {
-        this.readyState = 3;
-        this.onerror?.();
-        this.onclose?.();
-      });
-    }
-
-    send() {}
-
-    close() {}
-  }
+  // The router boots, but no I2P stream to the gateway can be opened.
+  const gateway = createGateway(CARD, { connectFails: true });
   const emitted = [];
   const emit = (type, payload) => emitted.push({ type, payload });
-  let attempts = 0;
-  class CountedDeadSocket extends DeadSocket {
-    constructor() {
-      super();
-      attempts += 1;
-    }
-  }
   const state = createWorkerState(CARD, 'd'.repeat(32), {
-    live: true, deps: { wasm, WebSocketClass: CountedDeadSocket, retryBaseMs: 2 },
+    live: true, deps: { wasm, routerModule: gateway.routerModule, retryBaseMs: 2 },
   });
+  t.after(() => disconnectLive(state));
   processMessage(state, { type: 'connect' }, emit);
   assert.equal(await state.connecting, false);
 
   const transport = emitted.filter((entry) => entry.type === 'transport').at(-1).payload;
   assert.equal(transport.mode, 'loopback');
   assert.equal(transport.label, TRANSPORT_LOOPBACK);
-  assert.match(transport.reason, /WebSocket/);
-  assert.ok(attempts > 16, 'dead lanes are retried before the transport gives up');
+  assert.match(transport.reason, /I2P stream to the gateway failed/);
+  assert.ok(gateway.connects.length > 16, 'dead lanes are retried before the transport gives up');
+  await tick();
+  await tick();
+  assert.equal(gateway.active, 0, 'failed connects hold no stream');
   assert.equal(emitted.filter((entry) => entry.type === 'auth-frame').length, 16);
   assert.equal(emitted.find((entry) => entry.type === 'connected').payload.transport, 'loopback');
   assert.equal(state.live, null);
+  assert.deepEqual(webSocketAttempts, [], 'there is no direct fallback to the card WebSocket');
 
   processMessage(state, { type: 'invite', payload: buildInvite({
     callId: 'call-loop-1', targetNumber: '049301234567', verifiedCallerId: '+15550100000',
@@ -346,12 +458,49 @@ test('a gateway that rejects the signature never reaches live mode', async (t) =
   const gateway = createGateway({ ...CARD, clientPubkeyHex: 'ab'.repeat(32) });
   const emitted = [];
   const state = createWorkerState(CARD, 'e'.repeat(32), {
-    live: true, deps: { wasm, WebSocketClass: gateway.WebSocketClass },
+    live: true, deps: { wasm, routerModule: gateway.routerModule },
   });
+  t.after(() => disconnectLive(state));
   processMessage(state, { type: 'connect' }, (type, payload) => emitted.push({ type, payload }));
   assert.equal(await state.connecting, false);
   assert.match(emitted.filter((entry) => entry.type === 'transport').at(-1).payload.reason, /rejected lane/);
   assert.equal(gateway.controls.length, 0);
+});
+
+test('a router that cannot boot never reaches live mode and leaves no stream behind', async (t) => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const gateway = createGateway(CARD, { routerFails: true });
+  const emitted = [];
+  const state = createWorkerState(CARD, 'g'.repeat(32), {
+    live: true, deps: { wasm, routerModule: gateway.routerModule },
+  });
+  t.after(() => disconnectLive(state));
+  processMessage(state, { type: 'connect' }, (type, payload) => emitted.push({ type, payload }));
+  assert.equal(await state.connecting, false);
+  const transport = emitted.filter((entry) => entry.type === 'transport').at(-1).payload;
+  assert.equal(transport.mode, 'loopback');
+  assert.match(transport.reason, /I2P router could not start: RouterBuilder failed/);
+  assert.ok(!emitted.some((entry) => entry.type === 'connected' && entry.payload.transport === 'live'));
+  assert.equal(state.router, null);
+  assert.equal(gateway.connects.length, 0, 'no lane is opened without a router');
+  assert.deepEqual(webSocketAttempts, []);
+  assert.equal(transport.reconnecting, true);
+  assert.ok(state.reconnectTimer);
+});
+
+test('a card without router endpoints is never sent to the router', async (t) => {
+  const gateway = createGateway(CARD);
+  const state = createWorkerState({ ...CARD, snapshotSha256: undefined }, 'h'.repeat(32), {
+    live: true, deps: { routerModule: gateway.routerModule },
+  });
+  const events = [];
+  processMessage(state, { type: 'connect' }, (type, payload) => events.push({ type, payload }));
+  assert.equal(gateway.starts, 0);
+  assert.equal(events.find((entry) => entry.type === 'connected').payload.transport, 'loopback');
+  assert.equal(routerConfigured({ ...CARD, forwarderUrl: '' }), false);
+  assert.equal(routerConfigured(CARD), true);
+  t.after(() => disconnectLive(state));
 });
 
 async function liveCall(t, script, sid) {
@@ -362,7 +511,7 @@ async function liveCall(t, script, sid) {
   const emit = (type, payload) => emitted.push({ type, payload });
   const of = (type) => emitted.filter((entry) => entry.type === type);
   const state = createWorkerState(CARD, sid.repeat(32), {
-    live: true, deps: { wasm, WebSocketClass: gateway.WebSocketClass, retryBaseMs: 2 },
+    live: true, deps: { wasm, routerModule: gateway.routerModule, retryBaseMs: 2 },
   });
   t.after(() => disconnectLive(state));
   processMessage(state, { type: 'connect' }, emit);
@@ -388,20 +537,25 @@ test('audio is encoded only for writable lanes and mirrored half the writable po
   if (!call) return;
   const { gateway, state, emit } = call;
   const payload = new Uint8Array(160).fill(0x9c);
-  const sockets = [...Array(16).keys()].map((laneId) => gateway.lanes.get(laneId));
+  // The transport counts the bytes each lane has not yet handed to the router.
+  const sockets = state.live.lanes;
 
   // Every lane is backed up: nothing is encoded and no sequence number is used.
-  for (const socket of sockets) socket.bufferedAmount = 16385;
+  for (const socket of sockets) socket.backlog = 16385;
   for (let i = 0; i < 3; i += 1) processMessage(state, { type: 'audio', payload }, emit);
   assert.equal(gateway.audio.length, 0);
   assert.equal(laneTelemetry(state).totalFrames, 0);
   assert.ok(laneTelemetry(state).lanes.every((stats) => stats.frames === 0));
 
   // Three lanes drain. The bound itself still counts as writable.
-  sockets[2].bufferedAmount = 0;
-  sockets[9].bufferedAmount = 16384;
-  sockets[12].bufferedAmount = 0;
-  for (let i = 0; i < 3; i += 1) processMessage(state, { type: 'audio', payload }, emit);
+  sockets[2].backlog = 0;
+  sockets[9].backlog = 16384;
+  sockets[12].backlog = 0;
+  // Each write settles before the next frame, which restores the bytes it queued.
+  for (let i = 0; i < 3; i += 1) {
+    processMessage(state, { type: 'audio', payload }, emit);
+    await tick();
+  }
   assert.deepEqual(gateway.audio.map(({ laneId, wire }) => [laneId, wire[5], Buffer.from(wire).readUInt32BE(6)]), [
     [2, 2, 0], [9, 9, 0],
     [9, 9, 1], [12, 12, 1],
@@ -413,14 +567,51 @@ test('audio is encoded only for writable lanes and mirrored half the writable po
   assert.notEqual(gateway.audio[0].wire.buffer, gateway.audio[1].wire.buffer);
   assert.deepEqual(gateway.audio[0].wire.subarray(6), gateway.audio[1].wire.subarray(6));
 
-  // A closing socket is not writable, and a single lane carries no mirror.
-  sockets[2].readyState = 2;
-  sockets[9].bufferedAmount = 99999;
+  // A closed lane is not writable, and a single lane carries no mirror.
+  sockets[2].closed = true;
+  sockets[9].backlog = 99999;
   gateway.audio.length = 0;
   processMessage(state, { type: 'audio', payload }, emit);
+  await tick();
   assert.deepEqual(gateway.audio.map(({ laneId, wire }) => [laneId, wire[5]]), [[12, 12]]);
   assert.equal(laneTelemetry(state).totalFrames, 4);
-  sockets[2].readyState = 1;
+  sockets[2].closed = false;
+});
+
+test('writes the router has not accepted yet back a lane up until it drains', async (t) => {
+  const call = await liveCall(t, { echo: false }, 'k');
+  if (!call) return;
+  const { gateway, state, emit } = call;
+  const payload = new Uint8Array(160).fill(0x9c);
+
+  // The router stops accepting writes: lanes fill up one by one and then leave the pool.
+  gateway.stalled = true;
+  let sent = 0;
+  while (state.live.writableLanes().length > 0 && sent < 4000) {
+    processMessage(state, { type: 'audio', payload }, emit);
+    sent += 1;
+  }
+  assert.equal(state.live.writableLanes().length, 0, 'every stalled lane is eventually skipped');
+  await tick();
+  const frozen = laneTelemetry(state).totalFrames;
+  const written = gateway.audio.length;
+  processMessage(state, { type: 'audio', payload }, emit);
+  assert.equal(laneTelemetry(state).totalFrames, frozen, 'no sequence number is used while no lane can take audio');
+  assert.equal(gateway.audio.length, written);
+  assert.ok(state.live.lanes.every((slot) => slot.backlog > 16384));
+
+  gateway.release();
+  await tick();
+  await tick();
+  assert.equal(state.live.writableLanes().length, 16);
+  assert.ok(state.live.lanes.every((slot) => slot.backlog === 0));
+  // The queued frames were written in order; a new frame goes out with its mirror.
+  const drained = gateway.audio.length;
+  assert.ok(drained > written);
+  processMessage(state, { type: 'audio', payload }, emit);
+  await tick();
+  assert.equal(gateway.audio.length, drained + 2);
+  assert.equal(laneTelemetry(state).totalFrames, frozen + 1);
 });
 
 test('early media plays before the answer while the microphone and DTMF wait for it', async (t) => {
@@ -432,20 +623,19 @@ test('early media plays before the answer while the microphone and DTMF wait for
   const timer = state.playoutTimer;
   assert.ok(timer, 'RINGING with early_media starts playout');
 
-  // Ringback from the network: one plain buffer, one view into a larger
-  // buffer, one Blob, and a redundant copy. Order per lane is preserved.
-  const padded = Buffer.concat([Buffer.alloc(7, 0xee), audioWire(1, 1, 0x91), Buffer.alloc(5, 0xee)]);
-  gateway.deliver(0, new Uint8Array(audioWire(0, 0, 0x90)).buffer);
-  gateway.deliver(1, new Uint8Array(padded.buffer, padded.byteOffset + 7, 175));
-  gateway.deliver(2, new Blob([audioWire(2, 2, 0x92).subarray(0, 100)]));
-  gateway.deliver(2, new Uint8Array(audioWire(2, 2, 0x92).subarray(100)));
-  gateway.deliver(9, new Uint8Array(audioWire(9, 1, 0x91)).buffer);
+  // Ringback from the network, one frame per router read (each a view into a
+  // larger buffer) and a redundant copy on another lane. Order per lane is preserved.
+  gateway.deliver(0, audioWire(0, 0, 0x90));
+  gateway.deliver(1, audioWire(1, 1, 0x91));
+  gateway.deliver(2, audioWire(2, 2, 0x92));
+  gateway.deliver(9, audioWire(9, 1, 0x91));
   await until(() => playedFrames().length >= 3, 'early media playback');
   assert.deepEqual(playedFrames().map((samples) => samples[0]), [0x90, 0x91, 0x92].map(muLawToFloat));
 
   // Nothing leaves the browser yet.
   processMessage(state, { type: 'audio', payload: new Uint8Array(160).fill(0x9c) }, emit);
   processMessage(state, { type: 'dtmf', callId, digit: '5' }, emit);
+  await tick();
   assert.equal(gateway.audio.length, 0);
   assert.equal(gateway.controls.filter((entry) => entry.message.type === 'DTMF').length, 0);
   assert.match(of('error').at(-1).payload.reason, /after the call is answered/);
@@ -455,13 +645,14 @@ test('early media plays before the answer while the microphone and DTMF wait for
   assert.deepEqual(of('call-progress')[1].payload, { state: 'answered', earlyMedia: true, callId });
   assert.equal(state.playoutTimer, timer, 'the answer keeps the running playout');
   // The jitter buffer was not reset: the stream continues at sequence 3.
-  gateway.deliver(3, new Uint8Array(audioWire(3, 3, 0x93)).buffer);
+  gateway.deliver(3, audioWire(3, 3, 0x93));
   await until(() => playedFrames().length >= 4, 'post-answer playback');
   const telemetry = laneTelemetry(state);
   assert.deepEqual([telemetry.jitter.lost, telemetry.jitter.dropped, telemetry.jitter.reordered], [0, 0, 0]);
 
   processMessage(state, { type: 'audio', payload: new Uint8Array(160).fill(0x9c) }, emit);
   processMessage(state, { type: 'dtmf', callId, digit: '5' }, emit);
+  await tick();
   assert.equal(gateway.audio.length, 2);
   assert.deepEqual(gateway.controls.at(-1).message, { type: 'DTMF', call_id: callId, digit: '5' });
 
@@ -491,6 +682,7 @@ test('plain ringing starts no playout and an inbound INVITE never disturbs the a
   assert.equal(laneTelemetry(state).totalFrames, 5);
   assert.equal(of('call-ended').length, 0);
   processMessage(state, { type: 'audio', payload: new Uint8Array(160).fill(0x9c) }, emit);
+  await tick();
   assert.equal(Buffer.from(gateway.audio.at(-1).wire).readUInt32BE(6), 5);
 });
 
@@ -501,28 +693,33 @@ test('a lane that fails to open is retried and a superseded connect is discarded
   const emitted = [];
   const emit = (type, payload) => emitted.push({ type, payload });
   const state = createWorkerState(CARD, '9'.repeat(32), {
-    live: true, deps: { wasm, WebSocketClass: gateway.WebSocketClass, retryBaseMs: 2 },
+    live: true, deps: { wasm, routerModule: gateway.routerModule, retryBaseMs: 2 },
   });
   t.after(() => disconnectLive(state));
   processMessage(state, { type: 'connect' }, emit);
   assert.equal(await state.connecting, true);
-  assert.equal(gateway.sockets.length, 18, 'lanes 3 and 11 were opened twice');
+  assert.equal(gateway.connects.length, 18, 'lanes 3 and 11 were connected twice');
+  assert.equal(gateway.streams.length, 16, 'the refused connects opened no stream');
+  assert.equal(gateway.active, 16, 'a retry never holds more than 16 streams at the router');
   assert.equal(gateway.auths.filter((auth) => auth.valid).length, 16);
   assert.equal(laneTelemetry(state).activeLanes, 16);
 
-  // A disconnect while another connect is pending wins: no late "live" state.
+  // A disconnect while another connect is pending wins: no late "live" state,
+  // and the router that was still booting is closed as soon as it exists.
   const second = createGateway(CARD);
   const other = createWorkerState(CARD, '8'.repeat(32), {
-    live: true, deps: { wasm, WebSocketClass: second.WebSocketClass, retryBaseMs: 2 },
+    live: true, deps: { wasm, routerModule: second.routerModule, retryBaseMs: 2 },
   });
   const events = [];
   processMessage(other, { type: 'connect' }, (type, payload) => events.push({ type, payload }));
   disconnectLive(other);
   assert.equal(await other.connecting, false);
   await tick();
-  assert.deepEqual(events.map((entry) => entry.payload.mode).filter(Boolean), ['connecting']);
+  assert.deepEqual(events.filter((entry) => !entry.payload.boot).map((entry) => entry.payload.mode).filter(Boolean), ['connecting']);
   assert.equal(other.live, null);
-  assert.ok(second.sockets.length > 0 && second.sockets.every((socket) => socket.readyState === 3));
+  assert.equal(other.router, null);
+  assert.equal(second.connects.length, 0);
+  assert.equal(second.networks[0].closed, true);
 });
 
 test('playback ring holds 32 frames and drops whole oldest frames on overflow', async () => {
@@ -564,7 +761,7 @@ test('playback ring holds 32 frames and drops whole oldest frames on overflow', 
   assert.ok(render()[0] > 0.97);
 });
 
-test('keepalive sends PING/PONG on all 16 lanes and live drop triggers auto and manual reconnect', async (t) => {
+test('idle lanes send no phone PINGs and live drop triggers auto and manual reconnect', async (t) => {
   const wasm = await loadWasm(t);
   if (!wasm) return;
   const gateway = createGateway(CARD);
@@ -574,8 +771,7 @@ test('keepalive sends PING/PONG on all 16 lanes and live drop triggers auto and 
     live: true,
     deps: {
       wasm,
-      WebSocketClass: gateway.WebSocketClass,
-      keepaliveMs: 25,
+      routerModule: gateway.routerModule,
       reconnectBaseMs: 30,
       reconnectMaxMs: 60,
     },
@@ -584,15 +780,28 @@ test('keepalive sends PING/PONG on all 16 lanes and live drop triggers auto and 
 
   processMessage(state, { type: 'connect' }, emit);
   assert.equal(await state.connecting, true);
-  await until(() => new Set(gateway.pings.map((p) => p.laneId)).size === 16, 'all 16 lanes pinged');
+  assert.deepEqual(gateway.pings, []);
   const firstTransport = state.live;
+  const router = state.router;
+
+  // Losing a data lane keeps the session: the lane is closed and reported.
+  gateway.drop(5);
+  await until(() => laneTelemetry(state).activeLanes === 15, 'lane 5 retired');
+  assert.equal(state.live, firstTransport);
+  assert.equal(gateway.lanes.get(5).closed, true, 'the dead lane stream is closed, not leaked');
+  assert.equal(gateway.active, 15);
 
   // Dropping lane 0 drops to loopback with reconnecting hint, then automatically restores live mode.
-  gateway.lanes.get(0).onclose?.();
+  gateway.drop(0);
+  await until(() => emitted.some((entry) => entry.type === 'transport' && entry.payload.reconnecting), 'reconnect hint');
   const droppedEvent = emitted.findLast((entry) => entry.type === 'transport' && entry.payload.mode === 'loopback');
   assert.equal(droppedEvent.payload.reconnecting, true);
-  assert.match(droppedEvent.payload.reason, /lane socket closed/);
+  assert.match(droppedEvent.payload.reason, /lane stream closed/);
   await until(() => state.transport === 'live' && state.live && state.live !== firstTransport, 'auto-reconnect to live');
+  // The reconnect reuses the warm router instead of booting another one.
+  assert.equal(state.router, router);
+  assert.equal(gateway.starts, 1);
+  assert.equal(gateway.active, 16);
 
   // Manual reconnect also transitions loopback -> live cleanly.
   state.live.close();
@@ -601,6 +810,36 @@ test('keepalive sends PING/PONG on all 16 lanes and live drop triggers auto and 
   processMessage(state, { type: 'reconnect' }, emit);
   assert.equal(await state.connecting, true);
   assert.equal(state.transport, 'live');
+  assert.equal(gateway.starts, 1);
+  assert.deepEqual(webSocketAttempts, []);
+});
+
+test('a router that reports a fatal failure is replaced by the next connect', async (t) => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const gateway = createGateway(CARD);
+  const emit = () => {};
+  const state = createWorkerState(CARD, 'm'.repeat(32), {
+    live: true, deps: { wasm, routerModule: gateway.routerModule, autoReconnect: false },
+  });
+  t.after(() => disconnectLive(state));
+  processMessage(state, { type: 'connect' }, emit);
+  assert.equal(await state.connecting, true);
+  const firstRouter = state.router;
+
+  // The lane 0 stream dies because the router itself stopped.
+  gateway.drop(0, 'emissary router stopped unexpectedly');
+  await until(() => state.live === null && state.transport === 'loopback', 'session lost');
+  assert.equal(state.router, firstRouter);
+  assert.equal(firstRouter.failure, 'emissary router stopped unexpectedly');
+
+  processMessage(state, { type: 'reconnect' }, emit);
+  assert.equal(await state.connecting, true);
+  assert.equal(gateway.starts, 2, 'a failed router is booted again');
+  assert.notEqual(state.router, firstRouter);
+  assert.equal(firstRouter.closed, true);
+  assert.equal(gateway.networks[0].closed, true);
+  assert.equal(gateway.active, 16);
 });
 
 test('trailing audio from a retired call never poisons the jitter sequence of the next call', async (t) => {
@@ -609,7 +848,7 @@ test('trailing audio from a retired call never poisons the jitter sequence of th
   const { gateway, state, emit, of, playedFrames, callId } = call;
   gateway.control('ANSWER', { call_id: callId });
   await until(() => state.answered, 'first call answered');
-  gateway.deliver(0, new Uint8Array(audioWire(0, 0, 0x90)).buffer);
+  gateway.deliver(0, audioWire(0, 0, 0x90));
   await until(() => playedFrames().length >= 1, 'first call playback');
 
   processMessage(state, { type: 'bye', callId }, emit);
@@ -619,17 +858,17 @@ test('trailing audio from a retired call never poisons the jitter sequence of th
   const secondInvite = buildInvite({ callId: 'call-second', targetNumber: '049301234567', verifiedCallerId: '+15550100000' });
   processMessage(state, { type: 'invite', payload: secondInvite }, emit);
   await until(() => of('call-progress').at(-1)?.payload.callId === 'call-second', 'second call ringing');
-  gateway.deliver(5, new Uint8Array(audioWire(5, 85, 0x99)).buffer);
-  gateway.deliver(6, new Uint8Array(audioWire(6, 86, 0x99)).buffer);
+  gateway.deliver(5, audioWire(5, 85, 0x99));
+  gateway.deliver(6, audioWire(6, 86, 0x99));
   await tick();
 
   // Answer the second call: sequence 0..2 must play immediately without being dropped as stale.
   const beforeCount = playedFrames().length;
   gateway.control('ANSWER', { call_id: 'call-second' });
   await until(() => state.answered, 'second call answered');
-  gateway.deliver(0, new Uint8Array(audioWire(0, 0, 0x91)).buffer);
-  gateway.deliver(1, new Uint8Array(audioWire(1, 1, 0x92)).buffer);
-  gateway.deliver(2, new Uint8Array(audioWire(2, 2, 0x93)).buffer);
+  gateway.deliver(0, audioWire(0, 0, 0x91));
+  gateway.deliver(1, audioWire(1, 1, 0x92));
+  gateway.deliver(2, audioWire(2, 2, 0x93));
   await until(() => playedFrames().length >= beforeCount + 3, 'second call audio plays from seq 0');
   assert.deepEqual(playedFrames().slice(beforeCount).map((s) => s[0]), [0x91, 0x92, 0x93].map(muLawToFloat));
 });
@@ -685,7 +924,7 @@ test('free SMS travels on the registered control lane and reports a provider ref
   if (!wasm) return;
   const gateway = createGateway(CARD);
   const state = createWorkerState(CARD, 'c'.repeat(32), {
-    live: true, deps: { wasm, WebSocketClass: gateway.WebSocketClass },
+    live: true, deps: { wasm, routerModule: gateway.routerModule },
   });
   t.after(() => disconnectLive(state));
   const events = [];

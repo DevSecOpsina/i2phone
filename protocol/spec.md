@@ -1,8 +1,23 @@
 # i2phone Shared Wire & Card Protocol Specification (v1)
 
 ## 1. Overview
-`i2phone` is a 100% open-source, English-only browser softphone powered by I2P garlic routing and a 16-lane parallel tunnel streaming engine.
-It connects a browser client (running a JavaScript + Rust/Emissary WebAssembly I2P router and encrypted OPFS vault) to a self-hosted FreeSWITCH gateway over I2P.
+`i2phone` is a 100% open-source, English-only browser softphone that carries calls over I2P with a 16-lane parallel streaming engine.
+It connects a browser client (running a Rust/Emissary WebAssembly I2P router in its worker, the Rust `SoftphoneEngine`, and an encrypted OPFS vault) to a self-hosted FreeSWITCH gateway over I2P.
+
+"16 lanes" counts I2PHONE/1 application streams: 16 I2P Streaming connections that the client opens to one Destination. It is not a count of I2P tunnels. The tunnel pool of the browser router is independent of the lane count: the build patches the router to use 1-hop exploratory and default application tunnels (`scripts/router/one-hop.patch`), and leaves the tunnel counts at the router's defaults. The `i2p_*` card fields below describe the gateway's server tunnel and are protocol constants (section 2.1), not router settings.
+
+### 1.1 Transport layers
+
+```text
+I2PHONE/1 frames (this document)            16 Streaming connections to server_b32, port 0
+I2P Streaming, garlic routing, tunnels      browser router  <->  I2P network  <->  gateway i2pd
+NTCP2 over WSS (section 4)                  browser router  <->  NTCP2 bridge  <->  allowlisted public NTCP2 peer
+```
+
+- Every lane is an I2P Streaming connection to the card's `server_b32` with destination port `0`. The gateway's server tunnel listens on `inport = 0` and hands the stream to `i2phone-server` on `127.0.0.1:15060`.
+- The WebSocket in the third layer is created inside the browser router. It carries only the router's own NTCP2 bytes to a public I2P peer. It never carries I2PHONE/1 frames, and the softphone has no direct, WebSocket, or other fallback path to the gateway.
+- If the router package is absent or the router cannot start or build its streams, the client may open a local offline preview. The preview sends nothing.
+- The client's own I2P Destination is generated fresh in memory for each router start. It is not part of the card and is not persisted.
 
 ## 2. Virtual Phone Card (`usercard.txt`) & Card Code (`I2CARD2-...` / `I2CARD1-...`)
 
@@ -39,6 +54,10 @@ snapshot_url = https://<ip-dashes>.sslip.io/snapshot.tar.gz
 snapshot_sha256 = <64 hex chars>
 ```
 
+The `i2p_*` values are fixed protocol constants: `wasm-core` rejects a card whose lanes, inbound quantity, outbound quantity, tunnel length, or window size differ from `16`, `16`, `16`, `1`, `256`. They match the gateway's server tunnel (`server/deploy/tunnels.conf`). The browser adapter does not pass them to the router.
+
+`forwarder_url` is the NTCP2 bridge endpoint used by the browser router (`wss:`, or `ws:` on loopback). `snapshot_url` is `https:` (or `http:` on loopback). `snapshot_sha256` pins the snapshot (section 2.3). The capability token is held by the worker and the router only.
+
 ### 2.2 Deterministic `.b32.i2p` Derivation Rule
 Both `wasm-core` (`src/usercard.rs`) and `server` (`server/cardgen.py`) MUST compute the server's `.b32.i2p` address deterministically from `server_dest_pubkey_b64`:
 1. Decode `raw_dest_bytes = base64_decode(server_dest_pubkey_b64)`.
@@ -47,9 +66,23 @@ Both `wasm-core` (`src/usercard.rs`) and `server` (`server/cardgen.py`) MUST com
 4. Append `.b32.i2p` -> `<52 chars>.b32.i2p`.
 5. If `server_b32` is also present in the JSON/card, the parser MUST verify that the computed `.b32.i2p` matches `server_b32` and reject tampered cards.
 
+### 2.3 Bootstrap Snapshot and Signed Renewal
+The browser router starts cold from a snapshot of public, signed RouterInfos (`snapshot_url`, a `tar.gz`). The router verifies the SHA-256 of the downloaded archive against a digest before using it, and then verifies every RouterInfo signature and its freshness. The default digest is the card's `snapshot_sha256`.
+
+Public RouterInfos age out, so a digest pinned in a card goes stale. The gateway therefore publishes a sidecar at `snapshot_url` + `.json` (for example `https://<ip-dashes>.sslip.io/snapshot.tar.gz.json`):
+
+```json
+{"sha256": "<64 lowercase hex chars of the current snapshot.tar.gz>", "issued": 1764288000, "signature": "<86 chars unpadded base64url Ed25519 signature>"}
+```
+
+- `signature` is an Ed25519 signature by the server Destination's signing key over the UTF-8 bytes `I2PHONE-NETDB-V1\n<issued>\n<sha256>\n`, where `issued` is Unix seconds. The client verifies it against the signing public key inside the card's Destination bytes (offset 352, 32 bytes), so only a card whose Destination is an Ed25519 Destination (signature type 7) can use renewal.
+- The client accepts the sidecar only when it is at most 1024 bytes, is fetched without redirects, credentials, or referrer, `issued` is within the last 24 hours and no more than 300 seconds in the future, and the signature verifies. Otherwise it uses the card's own `snapshot_sha256`.
+- A sidecar authenticates a new snapshot digest; it never replaces the card's trust anchor. The Destination bytes in the card remain the only root of trust.
+- The router is given exactly one digest: the verified sidecar digest, or else the card's pin. If it does not match the archive that `snapshot_url` serves, the router does not start and the client stays in the offline preview.
+
 ## 3. 16-Lane Parallel I2P Streaming Protocol (`I2PHONE/1`)
 
-The client opens up to `N = 16` parallel I2P streams (`lane_id = 0..15`) to the server's `.b32.i2p` destination.
+The client opens exactly `N = 16` parallel I2P Streaming connections (`lane_id = 0..15`) to the server's `.b32.i2p` destination, each with destination port `0`. All 16 lanes must answer `AUTH_OK` before the client sends `REGISTER`. On a lane the byte stream is exactly the length-prefixed frames defined below; the client rejects an inbound frame larger than 16 KiB.
 
 ### 3.1 Lane Authentication Handshake (All Lanes `0..15`)
 1. Client sends a length-prefixed JSON or binary frame (`[u32_be len][payload]`):
@@ -114,3 +147,33 @@ A gateway that supports free outbound SMS advertises `free_sms: true` in
 responds with `SMS_RESULT`, a boolean `accepted` and human-readable `detail`.
 Submit one message at a time. A disconnect after submission leaves the result
 unknown. Clients must not replay the message on reconnect.
+
+## 4. NTCP2 Bridge WebSocket (`i2phone-forwarder`)
+
+The bridge is not part of `I2PHONE/1`. It is the transport the browser router uses to reach public NTCP2 peers, because a browser cannot open raw TCP. The router opens a binary WebSocket, and the bridge relays its bytes to one TCP peer. The bytes are the router's NTCP2 handshake and ciphertext; the bridge holds none of the keys.
+
+```text
+GET wss://<ip-dashes>.sslip.io/stream?target=<ipv4:port>
+Origin: <an allowed origin>
+Sec-WebSocket-Protocol: gipny.ntcp2.v1.<43-char capability>   (or i2phone.ntcp2.v1.<43-char capability>)
+```
+
+The bridge upgrades the connection only if all of these hold, and answers `403` otherwise:
+
+- Exactly one `Host` header, equal to a configured host, and exactly one `Origin` header, equal to a configured origin.
+- Exactly one subprotocol, named `gipny.ntcp2.v1` or `i2phone.ntcp2.v1`, followed by `.` and the capability token (compared in constant time). The former `i2phone.v1` name is rejected.
+- A `target` query parameter (no other parameters) that equals one `IP:port` line of the peer allowlist (`/etc/i2phone/ntcp2-targets`). There is no default target, and the bridge has no gateway endpoint of its own. The deployed allowlist is generated from the signed snapshot (public IPv4 NTCP2 peers only; see [server deployment](../docs/server-deployment.md)).
+
+Limits and behavior:
+
+| Item | Value |
+| --- | --- |
+| Concurrent relays | 128 by default (`--max-connections`); beyond that `429` |
+| TCP connect to the peer | 5 s (`504` on timeout, `502` on failure) |
+| WebSocket frame and message size | 64 KiB, binary messages only |
+| Write to either side | 10 s |
+| Idle (no payload in either direction) | 120 s closes the pair |
+| Directions | Relayed independently; `TCP_NODELAY` on the peer socket |
+| Allowlist reload | Every 30 s from the file; an empty or unreadable file keeps the previous list, and open relays keep their sockets |
+
+Frames sent through the bridge are NTCP2 bytes of the browser router, so the 16 lanes of section 3 do not map to bridge connections. How many WebSockets the router opens, and to which peers, is decided by the router.

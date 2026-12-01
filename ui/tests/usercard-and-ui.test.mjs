@@ -432,7 +432,7 @@ test('16-lane packet striping covers every lane and reorders jittered frames', (
     assert.equal(parsed.codecId, 0);
   }
   const telemetry = laneTelemetry(state);
-  assert.equal(telemetry.tunnelPool, '16 in / 16 out');
+  assert.equal(telemetry.lanes.length, 16);
   for (const stats of telemetry.lanes) {
     assert.equal(stats.frames, 150);
     assert.equal(stats.bytes, 150 * 160);

@@ -3,6 +3,7 @@
 // card is sealed under a non-extractable WebCrypto key (see vault.js). All
 // user-facing strings are in English.
 
+import { connectionProgress } from './connection-progress.js';
 import { bytesToHex } from './encoding.js';
 import { encodeCardCode, LANE_COUNT, normalizeTargetNumber, parseUserCard } from './protocol.js';
 import {
@@ -111,7 +112,10 @@ function rememberNumber(number) {
 function startWorker(card) {
   if (state.worker) state.worker.terminate();
   state.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-  state.worker.addEventListener('message', (event) => {
+  const updateProgress = connectionProgress(element('network-progress'), element('network-phase'), element('network-percent'));
+  const worker = state.worker;
+  worker.addEventListener('message', (event) => {
+    if (worker !== state.worker) return;
     const message = event.data;
     switch (message.type) {
       case 'telemetry':
@@ -131,6 +135,7 @@ function startWorker(card) {
           }
           ui.smsSend.disabled = true;
         }
+        updateProgress(message);
         renderTransport(message);
         if (message.mode === 'connecting') {
           const progress = Number.isInteger(message.ready) && message.ready > 0
@@ -218,6 +223,7 @@ function renderTransport(message) {
   const label = `${message.label[0].toUpperCase()}${message.label.slice(1)}`;
   ui.transportMode.textContent = label;
   ui.transportMode.dataset.mode = message.mode;
+  ui.routerMode.textContent = { live: 'Emissary (WebAssembly)', connecting: 'Starting I2P', loopback: 'Offline preview' }[message.mode];
   if (ui.reconnectButton) ui.reconnectButton.hidden = message.mode !== 'loopback';
   syncCallControls();
 }
@@ -244,12 +250,6 @@ function loadRouter() {
   routerPromise ??= loadWasmRouter().catch(() => ({ mode: 'fallback', module: {} }));
   return routerPromise;
 }
-async function loadRouterMode() {
-  ui.routerMode.textContent = 'Loading';
-  const router = await loadRouter();
-  ui.routerMode.textContent = router.mode === 'wasm' ? 'WebAssembly router' : 'JavaScript fallback';
-}
-
 // When the compiled Rust core is present it is the authoritative card parser:
 // it also checks the Ed25519 keypair, endpoints, and forwarder capability.
 async function verifyCardWithCore(text, card) {
@@ -360,7 +360,6 @@ function showConsole(card, profileName, { savedCallerId = null, savedCallerIds =
   void loadRouter();
   try { preloadAudioWorklet(ensureAudioContext()); } catch { /* gesture/audio may be unavailable */ }
   startWorker(card);
-  loadRouterMode();
 }
 
 async function saveCurrentVerifiedCallerId() {

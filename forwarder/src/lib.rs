@@ -1,4 +1,4 @@
-//! Opaque NTCP2 or framed I2PHONE/1 bytes. The operator explicitly configures every TCP endpoint.
+//! Authenticated NTCP2 peer transport. The operator explicitly configures every TCP endpoint.
 use axum::{
     Router,
     extract::{
@@ -15,7 +15,7 @@ use std::{
     collections::HashSet,
     net::SocketAddr,
     sync::{
-        Arc,
+        Arc, RwLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -28,12 +28,12 @@ use tokio::{
     time::timeout,
 };
 
+#[derive(Clone)]
 pub struct Policy {
     hosts: HashSet<String>,
     origins: HashSet<String>,
     token: String,
-    targets: HashSet<SocketAddr>,
-    gateway: SocketAddr,
+    targets: Arc<RwLock<HashSet<SocketAddr>>>,
     permits: Arc<Semaphore>,
 }
 
@@ -43,7 +43,6 @@ impl Policy {
         origins: Vec<String>,
         token: String,
         targets: Vec<SocketAddr>,
-        gateway: SocketAddr,
         limit: usize,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(
@@ -57,18 +56,20 @@ impl Policy {
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
             "invalid capability"
         );
-        anyhow::ensure!(
-            gateway.ip().is_loopback() && gateway.port() > 0,
-            "gateway must be an explicit loopback endpoint"
-        );
+        anyhow::ensure!(!targets.is_empty(), "missing NTCP2 peer allowlist");
         Ok(Self {
             hosts: hosts.into_iter().collect(),
             origins: origins.into_iter().collect(),
             token,
-            targets: targets.into_iter().collect(),
-            gateway,
+            targets: Arc::new(RwLock::new(targets.into_iter().collect())),
             permits: Arc::new(Semaphore::new(limit)),
         })
+    }
+
+    pub fn set_targets(&self, peers: Vec<SocketAddr>) -> anyhow::Result<()> {
+        anyhow::ensure!(!peers.is_empty(), "empty peer list");
+        *self.targets.write().expect("peer list lock") = peers.into_iter().collect();
+        Ok(())
     }
 
     fn authorize(
@@ -88,21 +89,23 @@ impl Policy {
         }
         let protocol = single("sec-websocket-protocol").ok_or(StatusCode::FORBIDDEN)?;
         let (name, token) = protocol.rsplit_once('.').ok_or(StatusCode::FORBIDDEN)?;
-        if !matches!(name, "gipny.ntcp2.v1" | "i2phone.ntcp2.v1" | "i2phone.v1")
+        if !matches!(name, "gipny.ntcp2.v1" | "i2phone.ntcp2.v1")
             || !bool::from(token.as_bytes().ct_eq(self.token.as_bytes()))
         {
             return Err(StatusCode::FORBIDDEN);
         }
-        let address = match target {
-            None => self.gateway,
-            Some(value) => {
-                let addr: SocketAddr = value.parse().map_err(|_| StatusCode::FORBIDDEN)?;
-                if !self.targets.contains(&addr) {
-                    return Err(StatusCode::FORBIDDEN);
-                }
-                addr
-            }
-        };
+        let address = target
+            .ok_or(StatusCode::FORBIDDEN)?
+            .parse::<SocketAddr>()
+            .map_err(|_| StatusCode::FORBIDDEN)?;
+        if !self
+            .targets
+            .read()
+            .expect("peer list lock")
+            .contains(&address)
+        {
+            return Err(StatusCode::FORBIDDEN);
+        }
         Ok((address, protocol.to_owned()))
     }
 }
@@ -221,13 +224,12 @@ mod tests {
         tungstenite::{Message as ClientMessage, client::IntoClientRequest},
     };
 
-    fn policy(gateway: SocketAddr, host: &str) -> Policy {
+    fn policy(peer: SocketAddr, host: &str) -> Policy {
         Policy::new(
             vec![host.into()],
             vec!["https://phone.test".into()],
             "a".repeat(43),
-            vec!["192.0.2.1:21334".parse().unwrap()],
-            gateway,
+            vec![peer],
             16,
         )
         .unwrap()
@@ -246,19 +248,26 @@ mod tests {
 
     #[test]
     fn validates_all_boundaries_before_dial() {
-        let policy = policy("127.0.0.1:15060".parse().unwrap(), "phone.test");
+        let policy = policy("192.0.2.1:21334".parse().unwrap(), "phone.test");
         let mut h = headers("phone.test");
         assert!(policy.authorize(&h, Some("192.0.2.1:21334")).is_ok());
+        assert!(policy.authorize(&h, None).is_err());
+        let mut direct = h.clone();
+        direct.insert(
+            "sec-websocket-protocol",
+            HeaderValue::from_str(&format!("i2phone.v1.{}", "a".repeat(43))).unwrap(),
+        );
+        assert!(policy.authorize(&direct, Some("192.0.2.1:21334")).is_err());
         for target in ["127.0.0.1:22", "example.com:80", "192.0.2.1:22"] {
             assert!(policy.authorize(&h, Some(target)).is_err());
         }
         for field in ["origin", "host", "sec-websocket-protocol"] {
             let mut bad = h.clone();
             bad.insert(field, HeaderValue::from_static("wrong"));
-            assert!(policy.authorize(&bad, None).is_err());
+            assert!(policy.authorize(&bad, Some("192.0.2.1:21334")).is_err());
         }
         h.append("origin", HeaderValue::from_static("https://other.test"));
-        assert!(policy.authorize(&h, None).is_err());
+        assert!(policy.authorize(&h, Some("192.0.2.1:21334")).is_err());
     }
 
     #[tokio::test]
@@ -275,7 +284,9 @@ mod tests {
             socket.read_exact(&mut bytes).await.unwrap();
             socket.write_all(&bytes).await.unwrap();
         });
-        let mut request = format!("ws://{host}/stream").into_client_request().unwrap();
+        let mut request = format!("ws://{host}/stream?target={gateway}")
+            .into_client_request()
+            .unwrap();
         request.headers_mut().extend(headers(&host));
         let (mut ws, _) = connect_async(request).await.unwrap();
         ws.send(ClientMessage::binary(&b"voice"[..])).await.unwrap();
@@ -315,7 +326,9 @@ mod tests {
                 .unwrap();
             voice
         });
-        let mut request = format!("ws://{host}/stream").into_client_request().unwrap();
+        let mut request = format!("ws://{host}/stream?target={gateway}")
+            .into_client_request()
+            .unwrap();
         request.headers_mut().extend(headers(&host));
         let (mut ws, _) = connect_async(request).await.unwrap();
         assert!(blocked_rx.await.unwrap() > 0);

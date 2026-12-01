@@ -35,9 +35,6 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
-      - name: Fetch the latest upstream Emissary router
-        run: python3 scripts/prepare_emissary.py
-
       - name: Set up stable Rust with the WebAssembly target
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -48,8 +45,10 @@ jobs:
         with:
           tool: wasm-pack
 
-      - name: Build the WebAssembly router
-        run: wasm-pack build --target web --release wasm-core
+      - name: Build the browser I2P router and the softphone engine
+        run: |
+          python3 scripts/build_browser_router.py
+          wasm-pack build --target web --release wasm-core
 
       - name: Set up Node.js
         uses: actions/setup-node@v7

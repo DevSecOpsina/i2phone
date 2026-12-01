@@ -11,6 +11,7 @@ const REPO_ROOT = resolve(UI_ROOT, '..');
 const DIST = join(UI_ROOT, 'dist');
 const SOURCE_DIR = join(UI_ROOT, 'src');
 const WASM_PKG = join(REPO_ROOT, 'wasm-core', 'pkg');
+const ROUTER_PKG = join(REPO_ROOT, 'target', 'browser-router-pkg');
 const BUILD_VERSION = '1';
 
 const ROOT_FILES = [
@@ -34,6 +35,9 @@ const ROOT_FILES = [
   'wasm-loader.js',
   'session.js',
   'live-transport.js',
+  'browser-router.js',
+  'router-bootstrap.js',
+  'connection-progress.js',
   'call-controller.js',
   'phone-info.js',
 ];
@@ -206,6 +210,16 @@ export async function build() {
       const source = join(UI_ROOT, name);
       if (await exists(source)) await cp(source, join(DIST, name));
     }
+  }
+
+  // Keep the client-only router and its glue on the PWA's own origin.
+  if (await exists(ROUTER_PKG)) {
+    const output = join(DIST, 'router-pkg');
+    await mkdir(output, { recursive: true });
+    for (const name of ['i2phone_router.js', 'i2phone_router_bg.wasm', 'LICENSE-emissary']) {
+      await cp(join(ROUTER_PKG, name), join(output, name));
+    }
+    await copyTree(join(ROUTER_PKG, 'snippets'), join(output, 'snippets'));
   }
 
   let wasmMode = 'fallback';

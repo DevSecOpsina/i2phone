@@ -1,0 +1,13 @@
+[Unit]
+Description=Publish the signed i2phone I2P bootstrap snapshot
+After=i2phone-i2pd.service
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/i2phone
+ExecStart=/opt/i2phone/venv/bin/python deploy/refresh_netdb.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/i2phone/public /etc/i2phone
+PrivateTmp=yes

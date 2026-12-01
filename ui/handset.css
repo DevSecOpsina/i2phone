@@ -175,3 +175,38 @@ body.phone-open .install-app, .tech-details summary {
   .call-controls .button { transition: transform 110ms ease-out, filter 140ms; }
   .call-controls .button:active:not(:disabled) { transform: translateY(1px); }
 }
+
+.network-progress {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  margin-block: .2rem;
+  padding: .12rem .55rem;
+  border-radius: .45rem;
+  color: #effbf9;
+  background: #10282e;
+  font: 580 .69rem/1.35 system-ui, sans-serif;
+}
+.network-progress::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 auto 0 0;
+  width: var(--completed, 0%);
+  background: linear-gradient(100deg, #24584e, #386966);
+}
+#network-percent { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) {
+  .network-progress::before { transition: width 220ms ease-out; }
+}
+
+@media (max-width: 640px) and (max-height: 700px) {
+  .softphone-shell { row-gap: .14rem; padding-block: .35rem; }
+  .network-progress { margin-block: 0; }
+  .dialer-panel, .dial-settings, .dial-keys { gap: .2rem; }
+  .tech-details summary { min-height: 38px; }
+}

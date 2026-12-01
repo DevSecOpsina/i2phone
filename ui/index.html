@@ -20,7 +20,7 @@
       <div class="header-copy">
         <h1>i2phone</h1>
         <p class="slogan">In Rust We Trust (c) Don't snitch on your own crew — nobody's clocking you.</p>
-        <p class="security-note">100% local browser client. Cards are encrypted on this device. Call signaling goes to your card’s gateway.</p>
+        <p class="security-note">100% local browser client. No signaling data leaves your device except through your own I2P tunnels.</p>
         <p class="lead">Next-generation open-source softphone powered by cutting-edge I2P garlic routing and 16-lane parallel tunnel streaming. Runs 100% locally in your browser.</p>
       </div>
       <button id="install-app" type="button" class="button install-app" hidden>Install</button>
@@ -72,6 +72,10 @@
           </div>
         </div>
 
+        <div id="network-progress" class="network-progress" role="progressbar"
+             aria-label="I2P connection" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span id="network-phase">Loading I2P router</span><span id="network-percent">0%</span>
+        </div>
         <p id="status-detail" class="status-detail" role="status" aria-live="polite"></p>
         <div id="call-strip" class="call-strip" role="status" aria-live="polite" hidden>
           <div class="call-strip-info">
@@ -241,9 +245,9 @@
             <p class="field-help">Computed from the card destination with SHA-256 and lowercase Base32.</p>
             <output id="server-b32" class="mono break-all" aria-label="Derived server I2P address">-</output>
             <dl class="identity-facts">
-              <dt>Active tunnel pool</dt>
+              <dt>Server tunnel pool (card)</dt>
               <dd id="tunnel-pool">16 in / 16 out</dd>
-              <dt>Tunnel length</dt>
+              <dt>Server tunnel length (card)</dt>
               <dd id="tunnel-length">1 hop</dd>
               <dt>Router mode</dt>
               <dd id="router-mode">Loading</dd>

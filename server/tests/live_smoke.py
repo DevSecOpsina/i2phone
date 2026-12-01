@@ -1,33 +1,24 @@
-"""Smoke test a provisioned card over WSS or a local i2pd client tunnel. Dials built-in echo only."""
+"""Smoke test a provisioned card over a local i2pd client tunnel. Dials built-in echo only."""
 import argparse
 import asyncio
 import json
 from pathlib import Path
 import secrets
-import ssl
 import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from server.cardgen import parse_card
-from server.i2phone_server import AUDIO, Tcp, WebSocket, auth_bytes, message
+from server.i2phone_server import AUDIO, Tcp, auth_bytes, message
 
 
 async def probe(card, args):
-    from websockets.asyncio.client import connect
     sid = secrets.token_hex(16)
     channels = []
     signing = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(card['client_ed25519_seed_hex']))
-    context = ssl.create_default_context(cafile=str(args.ca) if args.ca else None)
-
     async def lane(i):
-        if args.tcp:
-            stream = Tcp(*await asyncio.open_connection(*args.tcp.rsplit(':', 1)))
-        else:
-            ws = await connect(card['forwarder_url'], origin=args.origin, ssl=context,
-                               subprotocols=['i2phone.v1.' + card['forwarder_capability']])
-            stream = WebSocket(ws)
+        stream = Tcp(*await asyncio.open_connection(*args.tcp.rsplit(':', 1)))
         channels.append(stream)
         frame = dict(type='AUTH', protocol='I2PHONE/1', operator_extension=card['operator_extension'],
                      session_id=sid, lane_id=i, total_lanes=16, timestamp_ms=time.time_ns()//1000000,
@@ -72,9 +63,7 @@ async def probe(card, args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('card', type=Path)
-    parser.add_argument('--tcp', help='local i2pd client tunnel IP:port')
-    parser.add_argument('--ca', type=Path)
-    parser.add_argument('--origin', default='https://gluckdev.github.io')
+    parser.add_argument('--tcp', required=True, help='local i2pd client tunnel IP:port')
     parser.add_argument('--timeout', type=float, default=45)
     args = parser.parse_args()
     asyncio.run(asyncio.wait_for(probe(parse_card(args.card.read_text()), args), args.timeout))

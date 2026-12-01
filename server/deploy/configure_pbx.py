@@ -15,7 +15,7 @@ from xml.parsers import expat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cardgen import generate, provision, private_write, server_b32
-from bootstrap import snapshot
+from bootstrap import snapshot, snapshot_targets
 
 BASE = Path("/opt/i2phone")
 ETC = Path("/etc/i2phone")
@@ -301,11 +301,14 @@ def deploy():
     public = raw[:387 + int.from_bytes(raw[385:387], 'big')]
     dest = base64.b64encode(public).decode()
     archive = BASE / 'public/snapshot.tar.gz'
-    if not archive.exists():
+    try:
+        targets = snapshot_targets(archive)
+    except (FileNotFoundError, ValueError):
         deadline = time.monotonic() + 240
         while True:
             try:
                 n = snapshot(router, archive.parent)
+                targets = snapshot_targets(archive)
                 print(f'Snapshot contains {n} signed RouterInfos', flush=True)
                 break
             except ValueError:
@@ -368,13 +371,7 @@ def deploy():
                 raise RuntimeError(f'FreeSWITCH could not load the SIP user for {ext}')
         harden_logging(esl)
         print('FreeSWITCH provider', provider(esl), 'domain', domain)
-    # Limit NTCP2 entry to the operator's own published relay.
-    own = router / 'router.info'
-    from bootstrap import records
-    local = records(own.read_bytes())
-    targets = [f'{ip}:27769']
-    if local and f'{ip}:27769' in local[1]:
-        targets = local[1]
+    # Only peer endpoints verified in the bootstrap snapshot are reachable.
     (ETC / 'ntcp2-targets').write_text('\n'.join(targets) + '\n')
     (ETC / 'gateway.env').write_text(f'SERVER_B32={server_b32(dest)}\nSIP_HOST={ip}\nSIP_DOMAIN={domain}\n')
     print('Destination', server_b32(dest))

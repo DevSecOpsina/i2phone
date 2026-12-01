@@ -2,36 +2,39 @@
 
 > In Rust We Trust (c) Don't snitch on your own crew — nobody's clocking you.
 
-This guide deploys the self-hosted side of `i2phone`: the I2P router, the NTCP2 entry forwarder, `i2phone-server`, nginx with Let's Encrypt TLS, and FreeSWITCH on the PBX host.
+This guide deploys the self-hosted side of `i2phone`: the gateway I2P router (i2pd), the NTCP2 bridge (`i2phone-forwarder`), the signed bootstrap publisher, `i2phone-server`, nginx with Let's Encrypt TLS, and FreeSWITCH on the PBX host. The browser router is built and shipped with the PWA, not on the gateway; see [build-and-ci.md](build-and-ci.md).
 
 ## Target topology
 
 ```text
-Browser -> I2P tunnels -> NTCP2 entry forwarder -> i2phone-server -> FreeSWITCH -> SIP provider
+Browser (WASM router) -> WSS 443 /stream -> NTCP2 bridge -> allowlisted public NTCP2 peer -> I2P tunnels
+  -> gateway i2pd (server tunnel, inport 0) -> i2phone-server 127.0.0.1:15060 -> FreeSWITCH 127.0.0.1:5060 -> SIP provider
 ```
 
-All internal services bind to loopback. Only the I2P router's NTCP2 port and the owner-controlled TLS edge are exposed publicly.
+The calls reach `i2phone-server` only through I2P, as 16 Streaming connections to port `0` of the gateway Destination. The bridge relays the browser router's NTCP2 bytes to a public NTCP2 peer and has no route to `i2phone-server`.
+
+Public listeners: nginx on `80` and `443` (ACME, the snapshot and its sidecar, and the WSS `/stream` endpoint) and the gateway i2pd on `27769` (TCP and UDP rules, from `server/deploy/open_ports.py`). Everything else binds to loopback: the bridge on `127.0.0.1:18767` behind nginx, `i2phone-server` on `127.0.0.1:15060`, and FreeSWITCH on `127.0.0.1:5060`.
+
+Section 5 describes verification after a deployment, including the internal echo call.
 
 ## Prerequisites
 
-- Rocky Linux 9.9 host with Python 3.14 and a current stable Rust toolchain.
+- Rocky Linux 9.9 host. `server/deploy/install.sh` installs Python 3.12 into `/opt/i2phone/venv` and installs i2pd from the latest upstream release RPM after verifying its digest (`router.sh`). A current stable Rust toolchain is needed on the machine that builds the bridge.
 - FreeSWITCH listening on `127.0.0.1:5060` with a working provider gateway.
-- A current I2P router and the upstream Emissary components prepared with `scripts/prepare_emissary.py`.
 - Outbound SIP access to the provider gateway used by your FreeSWITCH dialplan.
+- A public IPv4 address with ports `80`, `443`, and `27769` reachable. The gateway needs no Emissary: the Emissary-based router runs in the browser.
 
 ## 1. Prepare the host
 
 ```sh
-python3 scripts/prepare_emissary.py
 python3 -m pip install -r server/requirements.txt
 cargo build --release --manifest-path forwarder/Cargo.toml
 ```
 
-Run the documented bootstrap script for the distribution and review the generated configuration before starting services:
+`server/deploy_pbx.sh <ssh-host> <pbx-ip> [pbx-domain]` builds the bridge, copies the server files to the host, and runs `server/deploy/install.sh`, which runs the steps below in order. Review the generated configuration before relying on the services. The scripts read `PBX_IP` and optionally `PBX_DOMAIN`. Do not run `configure_pbx.py` or `bootstrap.py` with `--help`: neither parses arguments, and `configure_pbx.py` starts the full deployment whatever it is given. Read `server/deploy/install.sh`, `configure_pbx.py`, and `configure_nginx.py` instead. The snapshot publisher does have a help text:
 
 ```sh
-python3 server/deploy/bootstrap.py --help
-python3 server/deploy/configure_pbx.py --help
+python3 server/deploy/refresh_netdb.py --help
 ```
 
 The repository also contains example systemd units, an I2P tunnel configuration, a certbot/nginx TLS setup, and port rules under `server/deploy/`. `configure_nginx.py` provisions nginx with Let's Encrypt ACME certificates via `certbot` bound to an IP-encoded hostname `<ip-dashes>.sslip.io` on ports `80` and `443`, so browsers trust the WSS endpoint with no custom CA import. The gateway IP and domain are supplied at deploy time via `PBX_IP` / `PBX_DOMAIN` and exist on the client only encrypted inside `usercard.txt`.
@@ -50,13 +53,39 @@ python3 server/cardgen.py --help
 
 Store private card material with restrictive file permissions. Copy the generated public key into `/etc/i2phone/authorized-cards.json` under the operator extension before connecting a client. See [usercard-spec.md](usercard-spec.md) for field semantics.
 
-## 3. Configure the NTCP2 entry forwarder
+## 3. Configure the I2P server tunnel and the NTCP2 bridge
 
-The forwarder accepts I2P tunnel streams and relays them to the loopback server. Review `server/deploy/tunnels.conf` and `server/deploy/i2phone-forwarder.service`. The forwarder must not be reachable directly from the public Internet except through the I2P router's NTCP2 listener.
+### The server tunnel (gateway i2pd)
 
-Keep the capability token from the card in the forwarder configuration. Rotate it when issuing a new card generation.
+Calls arrive through the gateway's own i2pd, not through the bridge. `server/deploy/tunnels.conf` defines one `type = server` tunnel: it forwards streams that arrive on the card Destination with destination port `0` (`inport = 0`) to `127.0.0.1:15060`, where `i2phone-server` listens. It uses the Ed25519 Destination in `i2phone-destination.dat` (`signaturetype = 7`), 16 inbound and 16 outbound tunnels of 1 hop, and a streaming window of 256. Those values are the ones the card's `i2p_*` fields record. `server/deploy/i2pd.conf` sets the router port `27769`, disables IPv6, sets `notransit = true` so the gateway router does not relay transit traffic for others, uses 1-hop exploratory tunnels, and disables the HTTP, HTTP proxy, SOCKS proxy, SAM, UPnP, and address book services.
 
-The forwarder relays both directions of a lane independently, so a browser that stops reading cannot hold back the audio it is sending, and it sets `TCP_NODELAY` on every accepted connection. `server/deploy/configure_nginx.py` matches that in `location = /stream` with `proxy_buffering off`, `proxy_request_buffering off`, and `tcp_nodelay on`: voice lanes are small periodic frames that must never wait for a buffer to fill.
+The 16 lanes of a call are 16 streams to that one tunnel. They are unrelated to the tunnel counts above.
+
+### The NTCP2 bridge (`i2phone-forwarder`)
+
+The bridge lets the browser router, which cannot open raw TCP, reach public NTCP2 peers. It relays WebSocket bytes to one TCP peer and holds no I2P keys. It does not accept I2P streams and does not connect to `i2phone-server`; `tunnels.conf` belongs to i2pd, not to the bridge. Review `server/deploy/i2phone-forwarder.service`, which starts it as `i2phone-forwarder --host ${FORWARDER_HOST} $ALLOWED_ORIGINS --capability-file /etc/i2phone/forwarder-capability --targets-file /etc/i2phone/ntcp2-targets`.
+
+The bridge listens on `127.0.0.1:18767` and refuses a non-loopback `--listen`. Only nginx reaches it, through `location = /stream` on `443`. It upgrades a request only when all of these hold:
+
+- `Host` equals `--host` (the deployment domain) and `Origin` equals one of the `--origin` values. `install.sh` allows `https://gluckdev.github.io`, `https://<domain>`, `http://localhost:8000`, and `http://127.0.0.1:8000`. A softphone served from any other origin is refused until you add it to `ALLOWED_ORIGINS` in `install.sh`, which rewrites `/etc/i2phone/forwarder.env` on every run.
+- The WebSocket subprotocol is `gipny.ntcp2.v1.<capability>` or `i2phone.ntcp2.v1.<capability>`. The old `i2phone.v1` name is rejected.
+- `?target=<ip:port>` is present and is a line of the allowlist `/etc/i2phone/ntcp2-targets`. There is no default target.
+
+Keep the capability token from the card in `/etc/i2phone/forwarder-capability`. Rotate it when issuing a new card generation.
+
+Limits: 128 concurrent relays (`--max-connections`, then `429`), a 5 s TCP connect to the peer, WebSocket frames and messages of at most 64 KiB, a 10 s write timeout, and a 120 s idle timeout with no payload in either direction. The bridge relays both directions independently, so a browser that stops reading cannot hold back what it is sending, and it sets `TCP_NODELAY` on every peer connection and on every connection it accepts. `server/deploy/configure_nginx.py` matches that in `location = /stream` with `proxy_buffering off`, `proxy_request_buffering off`, and `tcp_nodelay on`: NTCP2 records for small periodic voice frames must never wait for a buffer to fill.
+
+The allowlist is not a free list of hosts. It is generated from the signed snapshot (below): public IPv4 NTCP2 endpoints with ports from 16384 to 65535, excluding 27017, 31000, and 32000, taken from RouterInfos whose signature verifies and that were published at most 36 hours ago. The bridge re-reads the file every 30 s, so a new allowlist applies to new connections without a restart; an unreadable or empty file keeps the previous list, and relays that are already open keep their sockets.
+
+### Signed bootstrap renewal
+
+A card pins `snapshot_sha256`, and public RouterInfos age out, so a pinned snapshot goes stale while the card stays valid. `i2phone-netdb.service` (a oneshot, run as root) runs `server/deploy/refresh_netdb.py`, and `i2phone-netdb.timer` starts it at 00:00, 06:00, 12:00, and 18:00 (`Persistent=true`). `install.sh` installs both units, runs the service once, and enables the timer. Each run:
+
+1. Builds `snapshot.tar.gz` from the router's `router.info` and its netDb, keeping at most 2048 verified peers and failing unless at least 16 fresh signed NTCP2 peers are found.
+2. Computes the archive's SHA-256 and signs `I2PHONE-NETDB-V1\n<issued>\n<sha256>\n` with the Ed25519 signing key of the server Destination (`i2phone-destination.dat`, which the service reads as root). It refuses a Destination that is not an Ed25519 one.
+3. Writes the matching allowlist to `/etc/i2phone/ntcp2-targets`, replaces `snapshot.tar.gz`, and then writes the sidecar `snapshot.tar.gz.json` with `sha256`, `issued`, and `signature`, all in `/opt/i2phone/public`.
+
+nginx serves both files under the same domain with CORS `*` and `no-store`. The browser fetches the sidecar next to `snapshot_url`, verifies the signature with the key inside the card's Destination, and, if it is no more than 24 hours old, uses its digest instead of the card's pin; otherwise it keeps the pin. Because the sidecar must be fresh, a stopped timer lets it expire after 24 hours. Clients then fall back to the card's pin, which no longer matches the archive being served, and their router cannot start. Check `systemctl list-timers i2phone-netdb.timer` and the service log. The format is specified in [protocol/spec.md](../protocol/spec.md), section 2.3.
 
 `i2phone-server` waits up to 450 ms for a missing audio frame before skipping it (`--reorder-window-ms`).
 
@@ -81,24 +110,35 @@ The stock FreeSWITCH dialplan compares `${default_password}` with `1234` in its 
 
 ```sh
 systemctl enable --now i2phone-i2pd
+systemctl start i2phone-netdb.service
+systemctl enable --now i2phone-netdb.timer
 systemctl enable --now i2phone-forwarder
 systemctl enable --now i2phone-server
 systemctl enable --now nginx
 systemctl status i2phone-i2pd i2phone-forwarder i2phone-server nginx
+systemctl list-timers i2phone-netdb.timer
 ```
 
-Import the generated card into the browser softphone and confirm:
+The bridge will not start without a readable, non-empty `/etc/i2phone/ntcp2-targets`, so the snapshot service must have run once first. `refresh_netdb.py` does not wait: it fails when i2pd knows fewer than 16 fresh public NTCP2 peers, which is common on a new router. During installation `configure_pbx.py` waits up to 240 s for that and writes the first allowlist; rerun the service later if the timer's run failed.
 
+Import the generated card into the browser softphone and run these checks. This guide records no results for them: no end-to-end call through a production gateway has been verified, and none of the items below should be reported as passed until you have seen it.
+
+- `https://<domain>/snapshot.tar.gz.json` returns a `sha256` equal to the SHA-256 of `https://<domain>/snapshot.tar.gz`, with a recent `issued`.
 - The derived server `.b32.i2p` matches the server log output.
+- The router mode under **connection details** changes from **Starting I2P** to **Emissary (WebAssembly)**. A cold start can take minutes. **Offline preview** means no router started and nothing was sent.
 - All 16 lanes authenticate with `AUTH_OK`.
 - The lane matrix shows increasing packet counters during a call.
 - The provider receives the verified Caller ID in the SIP `INVITE`.
+
+Two scripted checks exist, and neither runs in CI. `python3 server/tests/live_smoke.py <card> --tcp <ip:port>` opens 16 lanes through a local i2pd client tunnel that you set up to the gateway's `.b32.i2p` address and dials only the built-in echo. `node scripts/test-i2p-echo.cjs <site-url> <card-file>` opens the card in a fresh Chromium profile (it needs `playwright-core` and Chrome, `CHROME_BIN` or `/usr/bin/google-chrome`), waits up to nine minutes for the live transport with 16 lanes, dials the echo test, and exits non-zero on failure.
 
 ## 6. Operational checks
 
 - Run `python3 -m pytest server/tests/ -q` after configuration changes; the suite includes the 16-lane, 2400-frame voice benchmark.
 - Review authentication failures for unknown public keys or replayed nonces.
-- Keep FreeSWITCH, I2P, Emissary, Rust crates, and Python packages current.
+- Keep FreeSWITCH, i2pd, Rust crates, and Python packages current. Rebuild the PWA with a newer pinned browser router deliberately: the router revision is pinned in `scripts/build_browser_router.py`.
+- Watch `i2phone-netdb.service` for failures. When the sidecar stops renewing, clients fall back to their cards' pinned digests within a day, and cold starts fail wherever a pin no longer matches the served archive.
+- Keep the bridge `Origin` list limited to the origins you serve the softphone from.
 - Rotate SIP passwords and reissue cards when an operator loses a device.
 
 Security boundaries are documented in [SECURITY.md](../SECURITY.md), and the wire protocol is in [protocol/spec.md](../protocol/spec.md).

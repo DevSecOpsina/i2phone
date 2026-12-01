@@ -1,5 +1,5 @@
 [Unit]
-Description=i2phone WebSocket NTCP2 and gateway byte forwarder
+Description=i2phone WebSocket transport to allowlisted NTCP2 peers
 After=network.target i2phone-server.service
 
 [Service]

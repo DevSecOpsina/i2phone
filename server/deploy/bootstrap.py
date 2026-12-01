@@ -4,6 +4,7 @@ import hashlib
 import io
 import ipaddress
 from pathlib import Path
+import random
 import struct
 import tarfile
 import time
@@ -53,7 +54,9 @@ def records(raw):
 
 def snapshot(router, output):
     data = {}
-    for path in [router / 'router.info', *sorted((router / 'netDb').glob('r*/routerInfo-*.dat'))]:
+    candidates = list((router / 'netDb').glob('r*/routerInfo-*.dat'))
+    random.SystemRandom().shuffle(candidates)
+    for path in [router / 'router.info', *candidates]:
         try:
             raw = path.read_bytes()
             found = records(raw)
@@ -61,7 +64,7 @@ def snapshot(router, output):
                 data[found[0]] = raw, found[1]
         except (OSError, IndexError, ValueError, InvalidSignature, struct.error):
             continue
-        if len(data) >= 256:
+        if len(data) >= 2048:
             break
     if len(data) < 16:
         raise ValueError(f'waiting for public NTCP2 RouterInfos ({len(data)}/16)')
@@ -74,6 +77,24 @@ def snapshot(router, output):
             tar.addfile(entry, io.BytesIO(raw))
     tmp.replace(output / 'snapshot.tar.gz')
     return len(data)
+
+
+def snapshot_targets(archive):
+    """Return the exact public peer endpoints a cold client can authenticate."""
+    peers = {}
+    with tarfile.open(archive, 'r:gz') as tar:
+        for entry in tar:
+            if not entry.isfile() or not 0 < entry.size <= 16384:
+                continue
+            try:
+                peer = records(tar.extractfile(entry).read())
+            except (IndexError, ValueError, InvalidSignature, struct.error):
+                continue
+            if peer:
+                peers[peer[0]] = peer[1]
+    if len(peers) < 16:
+        raise ValueError('snapshot has fewer than 16 fresh signed NTCP2 peers')
+    return sorted({address for endpoints in peers.values() for address in endpoints})
 
 
 if __name__ == "__main__":

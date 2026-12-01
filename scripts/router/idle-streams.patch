@@ -1,0 +1,83 @@
+--- a/src/network.rs
++++ b/src/network.rs
+@@ -698,3 +698,2 @@
+-            reader
+-                .read_exact(&mut len_bytes)
+-                .await
++            // An authenticated, idle voice lane has no application heartbeat.
++            reader.read_exact(&mut len_bytes[..1]).await
+@@ -702,16 +701,29 @@
+-
+-            let len = u32::from_be_bytes(len_bytes);
+-            if len == 0 {
+-                return Err("empty frame not allowed".to_string());
+-            }
+-            if len > gipny_libcore::relay::MAX_FRAME {
+-                return Err(format!("frame size {len} exceeds MAX_FRAME"));
+-            }
+-
+-            let mut payload = vec![0u8; len as usize];
+-            reader
+-                .read_exact(&mut payload)
+-                .await
+-                .map_err(|e| format!("peer closed during frame payload: {e}"))?;
+-
+-            Ok(payload)
++            let rest = async {
++                reader
++                    .read_exact(&mut len_bytes[1..])
++                    .await
++                    .map_err(|e| format!("peer closed connection: {e}"))?;
++
++                let len = u32::from_be_bytes(len_bytes);
++                if len == 0 {
++                    return Err("empty frame not allowed".to_string());
++                }
++                if len > 16384 {
++                    return Err(format!("frame size {len} exceeds MAX_FRAME"));
++                }
++
++                let mut payload = vec![0u8; len as usize];
++                reader
++                    .read_exact(&mut payload)
++                    .await
++                    .map_err(|e| format!("peer closed during frame payload: {e}"))?;
++
++                Ok(payload)
++            };
++
++            let timeout = TimeoutFuture::new(READ_TIMEOUT_MS);
++            futures::pin_mut!(rest, timeout);
++            match select(rest, timeout).await {
++                Either::Left((result, _)) => result,
++                Either::Right(_) => Err("partial phone frame timeout".into()),
++            }
+@@ -728,8 +740,2 @@
+-        let timeout = TimeoutFuture::new(READ_TIMEOUT_MS);
+-        futures::pin_mut!(read_future);
+-        futures::pin_mut!(cancel_future);
+-        futures::pin_mut!(timeout);
+-
+-        let result = select(read_future, select(cancel_future, timeout)).await;
+-
+-        match result {
++        futures::pin_mut!(read_future, cancel_future);
++        match select(read_future, cancel_future).await {
+@@ -737,14 +743,3 @@
+-            Either::Left((Err(e), _)) => {
+-                self.close();
+-                Err(e)
+-            }
+-            Either::Right((Either::Left(_), _)) => {
+-                if let Some(err) = self.fatal_error.lock().unwrap().as_ref() {
+-                    return Err(err.clone());
+-                }
+-                Err("stream closed".into())
+-            }
+-            Either::Right((Either::Right(_), _)) => {
+-                self.close();
+-                Err("read frame timed out (120s)".into())
+-            }
++            Either::Left((Err(error), _)) => { self.close(); Err(error) }
++            Either::Right(_) => Err(self.fatal_error.lock().unwrap().clone()
++                .unwrap_or_else(|| "stream closed".into())),

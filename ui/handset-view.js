@@ -231,7 +231,6 @@ export function renderTelemetry(telemetry) {
     view.jitter.textContent = `Jitter buffer ${Math.round(stats.jitterFill * 100)}%`;
   }
   ui.laneSummary.textContent = `${telemetry.activeLanes} lanes ready - ${telemetry.totalFrames} frames striped`;
-  ui.tunnelPool.textContent = telemetry.tunnelPool;
   const health = telemetry.jitter ?? {};
   setStatus(
     ui.jitterStatus,

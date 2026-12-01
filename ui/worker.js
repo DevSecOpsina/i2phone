@@ -1,7 +1,9 @@
 // Dedicated Web Worker for lane striping, signaling frames, and jitter buffering.
 // With a live transport the Rust SoftphoneEngine signs AUTH, builds the control
-// frames, and stripes audio over 16 forwarder WebSockets. Without one the
-// message handler is a synchronous loopback simulation that Node tests drive.
+// frames, and stripes audio over 16 I2P Streaming lanes. The lanes are opened by
+// the browser-hosted I2P router, which the worker boots once and keeps across
+// lane reconnects. Without a live transport the message handler is a synchronous
+// loopback simulation that Node tests drive; it never touches the network.
 
 import {
   buildAudioFrame,
@@ -16,6 +18,7 @@ import {
   sha256,
 } from './protocol.js';
 import { bytesToHex, utf8Encode } from './encoding.js';
+import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigured } from './browser-router.js';
 import { LiveTransport, TRANSPORT_LIVE, TRANSPORT_LOOPBACK } from './live-transport.js';
 import { loadWasmRouter } from './wasm-loader.js';
 
@@ -35,9 +38,12 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     sequence: 0,
     timestampSamples: 0,
     loopback: options.loopback ?? true,
-    // Live mode is opt-in; deps lets tests inject the WASM module and sockets.
+    // Live mode is opt-in; deps lets tests inject the WASM modules.
     wantLive: Boolean(options.live),
     deps: options.deps ?? {},
+    // The browser I2P router outlives the lane transport that uses it.
+    router: null,
+    routerStarting: null,
     live: null,
     transport: 'loopback',
     callId: '',
@@ -47,7 +53,6 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     playoutTimer: null,
     reconnectTimer: null,
     reconnectAttempt: 0,
-    hadLive: false,
     connectGeneration: 0,
     callActive: false,
     muted: false,
@@ -107,7 +112,6 @@ export function laneTelemetry(state) {
     serverB32: state.card?.serverB32 ?? null,
     sessionId: state.sessionId,
     transport: state.transport,
-    tunnelPool: `${state.lanes} in / ${state.lanes} out`,
     activeLanes: live?.activeLanes ?? state.lanes,
     totalFrames: live?.totalFrames ?? state.sequence,
     muted: state.muted,
@@ -218,10 +222,13 @@ function clearReconnectTimer(state) {
   state.reconnectTimer = null;
 }
 
+// Live mode needs the Destination and everything the browser router boots from.
+function liveConfigured(state) {
+  return state.wantLive && routerConfigured(state.card);
+}
+
 function scheduleReconnect(state, emit, reason) {
-  if (!state.wantLive || state.deps.autoReconnect === false || !state.card?.forwarderUrl || !state.card?.forwarderCapability) {
-    return;
-  }
+  if (!liveConfigured(state) || state.deps.autoReconnect === false) return;
   clearReconnectTimer(state);
   const base = state.deps.reconnectBaseMs ?? RECONNECT_BASE_MS;
   const max = state.deps.reconnectMaxMs ?? RECONNECT_MAX_MS;
@@ -238,14 +245,45 @@ function scheduleReconnect(state, emit, reason) {
   state.reconnectTimer = setTimeout(() => {
     state.reconnectTimer = null;
     if (generation !== state.connectGeneration) return;
-    if (state.wantLive && !state.live && state.card?.forwarderUrl && state.card?.forwarderCapability) {
+    if (state.wantLive && !state.live && routerConfigured(state.card)) {
       state.connecting = connectLive(state, emit);
     }
   }, delayMs);
   state.reconnectTimer.unref?.();
 }
 
-// Opens the 16 forwarder lanes; any failure degrades to the loopback preview.
+// The router is started once: a reconnect reuses its tunnels instead of paying
+// the cold start again. A router that reported a fatal failure is replaced.
+function ensureRouter(state, wasm, emit) {
+  if (state.router && !state.router.closed && !state.router.failure) return Promise.resolve(state.router);
+  state.router?.close();
+  state.router = null;
+  if (state.routerStarting) return state.routerStarting;
+  const card = state.card;
+  const starting = (async () => {
+    const module = state.deps.routerModule ?? await loadBrowserRouterModule(wasm);
+    return BrowserI2PRouter.start({
+      module,
+      card,
+      timeoutMs: state.deps.routerTimeoutMs,
+      onBoot: (boot) => state.routerStarting === starting && emit('transport', {
+        mode: 'connecting', label: 'starting the I2P router', ready: 0, total: state.lanes, boot,
+      }),
+    });
+  })().then((router) => {
+    if (state.routerStarting !== starting) { router.close(); throw new Error('Router startup superseded'); }
+    state.router = router;
+    return router;
+  }).finally(() => {
+    if (state.routerStarting === starting) state.routerStarting = null;
+  });
+  state.routerStarting = starting;
+  return state.routerStarting;
+}
+
+// Boots the browser I2P router, then opens the 16 Streaming lanes through it.
+// There is no other path to the gateway: any failure degrades to the loopback
+// preview, which sends nothing.
 export async function connectLive(state, emit, message = {}) {
   clearReconnectTimer(state);
   // A later connect or disconnect supersedes this attempt while it is pending.
@@ -253,7 +291,7 @@ export async function connectLive(state, emit, message = {}) {
   state.transport = 'connecting';
   const generation = state.connectGeneration;
   const current = () => generation === state.connectGeneration;
-  emit('transport', { mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', ready: 0, total: state.lanes });
+  emit('transport', { mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', phase: 'start', ready: 0, total: state.lanes });
   let transport = null;
   try {
     let wasm = state.deps.wasm;
@@ -263,18 +301,22 @@ export async function connectLive(state, emit, message = {}) {
       wasm = router.module;
     }
     if (!current()) return false;
+    const router = state.deps.router ?? await ensureRouter(state, wasm, emit);
+    if (!current()) return false;
+    emit('transport', { mode: 'connecting', label: 'opening I2P streams to the gateway', phase: 'lines', ready: 0, total: state.lanes });
     transport = new LiveTransport({
       card: state.card,
       wasm,
-      WebSocketClass: state.deps.WebSocketClass ?? globalThis.WebSocket,
+      router,
+      port: state.deps.streamPort,
+      connectTimeoutMs: state.deps.connectTimeoutMs,
       timeoutMs: state.deps.timeoutMs,
       openAttempts: state.deps.openAttempts,
       retryBaseMs: state.deps.retryBaseMs,
-      keepaliveMs: state.deps.keepaliveMs,
       onControl: (control) => current() && handleGatewayControl(state, emit, control),
       onAudio: () => {},
       onProgress: (ready, total) => current() && emit('transport', {
-        mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', ready, total,
+        mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', phase: 'lines', ready, total,
       }),
       onLaneClosed: () => current() && broadcast(state, emit, 'telemetry'),
       onClosed: (reason) => {
@@ -289,7 +331,8 @@ export async function connectLive(state, emit, message = {}) {
     transport?.close();
     if (!current()) return false;
     fallBackToLoopback(state, emit, error.message, message);
-    if (state.hadLive && !/rejected lane|refused registration/i.test(error.message)) {
+    // A refused card or signature is final; everything else may heal.
+    if (!error.permanent && !/rejected lane|refused registration/i.test(error.message)) {
       scheduleReconnect(state, emit, error.message);
     }
     return false;
@@ -298,7 +341,6 @@ export async function connectLive(state, emit, message = {}) {
     transport.close();
     return false;
   }
-  state.hadLive = true;
   state.reconnectAttempt = 0;
   clearReconnectTimer(state);
   state.live = transport;
@@ -315,10 +357,12 @@ export function disconnectLive(state) {
   state.connectGeneration += 1;
   clearReconnectTimer(state);
   state.reconnectAttempt = 0;
-  state.hadLive = false;
   stopLiveMedia(state);
   state.live?.close();
   state.live = null;
+  state.router?.close();
+  state.router = null;
+  state.routerStarting = null;
   state.transport = 'loopback';
 }
 
@@ -427,7 +471,7 @@ export function processMessage(state, message, emit) {
       return;
 
     case 'connect':
-      if (state.wantLive && !state.live && state.card?.forwarderUrl && state.card?.forwarderCapability) {
+      if (liveConfigured(state) && !state.live) {
         // Asynchronous: progress is reported through transport events.
         state.connecting = connectLive(state, emit, message);
         return;
@@ -436,7 +480,7 @@ export function processMessage(state, message, emit) {
       return;
 
     case 'reconnect':
-      if (state.wantLive && state.card?.forwarderUrl && state.card?.forwarderCapability) {
+      if (liveConfigured(state)) {
         clearReconnectTimer(state);
         state.reconnectAttempt = 0;
         if (state.live) {

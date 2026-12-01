@@ -10,24 +10,28 @@ Security fixes are applied to the latest tagged release and the `main` branch. R
 
 ### Assets
 
-- The virtual phone card (`usercard.txt`, `I2CARD2-...`, or legacy `I2CARD1-...`), including Ed25519 credentials and the per-operator SIP password.
+- The virtual phone card (`usercard.txt`, `I2CARD2-...`, or legacy `I2CARD1-...`), including Ed25519 credentials, the per-operator SIP password, and the NTCP2 bridge capability token.
 - The verified outbound Caller ID and the saved card in the browser's device storage.
 - Voice frames and signaling frames crossing the 16 I2P lanes.
+- The server Destination's private key, which identifies the gateway and signs bootstrap digests.
 - The availability and integrity of the self-hosted PBX gateway.
 
 ### Adversaries
 
-- A passive observer on the local network or the public Internet who can see the NTCP2 entry point.
+- A passive observer on the local network or the public Internet who can see the browser's TLS connection to the NTCP2 bridge (`wss://<ip-dashes>.sslip.io/stream`), the snapshot downloads, and the gateway's public i2pd port.
 - An active attacker who can tamper with I2P streams, inject frames, or replay authentication messages.
 - A malicious or compromised browser extension or script running in the same origin.
 - An operator with host-level access to the server who can read configuration files.
+- The operator of the NTCP2 bridge and snapshot host, and the operators of the public NTCP2 peers the browser router talks to.
 
 ### Assumptions
 
-- The browser origin serving the PWA is trusted and delivered over a secure context.
+- The browser origin serving the PWA is trusted and delivered over a secure context. The router package (`router-pkg/`) is served from that same origin, so it is only as trustworthy as the origin.
 - The card file or code is handed to its user over a channel the operator trusts; possession of it is what authorizes the phone.
 - The server host, I2P router, and FreeSWITCH installation are administered by the owner.
 - The server Destination bytes in a card came from a trusted enrollment channel.
+- The browser router build is experimental. It is a pinned and patched Emissary, not an unmodified upstream: gipny's client-only NTCP2 patch, plus two i2phone patches (`scripts/router/one-hop.patch` and `scripts/router/idle-streams.patch`) and one added entry point. No audit of it is recorded in this repository.
+- Tunnels are short. The browser router and the gateway use 1-hop exploratory and application tunnels, which gives less protection against a hostile tunnel hop than the upstream defaults this build replaces (2 hops for exploratory tunnels and 3 for application tunnels, per the comments in `one-hop.patch`). The router's own tunnel counts are its defaults. No end-to-end call through a production gateway has been verified, so treat every property below as an intended design that still needs that verification.
 
 ## Virtual phone card
 
@@ -65,6 +69,12 @@ Boundaries:
 - Passphrase-protected OPFS profiles of earlier releases, and files that cannot be read, are never deleted by the softphone: startup skips them, and opening or changing a card replaces only device profiles written by this release.
 - Saves and deletions are coordinated across all tabs of the same origin. Every storage transaction runs under one exclusive Web Lock (`i2phone-device-vault`), and the origin keeps a generation counter in OPFS (`device-state.json`: a card epoch that advances whenever the saved card is replaced or removed, a write epoch that advances with every claimed write, and the active profile). A save first claims its generation under the lock, encrypts outside the lock, and is committed under the lock only if no other tab claimed anything in between; otherwise it writes and deletes nothing. A save or a **Change card** from a tab that still shows an older card therefore can neither bring that card back nor remove the card another tab opened. Within one tab the same operations also run strictly in order. Browsers without the Web Locks API fall back to the in-tab ordering only.
 
+The browser I2P router adds its own storage, separate from the card:
+
+- Its I2P Destination is generated fresh in memory on every router start and is never written to disk or to the card.
+- It keeps public RouterInfo archives (the verified snapshot and a live netDb) in Cache Storage under `gipny-public-netdb*`, in entries of at most 4 MiB. They hold public data only, and the router re-verifies every record on each read. The service worker deletes only caches whose names start with `i2phone-`, so these caches survive a PWA update.
+- The NTCP2 bridge capability token is read from the card into the worker and the router. The adapter redacts it from router events and error messages. It is not stored anywhere other than inside the sealed card.
+
 `ui/vault.js` also contains a passphrase-based envelope (`I2PHONE-OPFS-VAULT-V1`: Argon2id and XChaCha20-Poly1305 in pure JavaScript, pinned by the RFC 9106 and RFC 8439 test vectors). It is used only to read those earlier profiles; the user interface never asks for a passphrase.
 
 ## Offline shell and updates
@@ -81,20 +91,50 @@ I2PHONE/1|<session_id>|<lane_id>|<operator_extension>|<timestamp_ms>|<nonce_hex>
 
 The server verifies the signature against the public key authorized for that extension in `/etc/i2phone/authorized-cards.json`. Replay protection uses nonces and short timestamp windows. All 16 lanes are authenticated independently, so an injected lane cannot join a session without the card key.
 
+`AUTH` and every other `I2PHONE/1` frame travel inside the I2P Streaming connection to the card Destination, so the NTCP2 bridge never sees them. `I2PHONE/1` itself adds authentication and no second encryption layer: the confidentiality of lane contents comes from I2P between the browser router and the gateway's i2pd, and the frames are plaintext to the gateway.
+
 Card integrity has two layers:
 
 - The `.b32.i2p` address is recomputed as Base32(SHA-256(raw Destination bytes)) plus `.b32.i2p`; a mismatched `server_b32` rejects the card.
 - Card codes must be canonical JSON; trailing junk and non-canonical encodings are rejected.
 
-## NTCP2 entry forwarder trust boundary
+## Browser router and NTCP2 bridge trust boundary
 
-The NTCP2 entry forwarder is the only public network listener. It terminates I2P tunnels from the client and forwards stream payloads to `i2phone-server` on the loopback interface.
+The softphone has one path to the gateway: the browser-hosted I2P router. The NTCP2 bridge (`i2phone-forwarder`, behind nginx) exists only so that router can reach public NTCP2 peers from a browser. There is no direct, WebSocket, or other fallback. When the router package is missing or the router cannot start, the handset opens a local offline preview that sends nothing.
 
-- The forwarder does not hold card seeds, SIP passwords, or browser device keys.
-- It authenticates streams by lane handshake material before relay and enforces the 16-lane session contract.
-- Only loopback connections from the I2P router and the server process are accepted for internal services.
-- TLS is terminated at the owner-controlled edge; certificate material stays on the server host.
-- The forwarder is a trust boundary, not a cryptographic endpoint: end-to-end frame authentication is verified by `i2phone-server`.
+What the bridge does and does not do:
+
+- It relays the router's NTCP2 bytes between a WebSocket and one TCP peer. It does not terminate I2P tunnels, does not speak `I2PHONE/1`, and has no endpoint for `i2phone-server` or FreeSWITCH.
+- It holds no card seeds, SIP passwords, browser device keys, or NTCP2 session keys. It cannot decrypt what it relays.
+- It forwards only to `IP:port` values in the allowlist file, which `refresh_netdb.py` writes from the signed snapshot (public IPv4 NTCP2 endpoints only). Other targets, and requests without a target, are refused.
+- It requires exactly one allowed `Host` and `Origin` and the capability token in the WebSocket subprotocol, compared in constant time. The `Origin` header is set by browsers and is trivially forged by any other client, so the capability is the real credential. It is one shared bearer token for the deployment, held inside every sealed card. A holder who forges the header can have the bridge open TCP connections to the allowlisted NTCP2 peers, within the 128-relay limit, and nothing else. Rotate the token when a card leaks.
+- It enforces 128 concurrent relays, 64 KiB frames, a 5 s connect, a 10 s write timeout, and a 120 s idle timeout. The 128-relay limit is also what an attacker can exhaust to deny the bridge to real users.
+- It listens only on loopback; nginx terminates TLS at the owner-controlled edge, and certificate material stays on the server host.
+- It is a trust boundary and not an authentication endpoint: `i2phone-server` verifies the card signature end to end, inside I2P.
+
+### What each party can learn
+
+| Party | Learns | Does not learn |
+| --- | --- | --- |
+| Local network observer | The browser talks TLS to the gateway domain, how much, and when | Anything inside TLS |
+| NTCP2 bridge (nginx and `i2phone-forwarder`) | The browser's IP address and TLS metadata, the `Origin`, that the client has the capability, the chosen peer, byte volume and timing | `I2PHONE/1` frames, the dialed number, the card Destination, the client's I2P Destination, any key |
+| Snapshot host (same nginx) | The IP address and time of each snapshot and sidecar fetch | Anything about calls |
+| Public NTCP2 peer | The bridge host's IP address as the connecting address, and ordinary router traffic | The browser's IP address, call content |
+| Terminating gateway (i2pd and `i2phone-server`) | The client's fresh, memory-only I2P Destination, and in `I2PHONE/1` the operator extension, the card's Ed25519 public key, the dialed number, the verified Caller ID, the audio, and per-lane timing | The browser's IP address from the I2P path; `i2phone-server` sees only loopback connections |
+
+Two limits follow from this layout:
+
+- The gateway operator normally runs the bridge, the snapshot host, and the terminating gateway. That operator sees a browser's IP on the bridge and a call on the gateway at the same time, and can match them by timing and volume. The design does not hide a user from the operator of their own gateway.
+- The first hop is not necessarily the gateway: the allowlist contains every fresh peer in the snapshot, and the gateway's own i2pd is only one of them when its public NTCP2 address passes the same checks. The gateway sets `notransit = true`, so it does not relay traffic for others.
+
+### Signed bootstrap renewal
+
+A card pins `snapshot_sha256`, and the router checks the downloaded snapshot against a digest before it trusts anything in it. Because public RouterInfos expire, `i2phone-netdb.service` re-publishes a fresh snapshot every six hours together with a sidecar, `snapshot.tar.gz.json`, holding a new SHA-256, an issue time, and an Ed25519 signature by the server Destination's key. The browser accepts it only if the signature verifies against the key inside the card's Destination, `issued` is within the last 24 hours (and at most 300 seconds ahead), the sidecar is small and fetched without redirects, and the digest has the expected form. Otherwise it keeps the card's own pin.
+
+- The Destination bytes in the card stay the only root of trust. A tampered archive fails the digest check, and the snapshot host cannot make the browser accept a digest that the card's Destination key did not sign.
+- Whoever holds the Destination private key could sign a digest for a snapshot made of attacker-chosen routers and so steer the routers of cards toward a hostile peer set. That key already identifies the gateway. `i2phone-netdb.service` reads it as root, so protect `/opt/i2phone/router` accordingly.
+- A captured sidecar can be replayed for at most 24 hours, and it replays an older snapshot that the key holder did sign. The publisher includes only RouterInfos published within the last 36 hours.
+- A failed or stopped renewal fails closed: the client falls back to the card's pin, and if the served archive no longer matches it, the router does not start and the preview opens.
 
 ## Caller ID handling
 
@@ -102,11 +142,12 @@ The required field **Your verified phone number*** is validated in the browser b
 
 ## Operational hardening
 
-- Keep the host firewall limited to the I2P NTCP2 port, the HTTPS edge, and administrative access from trusted networks.
-- Run the forwarder, router, server, and TLS terminator as separate systemd units with least-privilege users.
+- Keep the host firewall limited to the gateway i2pd port `27769` (TCP and UDP), the HTTP and HTTPS edge on `80` and `443`, and administrative access from trusted networks. The NTCP2 bridge, `i2phone-server`, and FreeSWITCH bind to loopback and must stay unreachable from outside.
+- Run the NTCP2 bridge, i2pd, `i2phone-server`, and the TLS terminator as separate systemd units with least-privilege users. `i2phone-netdb.service` is the exception: it runs as root with a strict read-only file system except `/opt/i2phone/public` and `/etc/i2phone`, because it reads the Destination private key.
+- Keep the bridge's `Origin` list limited to the origins that serve the softphone, and rotate the bridge capability together with new cards when one leaks.
 - Rotate operator SIP passwords when a card is lost; issue a new card and remove the old public key from the authorization list.
-- Keep upstream Emissary, I2P, Rust crates, Node.js, Python packages, and FreeSWITCH on current releases.
-- Monitor authentication failures and lane degradation telemetry.
+- Keep i2pd, Rust crates, Node.js, Python packages, and FreeSWITCH on current releases. Move the pinned browser router revision deliberately and review it, because it ships to every user's browser.
+- Monitor authentication failures, lane degradation telemetry, and failures of `i2phone-netdb.service`.
 
 ## Vulnerability reporting
 

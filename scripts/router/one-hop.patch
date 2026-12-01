@@ -1,0 +1,21 @@
+--- a/src/router.rs
++++ b/src/router.rs
+@@ -36,5 +36,10 @@
+         refresh_interval: Some(1),
+         metrics: Some(MetricsConfig { port: 0 }),
+-        // Default exploratory pool: 3 inbound + 3 outbound, 2 hops each.
++        exploratory: Some(emissary_core::ExploratoryConfig {
++            inbound_len: Some(1),
++            outbound_len: Some(1),
++            inbound_count: None,
++            outbound_count: None,
++        }),
+         // No transit, SAM/I2CP, UDP/SSU2, local IPs or insecure hop selection.
+         ..Config::default()
+--- a/upstream/emissary/emissary-core/src/sam/mod.rs
++++ b/upstream/emissary/emissary-core/src/sam/mod.rs
+@@ -144,2 +144,2 @@
+-        pub const INBOUND_HOPS: usize = 3;
+-        pub const OUTBOUND_HOPS: usize = 3;
++        pub const INBOUND_HOPS: usize = 1;
++        pub const OUTBOUND_HOPS: usize = 1;

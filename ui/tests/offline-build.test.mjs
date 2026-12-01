@@ -223,7 +223,7 @@ test('npm build produces deterministic ui/dist artifacts with the JS fallback sh
     'manifest.webmanifest', 'icon-192.png', 'icon-512.png',
     'index.html', 'styles.css', 'app.js', 'worker.js', 'audio-worklet.js',
     'protocol.js', 'encoding.js', 'hash.js', 'crypto.js', 'vault.js',
-    'wasm-loader.js', 'live-transport.js', 'call-controller.js', 'demo-card.js', 'session.js',
+    'wasm-loader.js', 'live-transport.js', 'browser-router.js', 'router-bootstrap.js', 'call-controller.js', 'demo-card.js', 'session.js',
     'phone-info.js', 'wasm-pkg/i2phone_shim.js', 'build-manifest.json', 'sw.js',
   ];
   for (const name of required) {

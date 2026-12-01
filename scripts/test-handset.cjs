@@ -86,6 +86,9 @@ const { readFile } = require('node:fs/promises');
     const privacyNote = page.locator('.security-note');
     assert.ok(await privacyNote.isVisible());
     assert.match(await privacyNote.innerText(), /100% local browser client/);
+    const progress = page.getByRole('progressbar', { name: 'I2P connection' });
+    assert.equal(await progress.getAttribute('aria-valuenow'), '100');
+    assert.match(await progress.innerText(), /Connected via I2P/);
     for (const [width, height] of [[320, 640], [360, 720], [390, 844]]) {
       await page.setViewportSize({ width, height });
       const readyHeight = await page.evaluate(() => document.documentElement.scrollHeight);

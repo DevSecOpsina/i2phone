@@ -1,22 +1,24 @@
-// Live I2PHONE/1 transport: 16 binary WebSocket lanes to the entry forwarder,
-// driven by the Rust SoftphoneEngine. The forwarder relays each socket to the
-// gateway as a raw byte stream, so frames are reassembled per lane.
+// Live I2PHONE/1 transport: 16 I2P Streaming lanes to the server Destination on
+// the card, opened through the browser-hosted I2P router and driven by the Rust
+// SoftphoneEngine. A lane is an ordered byte stream, so frames are reassembled
+// per lane. There is no WebSocket lane and no direct path: the card's forwarder
+// only bridges the router's NTCP2 traffic.
 
 import { readU32be, utf8Decode } from './encoding.js';
+import { LANE_CONNECT_TIMEOUT_MS, STREAM_PORT } from './browser-router.js';
 import { buildControlFrame, FRAME_KIND_AUDIO, FRAME_KIND_CONTROL, FRAME_SAMPLES, LANE_COUNT } from './protocol.js';
 
-export const TRANSPORT_LIVE = 'live 16-lane I2P gateway';
+export const TRANSPORT_LIVE = 'live 16-lane I2P streaming';
 export const TRANSPORT_LOOPBACK = 'loopback fallback';
 
 const MAX_FRAME_BYTES = 16 * 1024;
 // A lane with more than this queued is behind: audio goes to the other lanes.
-const MAX_SOCKET_BACKLOG = 16384;
+const MAX_LANE_BACKLOG = 16384;
 const OPEN_ATTEMPTS = 3;
 const RETRY_BASE_MS = 250;
-// Browsers queue WebSocket handshakes to one host, so 16 lanes over a slow
-// path open one after another. The gateway drops unregistered sessions at 90 s.
-const OPEN_TIMEOUT_MS = 45000;
-const KEEPALIVE_INTERVAL_MS = 30000;
+// All 16 streams connect at once over a router that already has its tunnels.
+// A stream connect can take up to LANE_CONNECT_TIMEOUT_MS, so one retry fits.
+const OPEN_TIMEOUT_MS = 2 * LANE_CONNECT_TIMEOUT_MS;
 const BIAS = 132;
 
 // wasm-bindgen reports Rust errors as plain strings.
@@ -34,16 +36,16 @@ export function muLawToFloat(byte) {
   return (value & 0x80 ? -magnitude : magnitude) / 32768;
 }
 
-// Splits a lane byte stream into complete frames, each with its u32 length.
-// WebSocket payloads arrive as ArrayBuffer, as a typed array view (which may
-// cover only part of its buffer), or as a Blob when binaryType was not honored.
+// Normalizes a lane read to bytes: an ArrayBuffer, a typed array view (which may
+// cover only part of its buffer), or a Blob. Blobs resolve asynchronously.
 export function payloadBytes(data) {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   if (typeof data?.arrayBuffer === 'function') return data.arrayBuffer().then((buffer) => new Uint8Array(buffer));
-  throw new Error('Gateway sent a non-binary WebSocket message');
+  throw new Error('Gateway sent a non-binary lane message');
 }
 
+// Splits a lane byte stream into complete frames, each with its u32 length.
 export class FrameReader {
   constructor() {
     this.buffer = new Uint8Array(0);
@@ -68,22 +70,25 @@ export class FrameReader {
   }
 }
 
+// `router` opens lanes: router.connect(address, port, timeoutMs) resolves with
+// { read(): Promise<bytes>, write(frame): Promise<void>, close() }. The router
+// belongs to the caller and outlives this transport.
 export class LiveTransport {
   constructor({
-    card, wasm, WebSocketClass, timeoutMs = OPEN_TIMEOUT_MS, openAttempts = OPEN_ATTEMPTS, retryBaseMs = RETRY_BASE_MS,
-    keepaliveMs = KEEPALIVE_INTERVAL_MS, redundantLanes = true, onControl, onAudio, onProgress, onLaneClosed, onClosed,
+    card, wasm, router, port = STREAM_PORT, connectTimeoutMs = LANE_CONNECT_TIMEOUT_MS, timeoutMs = OPEN_TIMEOUT_MS,
+    openAttempts = OPEN_ATTEMPTS, retryBaseMs = RETRY_BASE_MS, redundantLanes = true,
+    onControl, onAudio, onProgress, onLaneClosed, onClosed,
   }) {
-    if (!card?.forwarderUrl || !card?.forwarderCapability || !card?.cardCode) {
-      throw new Error('Card has no forwarder endpoint');
-    }
-    if (typeof WebSocketClass !== 'function') throw new Error('WebSocket is not available');
+    if (!card?.serverB32 || !card?.cardCode) throw new Error('Card has no I2P destination');
+    if (typeof router?.connect !== 'function') throw new Error('Browser I2P router is not available');
     this.card = card;
     this.wasm = wasm;
-    this.WebSocketClass = WebSocketClass;
+    this.router = router;
+    this.port = port;
+    this.connectTimeoutMs = connectTimeoutMs;
     this.timeoutMs = timeoutMs;
     this.openAttempts = Math.max(1, openAttempts);
     this.retryBaseMs = retryBaseMs;
-    this.keepaliveMs = keepaliveMs;
     this.redundantLanes = Boolean(redundantLanes);
     this.onControl = onControl ?? (() => {});
     this.onAudio = onAudio ?? (() => {});
@@ -91,10 +96,9 @@ export class LiveTransport {
     this.onLaneClosed = onLaneClosed ?? (() => {});
     this.onClosed = onClosed ?? (() => {});
     this.engine = null;
-    this.sockets = [];
-    this.readers = [];
+    // Per lane: { lane, reader, backlog, closed, lost } for the current stream.
+    this.lanes = [];
     this.retryTimers = new Set();
-    this.keepaliveTimer = null;
     this.authenticated = new Set();
     this.acceptingAudio = false;
     this.established = false;
@@ -142,61 +146,30 @@ export class LiveTransport {
       const established = () => {
         clearTimeout(timer);
         this.established = true;
-        this.startKeepalive();
         resolve(this);
       };
       for (let laneId = 0; laneId < LANE_COUNT; laneId += 1) this.openLane(laneId, 1, fail, established);
     });
   }
 
-  startKeepalive() {
-    if (!(this.keepaliveMs > 0)) return;
-    if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
-    this.keepaliveTimer = setInterval(() => this.sendKeepalives(), this.keepaliveMs);
-    this.keepaliveTimer.unref?.();
-  }
-
-  sendKeepalives() {
-    if (this.closed || !this.established) return;
-    const now = Date.now();
-    for (const laneId of this.authenticated) {
-      const socket = this.sockets[laneId];
-      if (socket?.readyState !== 1) continue;
-      try {
-        socket.send(buildControlFrame({ type: 'PING', lane_id: laneId, ts: now }));
-      } catch {
-        // Closed/errored sockets are handled by onclose/onerror.
-      }
-    }
-  }
-
-  // One lane socket. A socket that dies before AUTH_OK is reopened with
-  // backoff; an explicit rejection by the gateway is final.
+  // One lane stream. A stream that dies before AUTH_OK is closed first and then
+  // reopened with backoff, so the router never holds more than 16 streams; an
+  // explicit rejection by the gateway is final.
   openLane(laneId, attempt, fail, established) {
     if (this.closed) return;
-    let socket;
-    try {
-      socket = new this.WebSocketClass(this.card.forwarderUrl, [`i2phone.v1.${this.card.forwarderCapability}`]);
-    } catch (error) {
-      fail(`forwarder WebSocket could not be created: ${error.message}`);
-      return;
-    }
-    socket.binaryType = 'arraybuffer';
-    this.sockets[laneId] = socket;
-    this.readers[laneId] = new FrameReader();
+    const slot = { lane: null, reader: new FrameReader(), backlog: 0, closed: false, lost: null };
+    this.lanes[laneId] = slot;
     let sentAt = 0;
-    let pending = null;
-    const current = () => !this.closed && this.sockets[laneId] === socket;
+    const current = () => !this.closed && this.lanes[laneId] === slot;
     const lost = (reason) => {
-      if (!current()) return;
+      if (!current() || slot.closed) return;
       if (this.established) {
         this.laneLost(laneId, reason);
       } else if (this.authenticated.has(laneId) || attempt >= this.openAttempts) {
         fail(reason);
       } else {
-        // Detach the dead socket so its late events cannot touch the retry.
-        socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
-        this.sockets[laneId] = null;
+        this.releaseSlot(slot);
+        this.lanes[laneId] = null;
         const retry = setTimeout(() => {
           this.retryTimers.delete(retry);
           this.openLane(laneId, attempt + 1, fail, established);
@@ -204,10 +177,10 @@ export class LiveTransport {
         this.retryTimers.add(retry);
       }
     };
+    slot.lost = lost;
     const handle = (bytes) => {
-      if (!current()) return;
       try {
-        for (const frame of this.readers[laneId].push(bytes)) {
+        for (const frame of slot.reader.push(bytes)) {
           if (!this.authenticated.has(laneId)) {
             this.acceptAuth(laneId, frame, Date.now() - sentAt);
             if (this.authenticated.size === LANE_COUNT) this.send(0, engineCall(() => this.engine.register()));
@@ -216,8 +189,7 @@ export class LiveTransport {
             if (message?.type === 'REGISTERED') {
               this.freeSms = message.free_sms === true;
               established();
-            }
-            else if (message?.type === 'ERROR') fail(`gateway refused registration: ${message.reason ?? 'unknown reason'}`);
+            } else if (message?.type === 'ERROR') fail(`gateway refused registration: ${message.reason ?? 'unknown reason'}`);
           } else {
             this.receive(laneId, frame);
           }
@@ -227,39 +199,42 @@ export class LiveTransport {
         else fail(error.message);
       }
     };
-    socket.onopen = () => {
-      if (!current()) return;
+    // Reads run strictly one after another, so the lane byte stream keeps its order.
+    const pump = async () => {
       try {
-        sentAt = Date.now();
-        socket.send(engineCall(() => this.engine.auth_frame(laneId)));
+        while (current() && !slot.closed) {
+          const bytes = await payloadBytes(await slot.lane.read());
+          if (!current() || slot.closed) return;
+          handle(bytes);
+        }
       } catch (error) {
-        fail(error.message);
+        lost(error?.message || 'lane stream closed');
       }
     };
-    socket.onmessage = (event) => {
-      if (!current()) return;
-      let bytes;
-      try {
-        bytes = payloadBytes(event.data);
-      } catch (error) {
-        lost(error.message);
+    this.router.connect(this.card.serverB32, this.port, this.connectTimeoutMs).then((lane) => {
+      if (!current()) {
+        lane.close();
         return;
       }
-      // Blob payloads resolve asynchronously: chain them, and everything that
-      // arrives meanwhile, so the lane byte stream keeps its order.
-      if (pending || typeof bytes.then === 'function') {
-        pending = Promise.resolve(pending).then(() => bytes).then(handle, (error) => lost(error.message));
-        const settled = pending;
-        settled.then(() => {
-          if (pending === settled) pending = null;
-        });
-      } else {
-        handle(bytes);
+      slot.lane = lane;
+      try {
+        sentAt = Date.now();
+        this.write(laneId, slot, engineCall(() => this.engine.auth_frame(laneId)));
+      } catch (error) {
+        fail(error.message);
+        return;
       }
-    };
-    socket.onerror = () => lost('forwarder WebSocket connection failed');
-    socket.onclose = () => lost(this.established
-      ? 'lane socket closed' : 'forwarder WebSocket closed before the gateway registered the operator');
+      pump();
+    }, (error) => lost(`I2P stream to the gateway failed: ${error?.message ?? error}`));
+  }
+
+  releaseSlot(slot) {
+    slot.closed = true;
+    try {
+      slot.lane?.close();
+    } catch {
+      // Already closed.
+    }
   }
 
   acceptAuth(laneId, frame, rttMs) {
@@ -313,11 +288,8 @@ export class LiveTransport {
   laneLost(laneId, reason) {
     if (this.closed || !this.authenticated.delete(laneId)) return;
     engineCall(() => this.engine.close_lane(laneId));
-    try {
-      this.sockets[laneId]?.close();
-    } catch {
-      // Already closed.
-    }
+    const slot = this.lanes[laneId];
+    if (slot) this.releaseSlot(slot);
     // The gateway ends the whole session when the control lane drops.
     if (laneId === 0) {
       this.close();
@@ -327,10 +299,30 @@ export class LiveTransport {
     }
   }
 
+  // Queues one whole frame on the lane. The lane keeps writes in call order;
+  // the backlog counts bytes the router has not accepted yet.
+  write(laneId, slot, frame) {
+    if (!slot?.lane || slot.closed) throw new Error(`lane ${laneId} is not connected`);
+    const size = frame.length;
+    slot.backlog += size;
+    const settled = () => {
+      slot.backlog -= size;
+    };
+    let pending;
+    try {
+      pending = Promise.resolve(slot.lane.write(frame));
+    } catch (error) {
+      settled();
+      throw error;
+    }
+    pending.then(settled, (error) => {
+      settled();
+      slot.lost?.(error?.message || 'lane stream closed');
+    });
+  }
+
   send(laneId, frame) {
-    const socket = this.sockets[laneId];
-    if (!socket || socket.readyState !== 1) throw new Error(`lane ${laneId} is not connected`);
-    socket.send(frame);
+    this.write(laneId, this.lanes[laneId], frame);
   }
 
   sendSms(phone, body) {
@@ -356,12 +348,12 @@ export class LiveTransport {
     this.send(0, engineCall(() => this.engine.decline(callId)));
   }
 
-  // Authenticated lanes whose socket is open and not backed up, ascending.
+  // Authenticated lanes whose stream is open and not backed up, ascending.
   writableLanes() {
     const lanes = [];
     for (const laneId of this.authenticated) {
-      const socket = this.sockets[laneId];
-      if (socket?.readyState === 1 && !(socket.bufferedAmount > MAX_SOCKET_BACKLOG)) lanes.push(laneId);
+      const slot = this.lanes[laneId];
+      if (slot?.lane && !slot.closed && !(slot.backlog > MAX_LANE_BACKLOG)) lanes.push(laneId);
     }
     return lanes.sort((a, b) => a - b);
   }
@@ -384,13 +376,13 @@ export class LiveTransport {
     const frame = engineCall(() => this.engine.encode_audio_on_lanes(samples, mask));
     if (frame.length === 0) return null;
     const laneId = frame[5];
-    this.sockets[laneId].send(frame);
+    this.send(laneId, frame);
     let secondaryLane = null;
     if (this.redundantLanes && writable.length >= 2) {
       secondaryLane = writable[(writable.indexOf(laneId) + Math.floor(writable.length / 2)) % writable.length];
       const copy = frame.slice();
       copy[5] = secondaryLane;
-      this.sockets[secondaryLane].send(copy);
+      this.send(secondaryLane, copy);
     }
     return { laneId, secondaryLane, seq: readU32be(frame, 6), frame };
   }
@@ -410,21 +402,14 @@ export class LiveTransport {
     return JSON.parse(this.engine.telemetry_json());
   }
 
+  // Closes the lane streams. The router is not closed: it outlives the session.
   close() {
     if (this.closed) return;
     this.closed = true;
-    if (this.keepaliveTimer) clearInterval(this.keepaliveTimer);
-    this.keepaliveTimer = null;
     for (const timer of this.retryTimers) clearTimeout(timer);
     this.retryTimers.clear();
-    for (const socket of this.sockets) {
-      if (!socket) continue;
-      socket.onopen = socket.onmessage = socket.onerror = socket.onclose = null;
-      try {
-        socket.close();
-      } catch {
-        // Already closed.
-      }
+    for (const slot of this.lanes) {
+      if (slot) this.releaseSlot(slot);
     }
     this.engine?.free();
     this.engine = null;

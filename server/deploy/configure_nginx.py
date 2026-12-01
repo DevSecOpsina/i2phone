@@ -80,6 +80,13 @@ server {{
         add_header Cache-Control "no-store" always;
     }}
 
+    location = /snapshot.tar.gz.json {{
+        alias {snapshot_path}.json;
+        default_type application/json;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cache-Control "no-store" always;
+    }}
+
     location = /stream {{
         proxy_pass http://127.0.0.1:{forwarder_port};
         proxy_http_version 1.1;

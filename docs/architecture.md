@@ -14,11 +14,14 @@
 | Cryptography | `ui/crypto.js` | Argon2id, BLAKE2b, ChaCha20, HChaCha20, Poly1305, XChaCha20-Poly1305 |
 | Device storage | `ui/vault.js`, `ui/session.js` | OPFS ciphertext under a non-extractable WebCrypto key in IndexedDB; per-card profile names and recent calls |
 | Media worker | `ui/worker.js` | Drives the live transport, or simulates lanes in the loopback preview; telemetry |
-| Live transport | `ui/live-transport.js` | 16 forwarder WebSockets, per-lane frame reassembly, and the `SoftphoneEngine` calls |
+| Live transport | `ui/live-transport.js` | 16 I2P Streaming lanes to the card Destination, per-lane frame reassembly, and the `SoftphoneEngine` calls; no WebSocket carries call data |
+| Browser router adapter | `ui/browser-router.js`, `ui/router-bootstrap.js` | Boots the in-worker WASM I2P router from the card's snapshot and bridge endpoint (NTCP2 over WSS only), renews the snapshot digest from the signed sidecar, and opens Streaming lanes through the router |
+| Browser router package | `scripts/build_browser_router.py` | Builds the pinned gipny browser router with its patched Emissary, the two i2phone patches (1-hop tunnels, idle lanes), and the i2phone `start_phone_network` entry point; `ui/build.mjs` ships it as `dist/router-pkg/` |
 | Audio thread | `ui/audio-worklet.js` | 8 kHz μ-law capture and playback ring buffer |
-| Router loader | `ui/wasm-loader.js`, `ui/build.mjs` | Loads the Rust/WASM router, otherwise the deterministic JS shim |
-| Server | `server/i2phone_server.py`, `server/sip_bridge.py` | Lane authentication, call state, FreeSWITCH bridge |
-| Entry forwarder | `forwarder/` | Public NTCP2 entry point and loopback stream relay |
+| Core loader | `ui/wasm-loader.js`, `ui/build.mjs` | Loads the Rust/WASM softphone core (`i2phone_wasm`), otherwise the deterministic JS shim, which serves card derivation and the offline preview only. It never stands in for the router, and without the real core there is no live mode |
+| Server | `server/i2phone_server.py`, `server/sip_bridge.py` | Lane authentication, call state, FreeSWITCH bridge, reached through the gateway's I2P server tunnel |
+| NTCP2 bridge | `forwarder/` (`i2phone-forwarder`) | WebSocket to TCP relay for the browser router's NTCP2 bytes, restricted to an allowlist of public NTCP2 peers; it is not an I2P endpoint |
+| Bootstrap publisher | `server/deploy/refresh_netdb.py`, `server/deploy/bootstrap.py` | Builds the public RouterInfo snapshot, the signed digest sidecar, and the bridge allowlist on a timer |
 
 ## Overview diagram
 
@@ -27,18 +30,25 @@ flowchart LR
     subgraph Browser["Local browser origin"]
         UI["Softphone UI<br/>index.html + app.js"]
         Vault["Device storage<br/>OPFS ciphertext, non-extractable AES-GCM key"]
-        Worker["Dedicated Worker<br/>16-lane striping and signaling"]
+        Worker["Dedicated Worker<br/>SoftphoneEngine, 16-lane striping, signaling"]
         Audio["AudioWorklet<br/>8 kHz PCMU, 160-byte frames"]
-        Router["I2P router<br/>Rust/WASM Emissary + JS fallback"]
+        Router["Browser I2P router<br/>Rust/WASM Emissary, fresh memory-only Destination"]
     end
+
+    subgraph Edge["Gateway HTTPS edge: nginx on 80 and 443"]
+        Snap["/snapshot.tar.gz and<br/>/snapshot.tar.gz.json"]
+        Bridge["NTCP2 bridge /stream<br/>i2phone-forwarder, loopback only"]
+    end
+
+    Peers["Allowlisted public<br/>NTCP2 peers"]
 
     subgraph I2P["I2P network"]
-        Pool["16 inbound / 16 outbound tunnels<br/>server.b32.i2p"]
+        Tunnels["Router tunnels<br/>sized by the router, not by the 16 lanes"]
     end
 
-    subgraph Server["Self-hosted PBX gateway"]
-        Entry["NTCP2 entry forwarder"]
-        App["i2phone-server<br/>I2PHONE/1 bridge"]
+    subgraph Gateway["Gateway host"]
+        I2pd["i2pd, public port 27769<br/>server tunnel inport 0"]
+        App["i2phone-server<br/>I2PHONE/1 on 127.0.0.1:15060"]
         FS["FreeSWITCH 127.0.0.1:5060"]
         Provider["SIP provider gateway"]
     end
@@ -46,13 +56,18 @@ flowchart LR
     UI <--> Vault
     UI <--> Worker
     Audio <--> Worker
-    Worker <--> Router
-    Router <--> Pool
-    Pool <--> Entry
-    Entry <--> App
+    Worker <-->|"16 Streaming lanes to server.b32.i2p port 0"| Router
+    Router -->|"HTTPS snapshot fetch"| Snap
+    Router <-->|"NTCP2 bytes over WSS"| Bridge
+    Bridge <-->|"NTCP2 over TCP"| Peers
+    Peers <--> Tunnels
+    Tunnels <--> I2pd
+    I2pd <--> App
     App <--> FS
     FS <--> Provider
 ```
+
+The browser has no other route to the gateway: the worker never opens a WebSocket for call data, the bridge has no gateway endpoint of its own, and the deployed allowlist holds only public peers from the signed snapshot. Call data reaches the gateway only through I2P, with the router's own NTCP2 bytes to the first peer relayed by the bridge. The gateway's own i2pd is one possible peer when its public NTCP2 address is in the signed snapshot, so the first hop is not necessarily the gateway.
 
 The complete wire format, card fields, and frame layouts are specified in [protocol/spec.md](../protocol/spec.md). A deeper component walkthrough is in [docs/architecture.md](architecture.md).
 
@@ -60,7 +75,7 @@ The crate table and the feature list are in the [documentation index](README.md)
 
 ## Using a virtual phone card
 
-Insert your virtual phone card (`usercard.txt`) or enter card code. A card contains the server Destination bytes, your Ed25519 credentials, the operator extension, lane settings, and a default verified Caller ID. See [docs/usercard-spec.md](usercard-spec.md) for every field.
+Insert your virtual phone card (`usercard.txt`) or enter card code. A card contains the server Destination bytes, your Ed25519 credentials, the operator extension, the fixed lane settings, the NTCP2 bridge and snapshot endpoints with the bridge capability and snapshot digest, and a default verified Caller ID. See [docs/usercard-spec.md](usercard-spec.md) for every field.
 
 1. Open the built UI or the deployed Pages site.
 2. Drop `usercard.txt` onto the card area, choose it with the file picker, or paste the entire card text or its code to open the phone immediately.
@@ -69,7 +84,7 @@ Insert your virtual phone card (`usercard.txt`) or enter card code. A card conta
 
 ### Console layout
 
-The console follows the plain layout of a desktop softphone such as Zoiper 5: the number field and dialpad, the call, hangup, and mute buttons, the call status line, and the required **Your verified phone number*** field. Everything a caller does not need while dialing (the derived `.b32.i2p` address, tunnel pool and length, router and transport mode, the 16-lane matrix, and the jitter counters) is collapsed under **connection details** and can be opened for diagnostics.
+The console follows the plain layout of a desktop softphone such as Zoiper 5: the number field and dialpad, the call, hangup, and mute buttons, the call status line, and the required **Your verified phone number*** field. Everything a caller does not need while dialing (the derived `.b32.i2p` address, the card's server tunnel pool and length, router mode, transport mode, the 16-lane matrix, and the jitter counters) is collapsed under **connection details** and can be opened for diagnostics.
 
 The card parser verifies `server_b32` when present and rejects non-canonical card codes, so a modified destination cannot silently reroute your calls.
 
@@ -95,7 +110,7 @@ Every outbound `INVITE` includes the exact field value as `verified_caller_id`:
 
 ## 16-lane parallel I2P streaming
 
-Each session opens lanes `0..15` with an Ed25519-signed `AUTH` frame. Control messages use lane 0; audio frames are binary frames containing the lane id, sequence number, timestamp, codec id, and a 160-byte μ-law payload. Sequence `n` is striped to lane `n % 16` and, with `redundant_lanes`, mirrored on the lane half the pool away; the receiver reorders frames inside a 450 ms jitter window and plays each sequence once. The matrix in the console shows each lane's state, packet counter, byte counter, RTT, and jitter-buffer occupancy.
+A lane is one I2P Streaming connection from the browser router to the card's `server_b32`, destination port `0` (the gateway's server tunnel has `inport = 0`). The 16 lanes are 16 application streams over one router. They are not 16 tunnels: the router builds and sizes its own tunnel pool, and the card's `i2p_*` fields only describe the gateway's server tunnel (16 in, 16 out, 1 hop, window 256). Each session opens lanes `0..15` with an Ed25519-signed `AUTH` frame. Control messages use lane 0; audio frames are binary frames containing the lane id, sequence number, timestamp, codec id, and a 160-byte μ-law payload. Sequence `n` is striped to lane `n % 16` and, with `redundant_lanes`, mirrored on the lane half the pool away; the receiver reorders frames inside a 450 ms jitter window and plays each sequence once. The matrix in the console shows each lane's state, packet counter, byte counter, RTT, and jitter-buffer occupancy.
 
 ## Onboarding flow
 
@@ -141,20 +156,68 @@ The worker keeps one statistics record per lane:
 - In live mode the jitter line reports the engine counters unchanged: `reordered` (recovered out-of-order arrivals), `lost` (holes that playout skipped), and `dropped` (stale, conflicting, or overflowing frames). Redundant copies count as none of these.
 - `state`, one of `idle`, `healthy`, `busy`, or `degraded`.
 
-The console renders these values in a 16-cell matrix and reports the active tunnel pool as `16 in / 16 out`.
+The console renders these values in a 16-cell matrix. Under **connection details** it shows the card's server tunnel pool and length (`16 in / 16 out`, `1 hop`), labeled as card values. They are not measurements of the browser router's own tunnels, which the console does not report. The router mode reads **Starting I2P**, **Emissary (WebAssembly)**, or **Offline preview**.
 
 ## Audio pipeline
 
 The browser creates an `AudioContext` at 8000 Hz and loads the `i2phone-audio` processor. Capture converts each 160-sample Float32 block into a μ-law byte frame and posts it to the worker. Playback pulls decoded μ-law bytes from a bounded queue and writes Float32 samples to the output channel. Microphone access is requested only when a call starts; demo mode can run with silence.
 
-## Transport and router fallback
+## Transport and offline preview
 
-After a profile is unlocked the worker tries the live transport: it opens one binary WebSocket per lane to the card's `forwarder_url` with the subprotocol `i2phone.v1.<forwarder_capability>`, sends the Ed25519-signed `AUTH` frame produced by `SoftphoneEngine.auth_frame(lane)`, and passes each `AUTH_OK` to `accept_auth_ok`. When all 16 lanes are authenticated it sends `REGISTER` on lane 0 and reports **live 16-lane I2P gateway** once the gateway answers `REGISTERED`. `INVITE` (with `verified_caller_id`), `DTMF`, and `BYE` then travel on lane 0, and `0x02` audio frames are striped over the lane sockets and reordered by the engine's jitter buffer. The forwarder relays raw bytes, so the client reassembles length-prefixed frames per lane.
+Opening the page with a saved card starts the router automatically. On first use, importing a card supplies the bootstrap address and bridge credentials. The handset shows the current operation and the percentage of completed milestones: router initialization, client identity, inbound and outbound paths, the application destination, 16 authenticated streams, and the final registration reply. The percentage represents completed steps and does not estimate the remaining time. The worker first boots the browser-hosted I2P router (Emissary compiled to WebAssembly, loaded from `router-pkg/i2phone_router.js` by `ui/browser-router.js`) with a fresh, memory-only I2P Destination. Before the router starts, the adapter asks the gateway for the signed sidecar `snapshot_url` + `.json` and, if its Ed25519 signature by the card's Destination verifies, uses the digest it carries instead of the card's `snapshot_sha256` (otherwise it keeps the card's pin; see [usercard-spec.md](usercard-spec.md)). The router then verifies the snapshot archive against that digest, checks the signature and freshness of each RouterInfo, and builds its tunnels with client-only NTCP2 over WSS through the card's `forwarder_url`, using the subprotocol `gipny.ntcp2.v1.<forwarder_capability>` or `i2phone.ntcp2.v1.<forwarder_capability>` (the bridge accepts either name). That WebSocket is created inside the router and carries only the router's NTCP2 bytes to a peer from the bridge's allowlist. The worker never opens a WebSocket for call data and has no direct path to the gateway. The router stays up across lane reconnects; a router that reports a fatal failure is replaced by a new one.
 
-A lane socket that fails before `AUTH_OK` is reopened with backoff (three attempts) before the transport gives up. `RINGING` with `early_media: true` starts playout immediately so ringback and announcements are audible; the microphone path and the DTMF pad open on `ANSWER`, which keeps the running jitter buffer.
+Through the router the worker opens one I2P Streaming connection per lane to the Destination on the card (`server_b32`), sends the Ed25519-signed `AUTH` frame produced by `SoftphoneEngine.auth_frame(lane)`, and passes each `AUTH_OK` to `accept_auth_ok`. When all 16 lanes are authenticated it sends `REGISTER` on lane 0 and reports **live 16-lane I2P streaming** once the gateway answers `REGISTERED`. `INVITE` (with `verified_caller_id`), `DTMF`, and `BYE` then travel on lane 0, and `0x02` audio frames are striped over the lane streams and reordered by the engine's jitter buffer. The router exchanges one length-prefixed frame per read and write; the adapter restores the prefix so the client reassembles the same I2PHONE/1 byte stream per lane.
 
-If the WebAssembly package is missing, a socket fails (offline preview, the demo card's `.invalid` endpoint, an origin the forwarder does not allow, or an untrusted certificate), the gateway rejects a lane, or registration does not complete in time, the worker reports **loopback fallback** with the reason and keeps the console usable as a local preview. Loopback frames never leave the browser.
+A lane stream that fails before `AUTH_OK` is closed and reopened with backoff (three attempts, 250 ms doubling) before the transport gives up. A dead lane is always closed before its replacement opens, so the transport never holds more than 16 streams at the router. `RINGING` with `early_media: true` starts playout immediately so ringback and announcements are audible; the microphone path and the DTMF pad open on `ANSWER`, which keeps the running jitter buffer.
 
-`ui/wasm-loader.js` tries the generated `wasm-pack` module (`wasm-pkg/i2phone_wasm.js`) first. If the package is missing or initialization fails, it imports the pure-JavaScript shim that `ui/build.mjs` always writes into `dist/wasm-pkg/`. This keeps offline preview, unit tests, and Pages deployments functional even before the Rust package is built.
+If the WebAssembly core or the router package is missing, the router cannot start (the demo card's `.invalid` endpoints, a snapshot that fails its digest, an origin the bridge does not allow, an untrusted certificate, or no allowlisted peer reachable), a lane stream cannot be opened, the gateway rejects a lane, or registration does not complete in time, the worker reports **loopback fallback** with the reason and keeps the console usable as an offline preview (router mode **Offline preview**). The preview runs entirely in the browser and sends nothing. There is no fallback to a direct or WebSocket path, and a card the router refuses is final: the automatic reconnect does not retry it. Temporary connection failures retry with backoff, including a first startup while the network is offline.
 
-The NTCP2 entry forwarder is the only public listener. It relays authenticated lane streams to the loopback server process; see [server-deployment.md](server-deployment.md) and [SECURITY.md](../SECURITY.md).
+`ui/wasm-loader.js` tries the generated `wasm-pack` module (`wasm-pkg/i2phone_wasm.js`) first. If the package is missing or initialization fails, it imports the pure-JavaScript shim that `ui/build.mjs` always writes into `dist/wasm-pkg/`. The shim replaces only the softphone core for card derivation and the offline preview; it contains no router and cannot place a call. This keeps offline preview, unit tests, and Pages deployments functional even before the Rust package is built.
+
+### Limits and timeouts
+
+| Item | Value | Source |
+| --- | --- | --- |
+| Application lanes | exactly 16 I2P Streaming connections, destination port `0`; all 16 must authenticate before `REGISTER` | `ui/live-transport.js` |
+| Router startup | the router's own deadline is 300 s and the adapter guards at 330 s; a cold start takes minutes | `ui/browser-router.js` |
+| Lane connect | 90 s per stream | `ui/browser-router.js` |
+| Whole lane open | 180 s, three attempts per lane | `ui/live-transport.js` |
+| Idle lanes | No scheduled phone frames. A partial frame must finish within 120 s. An incoming `PING` receives a `PONG`. | `ui/live-transport.js` |
+| Inbound frame | at most 16 KiB; a lane with more than 16 KiB queued is skipped for audio | `ui/live-transport.js` |
+| Snapshot sidecar | at most 1024 bytes, 8 s fetch timeout, no redirects, `issued` within the last 24 h | `ui/router-bootstrap.js` |
+| Bridge | 128 concurrent relays, 5 s connect, 64 KiB WebSocket frames, 120 s idle, 10 s write | `forwarder/src/lib.rs` |
+
+The browser and gateway each use one remote hop for inbound and outbound application tunnels and exploratory tunnels: the browser router through `scripts/router/one-hop.patch`, the gateway through `server/deploy/tunnels.conf` and `server/deploy/i2pd.conf`. The patch is applied at build time and its effect on a running router has not been verified here; the console does not report router tunnels. The browser stays connected between calls so it still exchanges the I2P traffic needed to maintain peer connections, tunnels, and its destination. Idle phone lanes send no periodic application traffic.
+
+## Topology and exposure
+
+```text
+Browser (WASM router) -> WSS 443 /stream -> NTCP2 bridge -> allowlisted public NTCP2 peer -> I2P tunnels
+  -> gateway i2pd (27769, server tunnel inport 0) -> i2phone-server 127.0.0.1:15060 -> FreeSWITCH 127.0.0.1:5060 -> SIP provider
+```
+
+| Listener | Exposure | Purpose |
+| --- | --- | --- |
+| nginx `80`, `443` | public | ACME, `/snapshot.tar.gz`, `/snapshot.tar.gz.json` (CORS `*`, `no-store`), and WSS `/stream` to the bridge |
+| `i2phone-forwarder` `127.0.0.1:18767` | loopback, behind nginx | NTCP2 bridge; refuses a non-loopback `--listen` |
+| i2pd `27769` | public (TCP and UDP rules) | Gateway I2P router and its server tunnel |
+| `i2phone-server` `127.0.0.1:15060` | loopback | `I2PHONE/1`, reached only from the server tunnel |
+| FreeSWITCH `127.0.0.1:5060` | loopback | SIP to the provider |
+
+The only way a browser reaches `i2phone-server` is through I2P.
+
+## What each party learns
+
+- **The NTCP2 bridge** (nginx and `i2phone-forwarder`): the browser's IP address and TLS metadata, the `Origin`, that the client holds the capability, which allowlisted peer it asked for, and byte volume and timing. It relays the router's NTCP2 bytes without keys, so it sees no `I2PHONE/1` frame, no call data, and neither the card Destination nor the client's I2P Destination.
+- **The snapshot host** (the same nginx): the IP address and time of each snapshot and sidecar fetch.
+- **The NTCP2 peer** the router connects to: the bridge host's IP address as the connecting address (not the browser's), and ordinary I2P router traffic. It does not see call content.
+- **The terminating gateway** (i2pd and `i2phone-server`): the client's fresh, memory-only I2P Destination, and in `I2PHONE/1` the operator extension, the card's Ed25519 public key, the dialed number, the verified Caller ID, and the audio, as well as per-lane timing. The gateway does not learn the browser's IP address from the I2P path. `i2phone-server` itself sees only loopback connections from its own i2pd.
+- **Correlation limit:** the gateway operator normally runs the bridge, the snapshot host, and the terminating gateway. That operator can see a browser's IP on the bridge and a call on the gateway at the same time and can match them by timing and volume. The design does not hide a user from the operator of their own gateway.
+
+A third-party peer that the bridge relays to is not under the gateway operator's control, and the first hop of a connection is not necessarily the gateway's own router.
+
+## Bootstrap renewal
+
+The card pins one snapshot digest, and public RouterInfos expire, so the pin goes stale. The gateway runs `server/deploy/refresh_netdb.py` every six hours (`i2phone-netdb.timer`, plus once at install). It builds a fresh snapshot of at least 16 signed, fresh public NTCP2 RouterInfos, rewrites the bridge allowlist from those same peers, and publishes `snapshot.tar.gz` and the sidecar `snapshot.tar.gz.json`. The sidecar carries the new SHA-256, an issue time, and an Ed25519 signature made with the server Destination's key, so the browser can trust a new digest without a new card. The bridge reloads its allowlist every 30 s.
+
+Deployment steps are in [server-deployment.md](server-deployment.md) and trust boundaries are in [SECURITY.md](../SECURITY.md).

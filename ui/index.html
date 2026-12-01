@@ -4,7 +4,6 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <link rel="manifest" href="./manifest.webmanifest">
   <meta name="description" content="i2phone is an open-source browser softphone using I2P garlic routing and 16-lane parallel tunnel streaming.">
   <title>i2phone - Local I2P Browser Softphone</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23ffffff'/%3E%3Cpath d='M16 50 24 14h8l-8 36zM28 50l8-36h8l-8 36zM40 50l8-36h8l-8 36z' fill='%230a0a0a'/%3E%3C/svg%3E">
@@ -25,12 +24,6 @@
       </div>
     </div>
   </header>
-  <dialog id="install-guide" aria-labelledby="install-title">
-    <h2 id="install-title">Install i2phone</h2>
-    <p id="install-steps"></p>
-    <form method="dialog"><button class="button" autofocus>Close</button></form>
-  </dialog>
-
   <main id="main" class="page-shell">
     <section id="onboarding" class="panel onboarding" aria-labelledby="onboarding-title">
       <div class="panel-heading">
@@ -88,7 +81,6 @@
           <p id="call-status" class="status-badge" role="status" aria-live="polite">Connecting...</p>
           <div class="console-actions">
             <button type="button" id="status-more" class="button button-secondary button-compact" aria-label="Show full status" aria-haspopup="dialog" aria-describedby="status-detail">Status</button>
-            <button id="install-app" type="button" class="button install-app" title="Add i2phone from your browser and open it as a standalone app" hidden>Install web app</button>
             <button type="button" id="reconnect-button" aria-label="Reconnect" title="Reconnect" class="button button-secondary button-compact" hidden>Reconnect</button>
             <button type="button" id="lock-profile-button" aria-label="Change card" title="Change card" class="button button-ghost button-compact">Change card</button>
           </div>

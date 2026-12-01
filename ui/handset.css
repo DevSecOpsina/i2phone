@@ -21,7 +21,6 @@ body.phone-open .header-copy { display: block; }
 body.phone-open .security-note { max-width: 68ch; margin-top: .22rem; }
 body.phone-open .site-header .slogan, body.phone-open .site-footer { display: none; }
 body.phone-open .page-shell { padding-block: clamp(.7rem, 4svh, 3rem) 1rem; }
-.console-actions .install-app { font-size: .76rem; padding-inline: .55rem; color: var(--signal); border: 1px solid #c7d8e8; background: #f7fbff; border-radius: .65rem; }
 .softphone-shell {
   position: relative;
   width: min(100%, 57.5rem);
@@ -33,7 +32,7 @@ body.phone-open .page-shell { padding-block: clamp(.7rem, 4svh, 3rem) 1rem; }
   box-shadow: 0 18px 40px -24px #2b4a5e40;
 }
 .softphone-shell :is(.button, label, .operator-badge, .status-badge, .recent-list button),
-body.phone-open .install-app, .tech-details summary, #voice-choice .button {
+.tech-details summary, #voice-choice .button {
   font-family: system-ui, sans-serif;
   text-transform: none;
   letter-spacing: 0;

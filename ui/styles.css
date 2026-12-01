@@ -144,9 +144,6 @@ h1 {
 .page-shell { padding-block: 1.5rem 3rem; }
 
 .security-note { display: none; }
-#install-guide { max-width: min(24rem, calc(100% - 2rem)); color: var(--ink); border: 2px solid; padding: 1rem; }
-#install-guide p { margin-block: .75rem; }
-#install-guide::backdrop { background: rgb(0 0 0 / 45%); }
 
 /* Compact handset header with a wrapping security note. */
 body.phone-open .site-header { padding-bottom: 0; background-image: none; border-bottom: 2px solid var(--ink); }

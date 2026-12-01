@@ -904,48 +904,6 @@ function wireEvents() {
   });
 }
 
-function wireInstallButton() {
-  const button = element('install-app');
-  const guide = element('install-guide');
-  const standalone = window.matchMedia('(display-mode: standalone)');
-  let installed = false;
-  let pendingPrompt = null;
-  const ios = 'standalone' in navigator;
-  function refresh() {
-    button.hidden = installed || standalone.matches || navigator.standalone === true || (!pendingPrompt && !ios);
-  }
-  window.addEventListener('beforeinstallprompt', event => {
-    event.preventDefault();
-    pendingPrompt = event;
-    refresh();
-  });
-  window.addEventListener('appinstalled', () => {
-    installed = true;
-    pendingPrompt = null;
-    if (guide.open) guide.close();
-    refresh();
-  });
-  standalone.addEventListener('change', refresh);
-  button.addEventListener('click', async () => {
-    if (pendingPrompt) {
-      const prompt = pendingPrompt;
-      pendingPrompt = null;
-      refresh();
-      try {
-        await prompt.prompt();
-        return;
-      } catch {
-        element('install-steps').textContent = 'Open the browser menu and choose Install app.';
-      }
-    } else {
-      element('install-steps').textContent = 'Open the Share menu, choose Add to Home Screen, then tap Add.';
-    }
-    if (state.card) guide.showModal();
-  });
-  refresh();
-}
-
-wireInstallButton();
 wireEvents();
 preparePhoneWorker();
 renderRecentCalls();

@@ -50,14 +50,7 @@ const { createServer } = require('node:http');
     // Exercise old T1 invitations in their supported legacy deployment.
     await page.route('**/public-bootstrap.js', route => route.fulfill(moduleResponse('export const publicBootstrap = null;')));
     await page.goto(url);
-    await page.evaluate(() => {
-      const offer = new Event('beforeinstallprompt', { cancelable: true });
-      window.installRequests = 0;
-      offer.prompt = () => { window.installRequests++; return Promise.resolve({ outcome: 'dismissed' }); };
-      window.dispatchEvent(offer);
-    });
-    const installButton = page.getByRole('button', { name: 'Install web app', exact: true });
-    assert.ok(await installButton.isHidden());
+    assert.equal(await page.locator('#install-app, #install-guide, link[rel="manifest"]').count(), 0);
     for (const [width, height] of [[320, 568], [933, 410], [1400, 615], [3840, 2160]]) {
       await page.setViewportSize({ width, height });
       const layout = await page.evaluate(() => ({
@@ -122,7 +115,6 @@ const { createServer } = require('node:http');
       assert.match(await page.locator('#operator-extension').innerText(), /1001/);
       await page.locator('#lock-profile-button').click();
       await field.waitFor();
-      assert.ok(await installButton.isHidden());
     }
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.evaluate(code => {
@@ -149,7 +141,7 @@ const { createServer } = require('node:http');
     const privacyNote = page.locator('.security-note');
     assert.ok(await privacyNote.isVisible());
     assert.match(await privacyNote.innerText(), /100% local browser client/);
-    assert.ok(await installButton.isVisible());
+    assert.equal(await page.locator('#install-app, #install-guide').count(), 0);
     for (const [width, height] of [[867, 380], [1280, 570], [1400, 615], [3840, 2160]]) {
       await page.setViewportSize({ width, height });
       const layout = await page.evaluate(() => ({
@@ -252,9 +244,6 @@ const { createServer } = require('node:http');
       const readyHeight = await page.evaluate(() => document.documentElement.scrollHeight);
       assert.ok(readyHeight <= height, `Ready handset is ${readyHeight}px tall at ${width}x${height}`);
     }
-    await installButton.click();
-    assert.equal(await page.evaluate(() => window.installRequests), 1);
-    assert.ok(await installButton.isHidden());
     for (const width of [320, 390, 768]) {
       await page.setViewportSize({ width, height: 820 });
       const layout = await page.evaluate(() => {
@@ -380,7 +369,7 @@ const { createServer } = require('node:http');
     await publicPage.evaluate(() => {
       const notice = document.querySelector('#network-requirements');
       notice.hidden = false;
-      notice.textContent = 'I2P bootstrap is not configured. Direct Sockets is unavailable here; use a supported installed app.';
+      notice.textContent = 'I2P bootstrap is not configured. Direct Sockets is unavailable in this browser tab.';
     });
     for (const font of ['Arial, sans-serif', '"DejaVu Sans", sans-serif', '"Liberation Sans", sans-serif']) {
       const fontStyle = await publicPage.addStyleTag({ content: `body, body * { font-family: ${font} !important; }` });

@@ -262,7 +262,7 @@ def test_pbx_provisioning_issues_sealed_cards_and_retires_the_pin_file(tmp_path)
     # Only the PIN file of a managed extension is removed, inside the per-extension loop.
     assert '    rm -f "$base/sample-cards/usercard-$extension.pin"\n' in deploy
     assert not re.search(r'rm [^\n]*\*', deploy), "no wildcard removal in sample-cards"
-    loop = deploy[deploy.index("for extension in 1001 1002; do"):]
+    loop = deploy[deploy.index("for extension in {1001..1010}; do"):]
     assert loop.index('usercard-$extension.pin') < loop.index("\ndone")
     assert ".pin" not in "".join(line for line in Path(pbx.__file__).read_text().splitlines()
                                  if "write_config" in line)

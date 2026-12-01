@@ -11,7 +11,7 @@
 // prefix stripped on the wire side of this API. StreamLane re-adds and checks it,
 // so the lane the transport sees is exactly the I2PHONE/1 byte stream.
 
-import { renewedSnapshotDigest } from './router-bootstrap.js';
+import { publicRouterConfig, renewedSnapshotDigest } from './router-bootstrap.js';
 import { readU32be } from './encoding.js';
 
 export const ROUTER_MODULE_PATH = './router-pkg/i2phone_router.js';
@@ -199,9 +199,9 @@ export class BrowserI2PRouter {
 
   // Boots the router and builds the application tunnels. Takes minutes on a
   // cold start; onBoot receives the router's {stage, state, detail} events.
-  static async start({ module, card, onBoot = () => {}, timeoutMs = ROUTER_START_TIMEOUT_MS }) {
-    const config = routerConfigFromCard(card);
-    config.snapshot_sha256 = await renewedSnapshotDigest(card);
+  static async start({ module, card, publicBootstrap, fetcher, onBoot = () => {}, timeoutMs = ROUTER_START_TIMEOUT_MS }) {
+    const config = publicBootstrap ? await publicRouterConfig(publicBootstrap, fetcher) : routerConfigFromCard(card);
+    if (!publicBootstrap) config.snapshot_sha256 = await renewedSnapshotDigest(card, fetcher);
     const secret = config.capability;
     const onEvent = (json) => {
       try {

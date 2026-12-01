@@ -60,6 +60,8 @@ jobs:
         run: npm test --prefix ui
 
       - name: Build the browser distribution
+        env:
+          I2PHONE_PUBLIC_BOOTSTRAP_JSON: ${{ vars.I2PHONE_PUBLIC_BOOTSTRAP_JSON }}
         run: npm run build --prefix ui
 
       - name: Check the handset in Chrome before publishing

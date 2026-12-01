@@ -22,7 +22,7 @@ const { createServer } = require('node:http');
   try {
     await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
     const page = await browser.newPage({ viewport: { width: 320, height: 820 }, serviceWorkers: 'block', permissions: ['microphone'] });
-    await page.addInitScript(() => {
+    const phoneFixtures = () => {
       window.testCardReveals = 0;
       document.addEventListener('animationstart', event => {
         if (event.animationName === 'card-reveal') window.testCardReveals++;
@@ -31,14 +31,25 @@ const { createServer } = require('node:http');
       window.Worker = class extends EventTarget {
         postMessage(msg) {
           window.testPhoneWorker = this;
+          if (msg.type === 'prepare-router') {
+            window.preparedPhone = this;
+            queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+              data: { type: 'transport', mode: 'router-ready' },
+            })));
+          }
           if (msg.type === 'invite') window.testInvites = (window.testInvites || 0) + 1;
           if (msg.type === 'connect') queueMicrotask(() => this.dispatchEvent(new MessageEvent('message',
             { data: { type: 'transport', mode: 'live', label: 'Live' } })));
         }
         terminate() {}
       };
-    });
-    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    };
+    const url = `http://127.0.0.1:${server.address().port}/`;
+    const moduleResponse = body => ({ contentType: 'application/javascript', body });
+    await page.addInitScript(phoneFixtures);
+    // Exercise old T1 invitations in their supported legacy deployment.
+    await page.route('**/public-bootstrap.js', route => route.fulfill(moduleResponse('export const publicBootstrap = null;')));
+    await page.goto(url);
     await page.evaluate(() => {
       const offer = new Event('beforeinstallprompt', { cancelable: true });
       window.installRequests = 0;
@@ -266,6 +277,34 @@ const { createServer } = require('node:http');
       assert.ok(await page.locator('#' + id).isDisabled(), id);
     }
     assert.ok(await page.locator('#reconnect-button').isHidden());
+    const publicPage = await browser.newPage({ viewport: { width: 320, height: 640 }, serviceWorkers: 'block' });
+    await publicPage.addInitScript(phoneFixtures);
+    const actual = await readFile(path.join(__dirname, '../ui/dist/public-bootstrap.js'), 'utf8');
+    const fakeConfig = { forwarder_url: 'wss://bridge.example/stream', snapshot_url: 'https://snapshot.example/netdb',
+      snapshot_sha256: 'ab'.repeat(32), capability: Buffer.alloc(32, 7).toString('base64url') };
+    // A configured production build exercises its own config with the mock worker.
+    // For the unconfigured build supply an offline fixture with the same module surface.
+    if (actual.includes('publicBootstrap = null;')) {
+      await publicPage.route('**/public-bootstrap.js', route =>
+        route.fulfill(moduleResponse('export const publicBootstrap = ' + JSON.stringify(fakeConfig))));
+    }
+    const external = [];
+    await publicPage.route(/^https?:\/\/(?!127\.0\.0\.1:)/, route => {
+      external.push(route.request().url());
+      return route.abort();
+    });
+    await publicPage.goto(url);
+    const bootstrapBar = publicPage.getByRole('progressbar', { name: 'I2P router startup' });
+    await publicPage.waitForFunction(() => document.querySelector('#bootstrap-progress').getAttribute('aria-valuenow') === '100');
+    assert.match(await bootstrapBar.innerText(), /I2P tunnels ready/);
+    assert.ok(await publicPage.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
+    await publicPage.locator('#card-code').fill('T1-trial.invalid:' + secret.toString('base64url'));
+    await publicPage.getByText('Use the full I2CARD2 code from your trial card.').waitFor();
+    await publicPage.locator('#card-file').setInputFiles(path.join(__dirname, '../ui/tests/public-demo-card.txt'));
+    await publicPage.locator('#console').waitFor();
+    assert.ok(await publicPage.evaluate(() => window.testPhoneWorker === window.preparedPhone));
+    assert.deepEqual(external, []);
+    await publicPage.close();
     console.log('Handset layout, contacts, mute and encrypted caller ID restore passed.');
   } finally { server.close(); await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

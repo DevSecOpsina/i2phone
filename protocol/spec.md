@@ -54,6 +54,9 @@ snapshot_url = https://<ip-dashes>.sslip.io/snapshot.tar.gz
 snapshot_sha256 = <64 hex chars>
 ```
 
+For `bootstrap_mode = public` the handset credential omits `forwarder_url`, `forwarder_capability`, `snapshot_url`, and `snapshot_sha256`. The service address is derived from the I2P Destination. The deployment supplies the public network entry independently and the client uses the same router before and after import.
+
+
 The `i2p_*` values are fixed protocol constants: `wasm-core` rejects a card whose lanes, inbound quantity, outbound quantity, tunnel length, or window size differ from `16`, `16`, `16`, `1`, `256`. They match the gateway's server tunnel (`server/deploy/tunnels.conf`). The browser adapter does not pass them to the router.
 
 `forwarder_url` is the NTCP2 bridge endpoint used by the browser router (`wss:`, or `ws:` on loopback). `snapshot_url` is `https:` (or `http:` on loopback). `snapshot_sha256` pins the snapshot (section 2.3). The capability token is held by the worker and the router only.

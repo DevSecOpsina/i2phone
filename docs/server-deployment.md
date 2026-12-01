@@ -61,6 +61,12 @@ Calls arrive through the gateway's own i2pd, not through the bridge. `server/dep
 
 The 16 lanes of a call are 16 streams to that one tunnel. They are unrelated to the tunnel counts above.
 
+### Independent entry for public-bootstrap cards
+
+Configure the browser build (or the Pages repository variable) with `I2PHONE_PUBLIC_BOOTSTRAP_JSON`. Supply `forwarder_url` (WSS), `snapshot_url` (HTTPS), a 43-character base64url public `capability`, and one snapshot trust anchor. Use `snapshot_signing_key` for the raw Ed25519 public key in unpadded base64url, or `snapshot_sha256` for a deployment-pinned archive digest. Refresh a fixed pin when replacing the snapshot. Treat the build configuration as public.
+
+Use a bridge and snapshot service hosted independently of the PBX. Check both resolved addresses, verify the TLS certificates and allow the handset origin on the bridge and snapshot. Keep the PBX bridge capability and Destination signing secrets off that host. Verify tunnel readiness on the first page, then import a public card and check all 16 streams register. A production build without a configured public entry cannot connect a public-bootstrap card.
+
 ### The NTCP2 bridge (`i2phone-forwarder`)
 
 The bridge lets the browser router, which cannot open raw TCP, reach public NTCP2 peers. It relays WebSocket bytes to one TCP peer and holds no I2P keys. It does not accept I2P streams and does not connect to `i2phone-server`; `tunnels.conf` belongs to i2pd, not to the bridge. Review `server/deploy/i2phone-forwarder.service`, which starts it as `i2phone-forwarder --host ${FORWARDER_HOST} $ALLOWED_ORIGINS --capability-file /etc/i2phone/forwarder-capability --targets-file /etc/i2phone/ntcp2-targets`.
@@ -93,7 +99,7 @@ nginx serves both files under the same domain with CORS `*` and `no-store`. The 
 
 `i2phone-server` sanitizes `verified_caller_id` from the `INVITE` and passes it to FreeSWITCH in the SIP header `X-Verified-Caller-ID`.
 
-When issuing or refreshing cards, the PBX deployment reads the configured `effective_caller_id_number` from the outbound dialplan. Set `PBX_DEFAULT_CALLER_ID` to override it with a number authorized by the SIP provider. Existing cards keep their authentication keys. Distribute the replacement regular card or reimport the existing trial invitation to pick up the new default.
+When issuing or refreshing cards, the PBX deployment reads the configured `effective_caller_id_number` from the outbound dialplan. Set `PBX_DEFAULT_CALLER_ID` to override it with a number authorized by the SIP provider. Existing cards keep their authentication keys. Distribute the replacement sealed handset file for each extension. Users reimport it to pick up the new default.
 
 Install the outbound dialplan from `server/deploy/configure_pbx.py` or create `/usr/local/freeswitch/conf/dialplan/default/01_outbound_provider.xml` with this behavior:
 

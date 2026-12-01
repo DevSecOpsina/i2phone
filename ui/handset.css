@@ -67,7 +67,8 @@ body.phone-open :is(button, input, textarea, select, summary):focus-visible {
 }
 .network-progress::before { background: #dfe7ee; }
 .network-progress::after { background: var(--signal); transform-origin: left; transform: scaleX(var(--completed, 0%)); }
-.network-progress[data-mode="live"]::after { background: #13795b; }
+#bootstrap-progress { --signal: #1f5fbf; }
+.network-progress:is([data-mode="live"], [data-mode="router-ready"])::after { background: #13795b; }
 #network-percent { font-variant-numeric: tabular-nums; }
 .softphone-shell:has(.network-progress[data-mode="connecting"]) .softphone-panel {
   filter: grayscale(1); opacity: .67;

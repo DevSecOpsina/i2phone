@@ -17,7 +17,7 @@ from xml.parsers import expat
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cardgen import generate, number, provision, private_write, server_b32
 from bootstrap import snapshot, snapshot_targets
-from trial import TRIAL_EXTENSIONS, publish_invite
+from trial import TRIAL_EXTENSIONS
 
 BASE = Path("/opt/i2phone")
 ETC = Path("/etc/i2phone")
@@ -303,7 +303,7 @@ def update_outbound_dialplan(xml_text, ip, default_cid_digits, units_per_minute=
     return ET.tostring(tree, encoding='unicode') + '\n', True
 
 
-def configure_operator(registry, cards, card, tls_domain):
+def configure_operator(registry, cards, card):
     ext = card["operator_extension"]
     name = 'i2phone-' + ext
     trial = ext in TRIAL_EXTENSIONS
@@ -311,7 +311,6 @@ def configure_operator(registry, cards, card, tls_domain):
     password = card['sip_password']
     if trial:
         password = json.loads(registry.read_text())[ext]['gateway_sip_password']
-        publish_invite(card, tls_domain, BASE / 'public/trial', cards / f'trial-{ext}.txt')
     # The gateway owns a dedicated directory identity for each operator.
     user = ET.Element('include')
     u = ET.SubElement(user, 'user', id=name)
@@ -376,7 +375,7 @@ def deploy():
         for ext in ('1001', *TRIAL_EXTENSIONS):
             card = generate(ext, dest, f'wss://{endpoint}/stream', token.read_text().strip(),
                             f'https://{endpoint}/snapshot.tar.gz', digest, caller_id=default_cid)
-            configure_operator(registry, cards, card, tls_domain)
+            configure_operator(registry, cards, card)
         os.chown(registry, 0, conf_gid)
         registry.chmod(0o640)
         needs_backup = ET.fromstring(old).find("./extension[@name='i2phone_verified_caller']") is None

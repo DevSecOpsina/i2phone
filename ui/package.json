@@ -36,6 +36,7 @@
     "live-transport.js",
     "browser-router.js",
     "router-bootstrap.js",
+    "public-bootstrap.js",
     "connection-progress.js",
     "trial-card.js",
     "call-controller.js",

@@ -12,7 +12,7 @@ import { hexToBytes } from '../encoding.js';
 import {
   FrameReader, muLawToFloat, payloadBytes, TRANSPORT_LIVE, TRANSPORT_LOOPBACK,
 } from '../live-transport.js';
-import { buildInvite, parseControlFrame } from '../protocol.js';
+import { buildInvite, parseControlFrame, parseUserCard } from '../protocol.js';
 import { createWorkerState, disconnectLive, laneTelemetry, processMessage } from '../worker.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -773,6 +773,61 @@ test('a lane that fails to open is retried and a superseded connect is discarded
   assert.equal(other.router, null);
   assert.equal(second.connects.length, 0);
   assert.equal(second.networks[0].closed, true);
+});
+
+test('page startup and registration share the public router and never fetch the private bootstrap', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const { privateKey, publicKey } = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const config = {
+    forwarder_url: 'wss://bridge.example/stream', snapshot_url: 'https://seeds.example/netdb',
+    snapshot_signing_key: Buffer.from(await crypto.subtle.exportKey('raw', publicKey)).toString('base64url'),
+    capability: Buffer.alloc(32, 4).toString('base64url'),
+  };
+  const sha256 = '28'.repeat(32);
+  const issued = Math.floor(Date.now() / 1000);
+  const signed = new TextEncoder().encode(`I2PHONE-NETDB-V1\n${issued}\n${sha256}\n`);
+  const signature = Buffer.from(await crypto.subtle.sign('Ed25519', privateKey, signed)).toString('base64url');
+  for (const openDuringStartup of [true, false]) {
+    const gateway = createGateway(CARD);
+    const urls = [];
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const state = createWorkerState(null, undefined, { publicBootstrap: config, deps: {
+      wasm, routerModule: gateway.routerModule, fetcher: async (url, options) => {
+        urls.push(url.href);
+        assert.equal(options.redirect, 'error');
+        await gate;
+        return new Response(JSON.stringify({ sha256, issued, signature }));
+      },
+    } });
+    t.after(() => disconnectLive(state));
+    const events = [];
+    const emit = (type, payload) => events.push({ type, ...payload });
+    processMessage(state, { type: 'prepare-router' }, emit);
+    assert.equal(urls.length, 1, 'signed snapshot lookup starts before card entry');
+    if (!openDuringStartup) {
+      release();
+      await state.preparing;
+      assert.equal(events.at(-1).mode, 'router-ready');
+      assert.equal(gateway.connects.length, 0, 'cardless router opens no PBX streams');
+    }
+    const card = openDuringStartup ? CARD : parseUserCard(await readFile(new URL('./public-demo-card.txt', import.meta.url), 'utf8'));
+    processMessage(state, { type: 'init', card, sessionId: 'e'.repeat(32), live: true }, emit);
+    processMessage(state, { type: 'connect' }, emit);
+    release();
+    assert.equal(await state.connecting, true);
+    assert.deepEqual(urls, [config.snapshot_url + '.json']);
+    assert.deepEqual(gateway.configs, [{ snapshot_url: config.snapshot_url, snapshot_sha256: sha256,
+      forwarder_url: config.forwarder_url, capability: config.capability, transport: 'wss' }]);
+    assert.equal(gateway.connects.length, 16);
+    assert.ok(gateway.connects.every(({ address }) => address === CARD.serverB32));
+    processMessage(state, { type: 'reconnect' }, emit);
+    assert.equal(await state.connecting, true);
+    assert.equal(gateway.starts, 1);
+    disconnectLive(state);
+    assert.equal(gateway.networks[0].closed, true);
+  }
 });
 
 test('idle lanes send no phone PINGs and live drop triggers auto and manual reconnect', async (t) => {

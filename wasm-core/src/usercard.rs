@@ -67,9 +67,15 @@ pub(crate) struct UserCard {
     pub i2p_tunnel_length: u16,
     #[serde(deserialize_with = "decimal")]
     pub i2p_window_size: u16,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bootstrap_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub forwarder_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub forwarder_capability: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub snapshot_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub snapshot_sha256: String,
 }
 
@@ -186,6 +192,21 @@ impl UserCard {
             || self.sip_password.chars().any(char::is_control)
         {
             return Err("invalid SIP password".into());
+        }
+        if !self.bootstrap_mode.is_empty() {
+            if self.bootstrap_mode != "public"
+                || [
+                    &self.forwarder_url,
+                    &self.forwarder_capability,
+                    &self.snapshot_url,
+                    &self.snapshot_sha256,
+                ]
+                .iter()
+                .any(|field| !field.is_empty())
+            {
+                return Err("invalid public bootstrap card".into());
+            }
+            return Ok(self);
         }
         endpoint(&self.forwarder_url, "wss")?;
         endpoint(&self.snapshot_url, "https")?;

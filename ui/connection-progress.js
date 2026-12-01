@@ -8,7 +8,7 @@ const phaseText = {
   tunnels: 'Preparing phone destination',
 };
 
-export function connectionProgress(bar, label, value) {
+export function connectionProgress(bar, label, value, routerOnly = false) {
   const completed = new Set();
   let lanes = 0;
   function render({ mode, phase, boot, trial, reconnecting, retryInMs, total = 16, ready = 0 }) {
@@ -28,6 +28,9 @@ export function connectionProgress(bar, label, value) {
         text = { router: 'I2P router ready', session: 'I2P identity ready', inbound: 'Inbound tunnel ready',
           outbound: 'Outbound tunnel ready', tunnels: 'Opening I2P streams' }[boot.stage] ?? text;
       }
+    } else if (mode === 'router-ready') {
+      for (const stage of milestones) completed.add(stage);
+      text = 'I2P tunnels ready · Add your card';
     } else if (phase === 'lines') {
       for (const stage of milestones) completed.add(stage);
       lanes = Math.min(total, Math.max(0, ready));
@@ -40,7 +43,9 @@ export function connectionProgress(bar, label, value) {
     } else if (mode === 'live') {
       text = trial ? 'I2P · Trial · 3 calls, 30 s each' : 'Connected via I2P';
     }
-    const percent = mode === 'live' ? 100 : Math.round(100 * (completed.size + lanes) / (milestones.length + total + 1));
+    if (routerOnly && boot?.stage === 'tunnels' && boot.state === 'done') text = 'I2P tunnels ready';
+    const steps = routerOnly ? milestones.length : milestones.length + total + 1;
+    const percent = mode === 'live' ? 100 : Math.round(100 * (completed.size + lanes) / steps);
     bar.style.setProperty('--completed', `${percent}%`);
     bar.setAttribute('aria-valuenow', String(percent));
     bar.setAttribute('aria-valuetext', `${text}, ${percent}%`);

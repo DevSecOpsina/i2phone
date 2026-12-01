@@ -56,3 +56,13 @@ def test_trial_expiry_tears_down_sip_and_disables_after_third_answer(tmp_path, m
         for _ in range(3):
             gateway.trials.charge(['1001'])
     asyncio.run(run())
+
+
+def test_public_handset_export_has_only_an_i2p_service_address():
+    original = credential('1006')
+    export = cardgen.public_bootstrap_card(original)
+    assert export == {**{k: v for k, v in original.items() if k not in cardgen.BOOTSTRAP_FIELDS},
+                      'bootstrap_mode': 'public', 'sip_password': 'gateway-managed'}
+    assert cardgen.parse_card(cardgen.card_text(export, sealed=True)) == export
+    with pytest.raises(ValueError):
+        cardgen.validate(dict(export, forwarder_url=original['forwarder_url']))

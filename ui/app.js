@@ -4,6 +4,8 @@
 // user-facing strings are in English.
 
 import { voiceChoice } from './voice-choice.js';
+import { publicBootstrap } from './public-bootstrap.js';
+import { cardBootstrapError, fullTrialRequired, missingPublicBootstrap, mixedBootstrap } from './router-bootstrap.js';
 import { openTrialCard } from './trial-card.js';
 import { connectionProgress } from './connection-progress.js';
 import { bytesToHex } from './encoding.js';
@@ -36,6 +38,7 @@ const outgoingVoice = voiceChoice(element('voice-choice'), element('voice-settin
 
 // Only known, complete messages may reach a status line from a card, gateway or browser.
 const publicErrors = new Set([
+  fullTrialRequired, missingPublicBootstrap, mixedBootstrap,
   'Trial card is unavailable', 'Incomplete trial card code', 'Invalid trial card code',
   'Trial call reached 30 seconds', 'Trial finished.', 'operator busy',
   'Enter a valid target phone number or extension',
@@ -131,9 +134,36 @@ function rememberNumber(number) {
   rememberRecentCall(browserStorage(), state.profileName, number);
   renderRecentCalls();
 }
+function createPhoneWorker() {
+  return new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+}
+
+let preparedWorker = null;
+function preparePhoneWorker() {
+  const bar = element('bootstrap-progress');
+  bar.hidden = !publicBootstrap;
+  const update = publicBootstrap && connectionProgress(bar, element('bootstrap-phase'), element('bootstrap-percent'), true);
+  try {
+    const worker = createPhoneWorker();
+    preparedWorker = worker;
+    if (update) {
+      worker.addEventListener('message', ({ data }) => {
+        if (worker === preparedWorker && data.type === 'transport') update(data);
+      });
+      worker.addEventListener('error', () => { if (worker === preparedWorker) update({ mode: 'offline' }); });
+    }
+    preparedWorker.postMessage({ type: 'prepare-router' });
+  } catch {
+    preparedWorker?.terminate();
+    preparedWorker = null;
+    if (update) update({ mode: 'offline' });
+  }
+}
+
 function startWorker(card) {
   if (state.worker) state.worker.terminate();
-  state.worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  state.worker = preparedWorker ?? createPhoneWorker();
+  preparedWorker = null;
   const updateProgress = connectionProgress(element('network-progress'), element('network-phase'), element('network-percent'));
   const worker = state.worker;
   worker.addEventListener('message', (event) => {
@@ -242,8 +272,7 @@ function startWorker(card) {
         break;
     }
   });
-  // The worker tries the card's forwarder first and reports a loopback
-  // fallback when the gateway cannot be reached from this origin.
+  // Attach the card to the prepared router, then register over its I2P streams.
   state.worker.postMessage({ type: 'init', card, sessionId: randomHex(), loopback: true, live: true });
   state.worker.postMessage({ type: 'connect' });
 }
@@ -283,6 +312,8 @@ function loadRouter() {
 // When the compiled Rust core is present it is the authoritative card parser:
 // it also checks the Ed25519 keypair, endpoints, and forwarder capability.
 async function verifyCardWithCore(text, card) {
+  const configError = cardBootstrapError(card, publicBootstrap);
+  if (configError && configError !== 'Offline preview card') throw new Error(configError);
   const router = await loadRouter();
   if (router.mode !== 'wasm' || typeof router.module.parse_usercard !== 'function') return;
   let summary;
@@ -300,7 +331,6 @@ async function verifyCardWithCore(text, card) {
 // it is omitted a new one is started here. originCardEpoch is the origin-wide
 // epoch under which this tab may keep saving the card.
 function showConsole(card, profileName, { savedCallerId = null, savedCallerIds = [], saved = true, sessionGen = null, originCardEpoch = null } = {}) {
-  if (state.worker) state.worker.terminate();
   state.sessionGen = sessionGen ?? state.sessionGen + 1;
   state.originCardEpoch = originCardEpoch;
   state.card = card;
@@ -400,6 +430,7 @@ async function openCard(source) {
     const text = typeof source === 'string' ? source : await source.text();
     if (state.sessionGen !== myGen) return;
     const input = text.trim();
+    if (publicBootstrap && input.startsWith('T1-')) throw new Error(fullTrialRequired);
     const trimmed = await openTrialCard(input, globalThis.fetch, text => {
       if (state.sessionGen === myGen) setStatus(ui.onboardingStatus, text);
     });
@@ -479,9 +510,9 @@ async function restoreStoredSession() {
     // The user may have opened or removed a card while the saved one was loading.
     if (state.card || state.sessionGen !== restoreGen) return;
     showConsole(card, profileName, { savedCallerId: profile.verifiedCallerId, savedCallerIds: profile.verifiedCallerIds, originCardEpoch: cardEpoch });
-  } catch {
+  } catch (error) {
     if (state.card || state.sessionGen !== restoreGen) return;
-    setStatus(ui.onboardingStatus, 'The saved phone could not be opened. Add your card again.', 'error');
+    setStatus(ui.onboardingStatus, publicErrorText(error.message, 'The saved phone could not be opened. Add your card again.'), 'error');
   }
 }
 
@@ -831,6 +862,7 @@ function wireEvents() {
     element('card-entry').hidden = true;
     ui.onboarding.hidden = false;
     document.body.classList.remove('phone-open');
+    preparePhoneWorker();
     ui.cardCode.value = '';
     setStatus(ui.onboardingStatus, 'Removing saved card…');
     ui.targetNumber.value = '';
@@ -889,6 +921,7 @@ function wireInstallButton() {
 
 wireInstallButton();
 wireEvents();
+preparePhoneWorker();
 renderRecentCalls();
 void loadRouter();
 restoreStoredSession();

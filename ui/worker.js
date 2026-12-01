@@ -18,6 +18,8 @@ import {
   sha256,
 } from './protocol.js';
 import { bytesToHex, utf8Encode } from './encoding.js';
+import { publicBootstrap } from './public-bootstrap.js';
+import { cardBootstrapError } from './router-bootstrap.js';
 import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigured } from './browser-router.js';
 import { LiveTransport, TRANSPORT_LIVE, TRANSPORT_LOOPBACK } from './live-transport.js';
 import { loadWasmRouter } from './wasm-loader.js';
@@ -41,6 +43,7 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     // Live mode is opt-in; deps lets tests inject the WASM modules.
     wantLive: Boolean(options.live),
     deps: options.deps ?? {},
+    publicBootstrap: options.publicBootstrap ?? publicBootstrap,
     // The browser I2P router outlives the lane transport that uses it.
     router: null,
     routerStarting: null,
@@ -207,7 +210,8 @@ function handleGatewayControl(state, emit, message) {
 
 function connectionFailed(state, emit, reason, message = {}) {
   const expired = reason === 'gateway refused registration: Trial finished (3 answered calls)';
-  const mode = expired ? 'expired' : state.trial ? 'offline' : 'loopback';
+  const requiresLive = state.trial || state.publicBootstrap || state.card?.bootstrapMode === 'public';
+  const mode = expired ? 'expired' : requiresLive ? 'offline' : 'loopback';
   stopLiveMedia(state);
   const hadCall = state.callActive;
   state.live = null;
@@ -231,18 +235,19 @@ function clearReconnectTimer(state) {
 
 // Live mode needs the Destination and everything the browser router boots from.
 function liveConfigured(state) {
-  return state.wantLive && routerConfigured(state.card);
+  return state.wantLive && Boolean(state.card?.serverB32 && (state.publicBootstrap || routerConfigured(state.card)));
 }
 
 function scheduleReconnect(state, emit, reason) {
-  if (!liveConfigured(state) || state.deps.autoReconnect === false) return;
+  const waitingForCard = !state.card && state.publicBootstrap;
+  if ((!waitingForCard && !liveConfigured(state)) || state.deps.autoReconnect === false) return;
   clearReconnectTimer(state);
   const base = state.deps.reconnectBaseMs ?? RECONNECT_BASE_MS;
   const max = state.deps.reconnectMaxMs ?? RECONNECT_MAX_MS;
   const delayMs = Math.min(max, base * 2 ** Math.min(state.reconnectAttempt, 4));
   state.reconnectAttempt += 1;
   emit('transport', {
-    mode: state.transport,
+    mode: waitingForCard ? 'offline' : state.transport,
     label: state.loopback ? TRANSPORT_LOOPBACK : 'I2P disconnected',
     reason,
     reconnecting: true,
@@ -252,7 +257,9 @@ function scheduleReconnect(state, emit, reason) {
   state.reconnectTimer = setTimeout(() => {
     state.reconnectTimer = null;
     if (generation !== state.connectGeneration) return;
-    if (state.wantLive && !state.live && routerConfigured(state.card)) {
+    if (!state.card && state.publicBootstrap) {
+      prepareRouter(state, emit);
+    } else if (liveConfigured(state) && !state.live) {
       state.connecting = connectLive(state, emit);
     }
   }, delayMs);
@@ -261,6 +268,17 @@ function scheduleReconnect(state, emit, reason) {
 
 // The router is started once: a reconnect reuses its tunnels instead of paying
 // the cold start again. A router that reported a fatal failure is replaced.
+let preparedModule = null;
+function routerModule(core) {
+  if (!preparedModule) {
+    preparedModule = loadBrowserRouterModule(core).catch(error => {
+      preparedModule = null;
+      throw error;
+    });
+  }
+  return preparedModule;
+}
+
 function ensureRouter(state, wasm, emit) {
   if (state.router && !state.router.closed && !state.router.failure) return Promise.resolve(state.router);
   state.router?.close();
@@ -270,13 +288,15 @@ function ensureRouter(state, wasm, emit) {
   const generation = state.connectGeneration;
   emit('transport', { mode: 'connecting', label: 'loading I2P router', phase: 'router-module' });
   const starting = (async () => {
-    const module = state.deps.routerModule ?? await loadBrowserRouterModule(wasm);
+    const module = state.deps.routerModule ?? await routerModule(wasm);
     if (generation === state.connectGeneration) {
       emit('transport', { mode: 'connecting', label: 'checking I2P bootstrap data', phase: 'bootstrap' });
     }
     return BrowserI2PRouter.start({
       module,
       card,
+      publicBootstrap: state.publicBootstrap,
+      fetcher: state.deps.fetcher,
       timeoutMs: state.deps.routerTimeoutMs,
       onBoot: (boot) => state.routerStarting === starting && emit('transport', {
         mode: 'connecting', label: 'starting the I2P router', ready: 0, total: state.lanes, boot,
@@ -291,6 +311,24 @@ function ensureRouter(state, wasm, emit) {
   });
   state.routerStarting = starting;
   return state.routerStarting;
+}
+
+function prepareRouter(state, emit) {
+  if (!state.publicBootstrap) {
+    void routerModule().catch(() => {});
+    return;
+  }
+  clearReconnectTimer(state);
+  const generation = state.connectGeneration;
+  state.preparing = ensureRouter(state, state.deps.wasm, emit).then(() => {
+    if (generation !== state.connectGeneration || state.card) return;
+    state.reconnectAttempt = 0;
+    emit('transport', { mode: 'router-ready' });
+  }).catch(() => {
+    if (generation !== state.connectGeneration || state.card) return;
+    emit('transport', { mode: 'offline' });
+    scheduleReconnect(state, emit, 'I2P bootstrap unavailable');
+  });
 }
 
 // Boots the browser I2P router, then opens the 16 Streaming lanes through it.
@@ -474,7 +512,12 @@ export function processMessage(state, message, emit) {
         emit('sms-result', { accepted: false, detail: error.message });
       }
       return;
+    case 'prepare-router':
+      if (!state.card) prepareRouter(state, emit);
+      return;
     case 'init':
+      clearReconnectTimer(state);
+      state.trial = message.card?.sipPassword === 'gateway-managed';
       state.card = message.card;
       state.sessionId = message.sessionId ?? state.sessionId;
       state.loopback = message.loopback ?? state.loopback;
@@ -485,7 +528,13 @@ export function processMessage(state, message, emit) {
 
     case 'connect':
       if (state.transport === 'expired') return;
-      if (liveConfigured(state) && !state.live) {
+      if (!state.card || state.live) return;
+      const configError = cardBootstrapError(state.card, state.publicBootstrap);
+      if (configError) {
+        connectionFailed(state, emit, configError);
+        return;
+      }
+      if (liveConfigured(state)) {
         // Asynchronous: progress is reported through transport events.
         state.connecting = connectLive(state, emit, message);
         return;
@@ -495,7 +544,7 @@ export function processMessage(state, message, emit) {
 
     case 'reconnect':
       if (state.transport === 'expired') return;
-      if (liveConfigured(state)) {
+      if (liveConfigured(state) && !cardBootstrapError(state.card, state.publicBootstrap)) {
         clearReconnectTimer(state);
         state.reconnectAttempt = 0;
         if (state.live) {
@@ -623,7 +672,7 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   let state = createWorkerState(null);
   const emit = (type, payload) => self.postMessage({ type, ...payload });
   self.addEventListener('message', (event) => {
-    if (event.data?.type === 'init') {
+    if (event.data?.type === 'init' && state.card) {
       disconnectLive(state);
       state = createWorkerState(event.data.card, event.data.sessionId, {
         loopback: event.data.loopback,

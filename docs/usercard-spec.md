@@ -65,6 +65,10 @@ card_code = I2CARD1-<unpadded base64url canonical JSON payload>
 
 Blank lines and lines starting with `#` are ignored. Values are trimmed. A card that contains `card_code` must agree with the plain fields; mismatches are rejected.
 
+## Public-bootstrap cards
+
+Distributed handset files contain one sealed `I2CARD2-` line. Their payload sets `bootstrap_mode` to `public`, identifies the service by its I2P Destination and omits all four legacy bootstrap fields. Opening a public card requires a handset built with an independent public entry bridge. The deployment script exports all ten handset files on the PBX and downloads the exports. SIP authentication remains on the gateway.
+
 ## Field reference
 
 | Field | Required | Meaning |
@@ -90,7 +94,7 @@ Blank lines and lines starting with `#` are ignored. Values are trimmed. A card 
 
 The `i2p_*` rows are protocol constants. `wasm-core` rejects a card whose values differ from `16`, `16`, `16`, `1`, `256`, and the browser adapter does not hand them to the router. The tunnel pool and tunnel length of the browser router are not card settings: the router build fixes the length at 1 hop (`scripts/router/one-hop.patch`) and keeps the router's default tunnel counts. The console shows these card values under **Server tunnel pool (card)** and **Server tunnel length (card)**; they are not router measurements.
 
-"Yes" means both card parsers reject a card without the field: the JavaScript parser in `ui/protocol.js` and the Rust core in `wasm-core`. "Yes (core)" means the Rust core rejects the card, while the JavaScript parser tolerates the absence. The JavaScript parser exists for the offline preview and tests. Live mode needs all five of `server_b32` (always derived from the Destination), `forwarder_url`, `forwarder_capability`, `snapshot_url`, and `snapshot_sha256`, and a card that lacks the capability or the digest therefore never leaves the offline preview, which sends nothing. With the compiled core present such a card does not open at all. Gateway-issued cards always carry all of them. The built-in demo card carries reserved `.invalid` endpoints, so its router can never start and it stays in the preview too. The card holds the server Destination and no client Destination: the browser router generates a fresh, memory-only one on every start.
+For legacy cards, "Yes" means both card parsers reject a card without the field: the JavaScript parser in `ui/protocol.js` and the Rust core in `wasm-core`. "Yes (core)" means the Rust core rejects the card, while the JavaScript parser tolerates the absence. The JavaScript parser exists for the offline preview and tests. Live mode needs all five of `server_b32` (always derived from the Destination), `forwarder_url`, `forwarder_capability`, `snapshot_url`, and `snapshot_sha256`, and a card that lacks the capability or the digest therefore never leaves the offline preview, which sends nothing. With the compiled core present such a card does not open at all. Gateway-issued cards always carry all of them. The built-in demo card carries reserved `.invalid` endpoints, so its router can never start and it stays in the preview too. The card holds the server Destination and no client Destination: the browser router generates a fresh, memory-only one on every start.
 
 ## Canonical card code
 
@@ -126,6 +130,6 @@ Use the server tooling described in [server-deployment.md](server-deployment.md)
 
 ## Trial invitations
 
-A trial file contains one copyable line, `T1-<gateway-host>:<secret>`. The 22 base64url characters encode a random 128-bit AES key. On first import the browser fetches an encrypted card over HTTPS from the gateway at `/trial/<hex SHA-256("i2phone/trial/v1/" || secret)>`. The key stays on the device. The blob consists of a 12-byte random nonce and an AES-GCM ciphertext with a 128-bit tag and the UTF-8 additional data `i2phone/trial/v1/`. The decrypted I2CARD2 card enters the ordinary parser and encrypted device vault. After import a saved profile can reopen offline. The invitation reveals the gateway hostname and must be kept private.
+Older deployments issued a trial invitation as one copyable line, `T1-<gateway-host>:<secret>`. The 22 base64url characters encode a random 128-bit AES key. On first import the browser fetches an encrypted card over HTTPS from the gateway at `/trial/<hex SHA-256("i2phone/trial/v1/" || secret)>`. The key stays on the device. The blob consists of a 12-byte random nonce and an AES-GCM ciphertext with a 128-bit tag and the UTF-8 additional data `i2phone/trial/v1/`. The decrypted I2CARD2 card enters the ordinary parser and encrypted device vault. After import a saved profile can reopen offline. The invitation reveals the gateway hostname and must be kept private.
 
 The gateway provisions extensions 1002 through 1010 as trials. Each extension has three answered calls, incoming or outgoing, each limited to 30 seconds after answer. Ringing and unsuccessful attempts do not count. The third hangup closes the session. When the gateway reports the trial has finished, the handset disables dialing and releases its I2P router. The SQLite ledger in the gateway's persistent StateDirectory follows the extension across copies, restarts, and reissues. Provider-side SIP credentials for these accounts stay on the PBX.

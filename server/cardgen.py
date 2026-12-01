@@ -134,6 +134,15 @@ def encrypt_code(card, pin=None, sealed=False):
     return PREFIX_V2 + base64.urlsafe_b64encode(header + sealed_payload).decode().rstrip("=")
 
 
+BOOTSTRAP_FIELDS = ("forwarder_url", "forwarder_capability", "snapshot_url", "snapshot_sha256")
+
+
+def public_bootstrap_card(card):
+    """Export a handset credential containing only the I2P service destination."""
+    fields = {k: v for k, v in card.items() if k not in BOOTSTRAP_FIELDS}
+    return validate(dict(fields, bootstrap_mode="public", sip_password="gateway-managed"))
+
+
 def validate(card):
     if card["format"] != "I2PHONE-CARD-V1" or not re.fullmatch(r"[0-9]{1,16}", card["operator_extension"]):
         raise ValueError("invalid card format or extension")
@@ -150,13 +159,19 @@ def validate(card):
         raise ValueError("invalid client seed")
     if public_key(card["client_ed25519_seed_hex"]) != card["client_ed25519_pubkey_hex"]:
         raise ValueError("client key mismatch")
-    if not card["sip_password"] or not re.fullmatch(r"[A-Za-z0-9_-]{43}", card["forwarder_capability"]):
+    if not card["sip_password"]:
         raise ValueError("invalid card credentials")
-    if not re.fullmatch(r"[0-9a-f]{64}", card["snapshot_sha256"]):
-        raise ValueError("invalid snapshot digest")
     for key, value in CONFIG.items():
         if card.get(key) != value:
             raise ValueError("unsupported tunnel parameters")
+    if "bootstrap_mode" in card:
+        if card["bootstrap_mode"] != "public" or any(key in card for key in BOOTSTRAP_FIELDS):
+            raise ValueError("invalid public bootstrap card")
+        return card
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", card["forwarder_capability"]):
+        raise ValueError("invalid card credentials")
+    if not re.fullmatch(r"[0-9a-f]{64}", card["snapshot_sha256"]):
+        raise ValueError("invalid snapshot digest")
     for key in ("forwarder_url", "snapshot_url"):
         if not card.get(key):
             raise ValueError("missing " + key)
@@ -339,6 +354,9 @@ def main():
     inspect.add_argument("card", type=Path)
     inspect.add_argument("--pin")
     inspect.add_argument("--pin-file", type=Path)
+    export = commands.add_parser("export-public")
+    export.add_argument("card", type=Path)
+    export.add_argument("output", type=Path)
     create = commands.add_parser("generate")
     create.add_argument("--extension", required=True)
     create.add_argument("--server-dest-pubkey-b64", required=True)
@@ -356,6 +374,11 @@ def main():
     args = parser.parse_args()
     if args.action == "b32":
         print(server_b32(args.destination))
+    elif args.action == "export-public":
+        if args.card.resolve() == args.output.resolve():
+            parser.error("choose an output separate from the PBX source credential")
+        card = public_bootstrap_card(parse_card(args.card.read_text()))
+        private_write(args.output, card_text(card, sealed=True))
     elif args.action == "inspect":
         pin = args.pin or (args.pin_file.read_text().strip() if args.pin_file else None)
         card = parse_card(args.card.read_text(), pin=pin)

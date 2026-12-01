@@ -201,3 +201,41 @@ test('only a fresh snapshot digest signed by the card Destination can replace it
     assert.equal(await renewedSnapshotDigest(card, fetchManifest({ ...manifest, ...invalid })), original);
   }
 });
+
+
+test('public bootstrap requires a separate bridge, a signed fresh snapshot and a complete public card', async () => {
+  const { validatePublicBootstrap, publicRouterConfig, cardBootstrapError } = await import('../router-bootstrap.js');
+  const { createWorkerState, processMessage, disconnectLive } = await import('../worker.js');
+  const { encodeCardCode, parseUserCard } = await import('../protocol.js');
+  const config = {
+    snapshot_url: 'https://seeds.example/netdb', forwarder_url: 'wss://bridge.example/stream',
+    capability: Buffer.alloc(32, 4).toString('base64url'), snapshot_signing_key: Buffer.alloc(32, 5).toString('base64url'),
+  };
+  const card = { ...CARD, bootstrapMode: 'public' };
+  for (const name of ['forwarderUrl', 'forwarderCapability', 'snapshotUrl', 'snapshotSha256']) delete card[name];
+  assert.equal(parseUserCard(encodeCardCode(card)).bootstrapMode, 'public');
+  assert.throws(() => parseUserCard(encodeCardCode({ ...card, snapshotUrl: CARD.snapshotUrl })), /mixed/);
+  assert.throws(() => validatePublicBootstrap({ ...config, secret: 'extra field' }), /fields/);
+  for (const change of [{ snapshot_url: 'http://seeds.example/netdb' }, { forwarder_url: 'wss://user@host.example' },
+    { snapshot_url: 'https://foo.local/netdb' }, { snapshot_signing_key: 'wrong' }]) {
+    assert.throws(() => validatePublicBootstrap({ ...config, ...change }));
+  }
+  assert.equal(cardBootstrapError(CARD, config), null);
+  assert.match(cardBootstrapError({ ...CARD, forwarderCapability: config.capability }, config), /shares its private/);
+  assert.match(cardBootstrapError({ ...CARD, snapshotUrl: 'https://bridge.example/old' }, config), /shares its private/);
+  const { snapshot_signing_key, ...common } = config;
+  const pin = 'AB'.repeat(32);
+  const pinned = { ...common, snapshot_sha256: pin };
+  assert.equal((await publicRouterConfig(pinned, () => assert.fail('pinned snapshots fetch no sidecar'))).snapshot_sha256, pin.toLowerCase());
+  assert.throws(() => validatePublicBootstrap({ ...pinned, snapshot_signing_key }), /fields/);
+  assert.throws(() => validatePublicBootstrap({ ...common, snapshot_sha256: 'invalid' }), /digest/);
+  const fakeManifest = () => new Response(JSON.stringify({ issued: Math.floor(Date.now() / 1000),
+    sha256: '33'.repeat(32), signature: Buffer.alloc(64).toString('base64url') }));
+  await assert.rejects(publicRouterConfig(config, fakeManifest), /verification failed/);
+  const state = createWorkerState(card, undefined, { live: true });
+  const events = [];
+  processMessage(state, { type: 'connect' }, (type, payload) => events.push({ type, ...payload }));
+  assert.equal(events[0].mode, 'offline');
+  assert.ok(!events.some(event => event.type === 'connected'));
+  disconnectLive(state);
+});

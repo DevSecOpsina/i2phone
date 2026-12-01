@@ -50,6 +50,7 @@ const CARD_FIELDS = [
   ['forwarder_url', 'forwarderUrl'],
   ['forwarder_capability', 'forwarderCapability'],
   ['snapshot_url', 'snapshotUrl'],
+  ['bootstrap_mode', 'bootstrapMode'],
   ['snapshot_sha256', 'snapshotSha256'],
   ['card_code', 'cardCode'],
 ];
@@ -107,6 +108,13 @@ function normalizeCard(raw) {
   card.clientSeedHex = seed.toLowerCase();
   card.clientPubkeyHex = publicKey.toLowerCase();
   card.sipPassword = card.sipPassword || '';
+  if (card.bootstrapMode !== undefined) {
+    if (card.bootstrapMode !== 'public' ||
+        ['forwarderUrl', 'forwarderCapability', 'snapshotUrl', 'snapshotSha256'].some(name => name in card)) {
+      throw new Error('Invalid bootstrap mode or mixed public and private bootstrap data');
+    }
+    return card;
+  }
   if (!card.forwarderUrl) throw new Error('Virtual phone card is missing forwarder_url');
   if (!card.snapshotUrl) throw new Error('Virtual phone card is missing snapshot_url');
   return card;

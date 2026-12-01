@@ -40,18 +40,13 @@ ssh "${ssh_opts[@]}" "$host" "$remote_env bash /opt/i2phone/deploy/install.sh"
 install -d -m 700 "$base/sample-cards"
 staging=$(mktemp -d "$base/sample-cards/.receive-XXXXXXXX")
 trap 'rm -rf "$staging"' EXIT
-for extension in 1001 1002; do
+for extension in {1001..1010}; do
     cardfile="usercard-$extension.txt"
-    scp -q "${ssh_opts[@]}" "$host:/etc/i2phone/cards/$cardfile" "$staging/$cardfile"
-    # Sealed cards open without a PIN: the file is the whole credential.
+    # Export on the PBX so neither its SIP credential nor its bootstrap
+    # endpoints ever enter the distributed handset file.
+    ssh "${ssh_opts[@]}" "$host" "/opt/i2phone/venv/bin/python /opt/i2phone/cardgen.py export-public /etc/i2phone/cards/$cardfile /etc/i2phone/cards/public-$cardfile"
+    scp -q "${ssh_opts[@]}" "$host:/etc/i2phone/cards/public-$cardfile" "$staging/$cardfile"
     python3 "$base/cardgen.py" inspect "$staging/$cardfile"
     install -m 600 "$staging/$cardfile" "$base/sample-cards/$cardfile"
-    # The PIN file of an earlier deployment of this extension is obsolete.
-    # Files of extensions this script does not manage are left alone.
     rm -f "$base/sample-cards/usercard-$extension.pin"
-done
-for extension in {1002..1010}; do
-    name="trial-$extension.txt"
-    scp -q "${ssh_opts[@]}" "$host:/etc/i2phone/cards/$name" "$staging/$name"
-    install -m 600 "$staging/$name" "$base/sample-cards/$name"
 done

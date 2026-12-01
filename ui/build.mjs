@@ -1,6 +1,7 @@
 // Deterministic static build for the browser softphone. No bundler dependencies
 // are required: the app is native ES modules, so copying and hashing is enough.
 
+import { validatePublicBootstrap } from './router-bootstrap.js';
 import { createHash } from 'node:crypto';
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -38,6 +39,7 @@ const ROOT_FILES = [
   'live-transport.js',
   'browser-router.js',
   'router-bootstrap.js',
+  'public-bootstrap.js',
   'connection-progress.js',
   'trial-card.js',
   'call-controller.js',
@@ -202,6 +204,8 @@ self.addEventListener('fetch', (event) => {
 }
 
 export async function build() {
+  const publicConfig = process.env.I2PHONE_PUBLIC_BOOTSTRAP_JSON
+    ? validatePublicBootstrap(JSON.parse(process.env.I2PHONE_PUBLIC_BOOTSTRAP_JSON)) : null;
   await rm(DIST, { recursive: true, force: true });
   await mkdir(DIST, { recursive: true });
 
@@ -212,6 +216,10 @@ export async function build() {
       const source = join(UI_ROOT, name);
       if (await exists(source)) await cp(source, join(DIST, name));
     }
+  }
+
+  if (publicConfig) {
+    await writeFile(join(DIST, 'public-bootstrap.js'), `export const publicBootstrap = ${JSON.stringify(publicConfig)};\n`);
   }
 
   // Keep the client-only router and its glue on the PWA's own origin.

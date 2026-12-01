@@ -255,3 +255,23 @@ fn engine_reports_the_wan_jitter_budget_and_refuses_lanes_that_cannot_write() {
     assert_eq!(report["next_sequence"], 0);
     assert_eq!(report["redundant_lanes"], true);
 }
+
+#[test]
+fn public_card_keeps_destination_and_rejects_private_bootstrap_fields() {
+    let mut fields = fixture();
+    let obj = fields.as_object_mut().unwrap();
+    for key in [
+        "forwarder_url",
+        "forwarder_capability",
+        "snapshot_url",
+        "snapshot_sha256",
+    ] {
+        obj.remove(key);
+    }
+    fields["bootstrap_mode"] = json!("public");
+    let card = UserCard::parse(&code(&fields)).unwrap();
+    assert_eq!(card.server_b32.as_deref(), Some(ADDRESS));
+    assert!(UserCard::parse(&card.code().unwrap()).unwrap() == card);
+    fields["snapshot_url"] = json!("https://private.test/snapshot");
+    assert!(UserCard::parse(&code(&fields)).is_err());
+}

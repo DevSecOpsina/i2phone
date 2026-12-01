@@ -1,0 +1,9 @@
+{
+  "name": "i2phone-iwa-tools",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "wbn": "0.0.10",
+    "wbn-sign": "0.3.3"
+  }
+}

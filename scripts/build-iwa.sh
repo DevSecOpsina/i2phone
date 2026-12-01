@@ -1,49 +1,39 @@
 #!/usr/bin/env bash
-# Build the Chromium Isolated Web App (.swbn) that enables i2phone to use the
-# Direct Sockets API (`transport: "raw"`) with no forwarder/bridge.
-#
-# The Web App Manifest already declares
-#   permissions_policy.direct-sockets = ["self"]
-#   permissions_policy.cross-origin-isolated = ["self"]
-# (ui/manifest.webmanifest). Direct Sockets is only exposed to an installed IWA,
-# so a regular GitHub Pages page cannot use `raw`; ship this signed bundle.
-#
-# Requirements (run on a machine with `go`):
-#   go install github.com/WICG/webpackage/go/bundle/cmd/gen-bundle@latest
-#   go install github.com/WICG/webpackage/go/bundle/cmd/sign-bundle@latest
-# and an Ed25519 private key (PKCS#8 PEM) for IWA signing, e.g.:
-#   openssl genpkey -algorithm ed25519 -out iwa-key.pem
-#
-# Usage:
-#   bash scripts/build-iwa.sh [out-dir] [signing-key.pem]
+# Package a previously built ui/dist as an IWA. Keep the signing key private:
+# the same key is needed for subsequent updates to the same installed app.
+# Usage: scripts/build-iwa.sh SIGNING-KEY.pem VERSION [OUTPUT-DIRECTORY]
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-out=${1:-"$repo/iwa"}
-key=${2:-""}
-
-cd "$repo"
-npm ci --prefix ui
-npm run build --prefix ui
-
-command -v go >/dev/null 2>&1 || { echo "go is required to bundle/sign an IWA" >&2; exit 1; }
-GOPATH_BIN="$(go env GOPATH)/bin"
-[ -x "$GOPATH_BIN/gen-bundle" ] || go install github.com/WICG/webpackage/go/bundle/cmd/gen-bundle@latest
-[ -x "$GOPATH_BIN/sign-bundle" ] || go install github.com/WICG/webpackage/go/bundle/cmd/sign-bundle@latest
-
+key=${1:?Pass the path to the Ed25519 or P-256 signing key}
+version=${2:?Pass a numeric version such as 1.0.0}
+out=${3:-"$repo/iwa"}
+[[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "Invalid IWA version" >&2; exit 1; }
+[[ -f "$key" ]] || { echo "Signing key not found" >&2; exit 1; }
+for file in index.html manifest.webmanifest router-pkg/i2phone_router_bg.wasm wasm-pkg/i2phone_wasm_bg.wasm voice-mask.wasm raw-socket.js; do
+  [[ -s "$repo/ui/dist/$file" ]] || { echo "Missing $repo/ui/dist/$file; build all WASM packages and ui/dist first" >&2; exit 1; }
+done
+tools="$repo/scripts/iwa-tools/node_modules/.bin"
+[[ -x "$tools/wbn" && -x "$tools/wbn-sign" ]] || { echo "Run npm ci --prefix scripts/iwa-tools first" >&2; exit 1; }
 mkdir -p "$out"
-"$GOPATH_BIN/gen-bundle" \
-  -dir "$repo/ui/dist" \
-  -baseURL "isolated-app://i2phone" \
-  -primaryURL "isolated-app://i2phone/index.html" \
-  -o "$out/i2phone.wbn"
-
-if [ -n "$key" ]; then
-  "$GOPATH_BIN/sign-bundle" \
-    -privateKey "$key" \
-    -bundle "$out/i2phone.wbn" \
-    -o "$out/i2phone.swbn"
-  echo "Signed IWA: $out/i2phone.swbn"
-else
-  echo "Unsigned bundle: $out/i2phone.wbn (pass a signing key to produce i2phone.swbn)"
-fi
+out=$(cd "$out" && pwd)
+key=$(realpath "$key")
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cp -a "$repo/ui/dist/." "$stage/"
+mkdir -p "$stage/.well-known"
+node --input-type=module - "$stage" "$version" <<'NODE'
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+const [stage, version] = process.argv.slice(2);
+const manifest = JSON.parse(await readFile(join(stage, 'manifest.webmanifest'), 'utf8'));
+manifest.version = version;
+manifest.id = '/';
+manifest.start_url = '/';
+manifest.scope = '/';
+manifest.icons = manifest.icons.map(icon => ({ ...icon, src: new URL(icon.src, 'https://example.invalid/').pathname }));
+await writeFile(join(stage, '.well-known/manifest.webmanifest'), JSON.stringify(manifest, null, 2) + '\n');
+NODE
+"$tools/wbn" --dir "$stage" --output "$out/i2phone.wbn"
+"$tools/wbn-sign" sign "$out/i2phone.wbn" "$key" --output "$out/i2phone.swbn"
+"$tools/wbn-sign" info "$out/i2phone.swbn"

@@ -25,6 +25,12 @@ def atomic_file(path, data, mode):
             Path(tmp.name).unlink(missing_ok=True)
 
 
+def signed_manifest(signer, digest, issued):
+    signature = signer.sign(f'I2PHONE-NETDB-V1\n{issued}\n{digest}\n'.encode())
+    return json.dumps(dict(sha256=digest, issued=issued,
+                           signature=base64.urlsafe_b64encode(signature).decode().rstrip('='))).encode()
+
+
 def signed_digest(keys, digest, issued):
     public_len = 387 + int.from_bytes(keys[385:387], 'big')
     if (keys[384] != 5 or keys[387:389] != b'\x00\x07'
@@ -33,9 +39,7 @@ def signed_digest(keys, digest, issued):
     signer = Ed25519PrivateKey.from_private_bytes(keys[-32:])
     if signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw) != keys[352:384]:
         raise ValueError('I2P destination signing key mismatch')
-    signature = signer.sign(f'I2PHONE-NETDB-V1\n{issued}\n{digest}\n'.encode())
-    return json.dumps(dict(sha256=digest, issued=issued,
-                           signature=base64.urlsafe_b64encode(signature).decode().rstrip('='))).encode()
+    return signed_manifest(signer, digest, issued)
 
 
 def refresh(router, public, targets):

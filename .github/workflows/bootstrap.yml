@@ -1,0 +1,68 @@
+name: Refresh public I2P bootstrap
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: public-i2p-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the router and reseed certificates
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y i2pd python3-cryptography
+          sudo systemctl stop i2pd
+
+      - name: Reseed and collect fresh RouterInfos
+        run: |
+          # The Ubuntu i2pd AppArmor profile permits the user's .i2pd directory,
+          # but does not permit a router data directory under RUNNER_TEMP.
+          router_dir="$HOME/.i2pd"
+          mkdir -p "$router_dir"
+          echo "I2PHONE_ROUTER_DIR=$router_dir" >> "$GITHUB_ENV"
+          status=0
+          timeout --signal=TERM --kill-after=45s 360s i2pd \
+            --datadir="$router_dir" --certsdir=/usr/share/i2pd/certificates \
+            --conf=/dev/null --tunconf=/dev/null --reseed.verify=true --notransit \
+            --ntcp2.published=false --ssu2.published=false --upnp.enabled=false \
+            --http.enabled=false --httpproxy.enabled=false --socksproxy.enabled=false \
+            --sam.enabled=false --addressbook.enabled=false --loglevel=error || status=$?
+          # 124 means timeout sent SIGTERM after the collection window; other
+          # failures must stop publication. The next step verifies peer count.
+          if [[ "$status" != 0 && "$status" != 124 ]]; then exit "$status"; fi
+
+      - name: Verify RouterInfos and sign the snapshot digest
+        env:
+          I2PHONE_SNAPSHOT_SIGNING_SEED: ${{ secrets.I2PHONE_SNAPSHOT_SIGNING_SEED }}
+          I2PHONE_PUBLIC_BOOTSTRAP_JSON: ${{ vars.I2PHONE_PUBLIC_BOOTSTRAP_JSON }}
+        run: /usr/bin/python3 server/deploy/public_snapshot.py "$I2PHONE_ROUTER_DIR" "$RUNNER_TEMP/snapshot"
+
+      - name: Publish the current signed snapshot
+        run: |
+          set -euo pipefail
+          ref=refs/heads/netdb
+          previous=$(git ls-remote --heads origin "$ref" | cut -f1)
+          if [[ -n "$previous" ]]; then
+            git fetch --depth=1 origin "$ref"
+            test "$(git rev-parse FETCH_HEAD)" = "$previous"
+            test "$(git ls-tree -r --name-only FETCH_HEAD)" = "$(printf 'snapshot.tar.gz\nsnapshot.tar.gz.json')"
+          fi
+          # Each snapshot supersedes the prior binaries on this generated branch.
+          git worktree add --orphan -b netdb-export "$RUNNER_TEMP/export"
+          cp "$RUNNER_TEMP/snapshot"/snapshot.tar.gz{,.json} "$RUNNER_TEMP/export/"
+          git -C "$RUNNER_TEMP/export" add snapshot.tar.gz snapshot.tar.gz.json
+          git -C "$RUNNER_TEMP/export" -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -m "Refresh public I2P snapshot"
+          git push --force-with-lease="$ref:$previous" origin netdb-export:"$ref"

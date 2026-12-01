@@ -72,7 +72,7 @@ The manifest is byte-for-byte deterministic for a given source tree and a given 
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | `ubuntu-24.04` | Rust formatting, forbidden native WASM dependencies, browser router build (`scripts/build_browser_router.py`) and wasm-pack core build, core tests, UI tests/build, forwarder build/tests, server pytest benchmark |
 | `.github/workflows/pages.yml` | `ubuntu-latest` | Build the browser router and WASM core, then the UI, run English-only checks, package `_site/`, deploy through `upload-pages-artifact` and `deploy-pages` |
-| `.github/workflows/release.yml` | `ubuntu-24.04` | Build the browser router and WASM core, then `i2phone-pwa-dist.tar.gz` (which contains `router-pkg/`), `i2phone-forwarder-linux-x86_64`, `i2phone-server-bundle.tar.gz`, and `SHA256SUMS` on `v*` tags or manual dispatch |
+| `.github/workflows/release.yml` | `ubuntu-24.04` | Build the signed `i2phone.swbn` IWA, `i2phone-pwa-dist.tar.gz` (which contains `router-pkg/`), and `SHA256SUMS` on numeric `v` tags or manual dispatch |
 | `.github/workflows/doc-paths.yml` | `ubuntu-latest` | Run `scripts/check_doc_paths.py` on every push and pull request |
 
 The CI forbidden-dependency check rejects `tokio`, `rusqlite`, `openssl-sys`, and `ring` in the `wasm-core` WASM tree. Those crates belong to native components and cannot run in the browser target. The check does not cover the separately built browser router package: its dependencies are fixed by the pinned gipny revision and its lockfile (`--locked`).
@@ -81,10 +81,22 @@ None of the workflows runs a call against a real gateway, so a green pipeline do
 
 ## Release verification
 
+The release workflow requires the `I2PHONE_IWA_SIGNING_KEY` repository secret containing an Ed25519 or P-256 PEM private key. For an encrypted key, also set `I2PHONE_IWA_SIGNING_PASSPHRASE`. Keep the same signing key for updates: the key determines the IWA identity. The workflow never generates one. Set the `I2PHONE_PUBLIC_BOOTSTRAP_JSON` repository variable to a valid raw public bootstrap configuration without forwarder settings; the workflow refuses to sign without it. A tag must have a numeric version such as `v1.0.0`; a manual run supplies its numeric version as `iwa_version`. GitHub Pages remains a regular website and does not enable Direct Sockets.
+
+The release does not include a server deployment bundle: the existing server installer still builds and starts a forwarder and has not been adapted for a bridge-free deployment.
+
+To build a signed bundle locally after the WASM packages and `ui/dist/` are built:
+
+```sh
+npm ci --prefix scripts/iwa-tools --ignore-scripts
+scripts/build-iwa.sh /path/to/signing-key.pem 1.0.0 /path/to/output
+```
+
+This produces `i2phone.swbn`; keep the private key outside the repository. Installation and distribution depend on Chromium's IWA support and policy. Developer-mode installation is for testing and is not proof of general distribution or a working call.
+
 ```sh
 sha256sum -c SHA256SUMS
 tar -tzf i2phone-pwa-dist.tar.gz
-tar -tzf i2phone-server-bundle.tar.gz
 ```
 
 Deploy the PWA archive to any static host with a secure context. OPFS, WebAudio, and service workers require HTTPS or localhost.

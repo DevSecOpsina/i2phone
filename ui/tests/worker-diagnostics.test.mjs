@@ -8,8 +8,8 @@ function send(worker, data) {
 }
 
 test('the onboarding notice identifies absent bootstrap and Direct Sockets', () => {
-  assert.match(startupNotice(null, false), /bootstrap is not configured.*Direct Sockets is unavailable/);
-  assert.match(startupNotice({ transport: 'raw' }, false), /Direct Sockets is unavailable/);
+  assert.equal(startupNotice(null, false), 'I2P bootstrap is not configured. Direct Sockets is unavailable in this browser tab.');
+  assert.equal(startupNotice({ transport: 'raw' }, false), 'Direct Sockets is unavailable in this browser tab.');
   assert.match(startupNotice(null, true), /bootstrap is not configured/);
   assert.equal(startupNotice({ transport: 'raw' }, true), '');
 });

@@ -6,9 +6,9 @@ const stages = new Set(['router', 'session', 'inbound', 'outbound', 'tunnels']);
 export function startupNotice(config, directSocketsAvailable) {
   const missingBootstrap = !config;
   const missingSockets = !directSocketsAvailable && (!config || config.transport === 'raw' || !config.forwarder_url);
-  if (missingBootstrap && missingSockets) return 'I2P bootstrap is not configured. Direct Sockets is unavailable here; use a supported installed app.';
+  if (missingBootstrap && missingSockets) return 'I2P bootstrap is not configured. Direct Sockets is unavailable in this browser tab.';
   if (missingBootstrap) return 'I2P bootstrap is not configured in this app.';
-  if (missingSockets) return 'Direct Sockets is unavailable here; use a supported installed app.';
+  if (missingSockets) return 'Direct Sockets is unavailable in this browser tab.';
   return '';
 }
 

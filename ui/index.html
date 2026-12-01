@@ -49,17 +49,29 @@
 
         <div class="field field-wide">
           <label for="card-code">Or paste your card</label>
-          <textarea id="card-code" name="cardCode" rows="1" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Card code or full card text" aria-describedby="card-code-help"></textarea>
+          <textarea id="card-code" name="cardCode" rows="1" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Card code or full card text" aria-describedby="card-code-help onboarding-status"></textarea>
           <p class="field-help" id="card-code-help">Your phone opens automatically.</p>
+          <p id="onboarding-status" class="field-help status-line" role="status">Loading phone…</p>
         </div>
       </div>
 
-      <p id="onboarding-status" class="status-line" role="status" aria-live="polite"></p>
     </section>
 
     <section id="console" class="console" aria-labelledby="console-title" hidden>
       <p id="popout-note" class="status-line" hidden>The phone is in a floating window. Close that window to bring it back here.</p>
       <div id="softphone-shell" class="softphone-shell">
+        <dialog id="voice-choice" aria-labelledby="voice-choice-title" aria-describedby="voice-choice-help">
+          <form method="dialog">
+            <h2 id="voice-choice-title">Mask your voice?</h2>
+            <p id="voice-choice-help">Use a synthetic voice for this call. Speech rhythm and accent may still be recognizable.</p>
+            <label class="voice-remember"><input type="checkbox"> Don’t ask again on this device</label>
+            <div class="voice-actions">
+              <button class="button button-call" value="masked" autofocus>Use masked voice</button>
+              <button class="button" value="natural">Use natural voice</button>
+              <button class="button" value="cancel">Cancel call</button>
+            </div>
+          </form>
+        </dialog>
         <div class="console-heading zoiper-bar" aria-labelledby="console-title">
           <span id="status-led" class="status-led" data-state="connecting" aria-hidden="true"></span>
           <h2 id="console-title" class="visually-hidden">Phone</h2>
@@ -74,7 +86,7 @@
 
         <div id="network-progress" class="network-progress" role="progressbar"
              aria-label="I2P connection" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-          <span id="network-phase">Loading I2P router</span><span id="network-percent">0%</span>
+          <span id="network-phase">Starting phone engine</span><span id="network-percent">0%</span>
         </div>
         <p id="status-detail" class="status-detail" role="status" aria-live="polite"></p>
         <div id="call-strip" class="call-strip" role="status" aria-live="polite" hidden>
@@ -217,6 +229,14 @@
                 <p id="speaker-select-help" class="field-help">If sound is quiet, raise Speaker volume and click Test speaker.</p>
               </div>
 
+              <div class="field">
+                <label for="voice-setting">Voice for outgoing calls</label>
+                <select id="voice-setting">
+                  <option value="ask">Ask before each call</option>
+                  <option value="masked">Always use masked voice</option>
+                  <option value="natural">Always use natural voice</option>
+                </select>
+              </div>
               <div class="button-row audio-test-actions">
                 <button type="button" id="test-speaker-button" class="button button-secondary button-compact">Test speaker</button>
                 <button type="button" id="echo-test-button" class="button button-secondary button-compact">Echo test (9196)</button>

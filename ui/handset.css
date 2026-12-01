@@ -210,3 +210,22 @@ body.phone-open .install-app, .tech-details summary {
   .dialer-panel, .dial-settings, .dial-keys { gap: .2rem; }
   .tech-details summary { min-height: 38px; }
 }
+
+#voice-choice {
+  width: min(23rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  margin: auto;
+  padding: 1.2rem;
+  border: 1px solid #68848a;
+  border-radius: 1rem;
+  background: #193138;
+  color: #eff9fa;
+}
+#voice-choice::backdrop { background: #07191bd9; }
+#voice-choice form, .voice-actions { display: grid; gap: .6rem; }
+#voice-choice h2 { margin: 0; font: 650 1.3rem/1.2 system-ui, sans-serif; }
+#voice-choice p { margin: 0; line-height: 1.4; }
+#voice-choice .voice-remember { display: flex; align-items: center; gap: .5rem; margin: .4rem 0; }
+#voice-choice input { width: 1rem; height: 1rem; margin: 0; }
+#voice-choice .button { min-height: 44px; }
+#voice-choice .button-call { background: #9ce4d0; color: #153d36; }

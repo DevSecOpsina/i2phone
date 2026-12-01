@@ -83,7 +83,6 @@ export const state = {
   worker: null,
   pendingSmsBody: null,
   audioContext: null,
-  audioInitPromise: null,
   gainNode: null,
   compressorNode: null,
   audioNode: null,
@@ -110,7 +109,6 @@ export const state = {
   recorder: null,
   recordChunks: [],
   recordDest: null,
-  recordTap: null,
   recordStartedAt: 0,
 };
 

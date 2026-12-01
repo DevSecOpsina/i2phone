@@ -762,10 +762,13 @@ test('a lane that fails to open is retried and a superseded connect is discarded
   });
   const events = [];
   processMessage(other, { type: 'connect' }, (type, payload) => events.push({ type, payload }));
+  assert.deepEqual(events.filter(entry => entry.type === 'transport').map(entry => entry.payload.phase),
+    ['start', 'router-module', 'bootstrap']);
+  const eventCount = events.length;
   disconnectLive(other);
   assert.equal(await other.connecting, false);
   await tick();
-  assert.deepEqual(events.filter((entry) => !entry.payload.boot).map((entry) => entry.payload.mode).filter(Boolean), ['connecting']);
+  assert.equal(events.length, eventCount, 'retired connection must not publish more progress');
   assert.equal(other.live, null);
   assert.equal(other.router, null);
   assert.equal(second.connects.length, 0);

@@ -3,6 +3,7 @@
 // card is sealed under a non-extractable WebCrypto key (see vault.js). All
 // user-facing strings are in English.
 
+import { voiceChoice } from './voice-choice.js';
 import { openTrialCard } from './trial-card.js';
 import { connectionProgress } from './connection-progress.js';
 import { bytesToHex } from './encoding.js';
@@ -30,6 +31,8 @@ import {
   refreshAudioDevices, openMicrophoneStream, startAudio, toggleCallRecording, stopAudio,
   shutdownAudio, preloadAudioWorklet,
 } from './handset-audio.js';
+
+const outgoingVoice = voiceChoice(element('voice-choice'), element('voice-setting'));
 
 function randomHex(bytes = 16) {
   return bytesToHex(globalThis.crypto.getRandomValues(new Uint8Array(bytes)));
@@ -136,6 +139,7 @@ function startWorker(card) {
           }
           ui.smsSend.disabled = true;
         }
+        if (['expired', 'offline', 'connecting'].includes(message.mode)) outgoingVoice.cancel();
         updateProgress(message);
         renderTransport(message);
         if (message.mode === 'connecting') {
@@ -298,6 +302,7 @@ async function togglePopout() {
     ui.popoutButton.setAttribute('aria-label', 'Dock');
     ui.popoutNote.hidden = false;
     pip.addEventListener('pagehide', () => {
+      outgoingVoice.cancel();
       popoutWindow = null;
       ui.popoutNote.hidden = true;
       ui.popoutNote.after(ui.softphoneShell);
@@ -320,6 +325,7 @@ function showConsole(card, profileName, { savedCallerId = null, savedCallerIds =
   state.profileName = profileName;
   state.callId = '';
   ui.onboarding.hidden = true;
+  setStatus(ui.onboardingStatus, '');
   ui.console.hidden = false;
   document.body.classList.add('phone-open');
   const numbers = new Set();
@@ -363,7 +369,7 @@ function showConsole(card, profileName, { savedCallerId = null, savedCallerIds =
   refreshAudioDevices();
   // Prewarm WASM/router and audio graph in background so first call connects faster.
   void loadRouter();
-  try { preloadAudioWorklet(ensureAudioContext()); } catch { /* gesture/audio may be unavailable */ }
+  try { preloadAudioWorklet(ensureAudioContext())?.catch(() => {}); } catch { /* gesture/audio may be unavailable */ }
   startWorker(card);
 }
 
@@ -374,6 +380,7 @@ async function saveCurrentVerifiedCallerId() {
   const sessionGen = state.sessionGen;
   const profileName = state.profileName;
   const isOwner = () => state.sessionGen === sessionGen && state.profileName === profileName;
+  setStatusDetail('Saving caller ID on this device…');
   try {
     const profile = {
       cardCode: state.card.cardCode ?? encodeCardCode(state.card),
@@ -392,19 +399,24 @@ async function saveCurrentVerifiedCallerId() {
 async function openCard(source) {
   state.sessionGen += 1;
   const myGen = state.sessionGen;
-  setStatus(ui.onboardingStatus, '');
+  setStatus(ui.onboardingStatus, typeof source === 'string' ? '' : 'Reading card file…');
   try {
     const text = typeof source === 'string' ? source : await source.text();
     if (state.sessionGen !== myGen) return;
-    const trimmed = await openTrialCard(text.trim());
+    const input = text.trim();
+    const trimmed = await openTrialCard(input, globalThis.fetch, text => {
+      if (state.sessionGen === myGen) setStatus(ui.onboardingStatus, text);
+    });
     if (state.sessionGen !== myGen) return;
     if (!trimmed && typeof source === 'string') return;
     const card = parseUserCard(trimmed);
+    setStatus(ui.onboardingStatus, 'Verifying phone card…');
     await verifyCardWithCore(trimmed, card);
     if (state.sessionGen !== myGen) return;
     const cardCode = card.cardCode || (trimmed.startsWith('I2CARD1-') ? trimmed : encodeCardCode(card));
     card.cardCode = cardCode;
     const profileName = profileNameFor(card);
+    setStatus(ui.onboardingStatus, 'Saving card on this device…');
     const { saved, cardEpoch } = await persistOpenedCard(
       profileName, { cardCode, verifiedCallerId: card.defaultVerifiedCallerId }, () => state.sessionGen === myGen,
     );
@@ -442,6 +454,7 @@ async function migrateLegacySession() {
 // missing) stays where it is.
 async function restoreStoredSession() {
   const restoreGen = state.sessionGen;
+  setStatus(ui.onboardingStatus, 'Checking for a saved card…');
   await migrateLegacySession();
   let active = null;
   try {
@@ -449,13 +462,21 @@ async function restoreStoredSession() {
     // The origin-wide state names the saved card and the epoch to hold for it.
     active = await findActiveCard();
   } catch {
+    if (state.sessionGen === restoreGen) setStatus(ui.onboardingStatus, '');
     return;
   }
-  if (!active) return;
+  if (state.sessionGen !== restoreGen) return;
+  if (!active) {
+    setStatus(ui.onboardingStatus, '');
+    return;
+  }
   const { profileName, cardEpoch } = active;
+  setStatus(ui.onboardingStatus, 'Unlocking saved card…');
   try {
     const profile = await loadDeviceProfile(profileName);
+    if (state.sessionGen !== restoreGen) return;
     const card = parseUserCard(profile.cardCode);
+    setStatus(ui.onboardingStatus, 'Verifying saved card…');
     await verifyCardWithCore(profile.cardCode, card);
     card.cardCode = profile.cardCode;
     // The user may have opened or removed a card while the saved one was loading.
@@ -468,6 +489,7 @@ async function restoreStoredSession() {
 }
 
 function hangUp() {
+  outgoingVoice.cancel();
   if (state.callId) state.worker?.postMessage({ type: 'bye', callId: state.callId });
   resetCallControls();
   setStatusDetail('Call ended.');
@@ -495,6 +517,9 @@ async function placeCall() {
       verifiedCallerId: ui.verifiedCallerId.value,
       lanes: LANE_COUNT,
     });
+    const choice = await outgoingVoice.choose();
+    if (!choice || state.sessionGen !== sessionGen || state.callId ||
+        ['expired', 'offline', 'connecting'].includes(ui.transportMode?.dataset.mode)) return;
     callId = invite.call_id;
     state.callId = invite.call_id;
     state.activeTarget = targetNumber;
@@ -513,7 +538,7 @@ async function placeCall() {
     syncCallControls();
     // Starting audio can wait on a microphone prompt. If the card was changed
     // or the call was dropped meanwhile, this INVITE is not sent at all.
-    if (!await sendInviteWhenAudioReady(state, invite, startAudio)) {
+    if (!await sendInviteWhenAudioReady(state, invite, () => startAudio(choice === 'masked'))) {
       if (sessionGen === state.sessionGen && state.callId === invite.call_id) resetCallControls();
       // The microphone may have opened after the old session was torn down.
       else if (!state.card) await shutdownAudio();
@@ -669,7 +694,7 @@ function wireEvents() {
       return;
     }
     // User gesture: warm audio context/worklet so call start has less to do.
-    try { preloadAudioWorklet(ensureAudioContext()); } catch { /* ignore */ }
+    try { preloadAudioWorklet(ensureAudioContext())?.catch(() => {}); } catch { /* ignore */ }
     const digit = button.dataset.digit;
     if (digit) playDtmfTone(digit);
     if (digit && state.answered) state.worker?.postMessage({ type: 'dtmf', callId: state.callId, digit });
@@ -767,7 +792,6 @@ function wireEvents() {
   ui.micSelect?.addEventListener('change', async () => {
     state.selectedMicId = ui.micSelect.value;
     if (state.mediaStream) {
-      stopAudio();
       await openMicrophoneStream();
     }
   });
@@ -815,6 +839,7 @@ function wireEvents() {
     ui.onboarding.hidden = false;
     document.body.classList.remove('phone-open');
     ui.cardCode.value = '';
+    setStatus(ui.onboardingStatus, 'Removing saved card…');
     ui.targetNumber.value = '';
     formatTargetNumberInput(ui.targetNumber, ui.targetLocation);
     // Queued behind any save that is still running for this card.

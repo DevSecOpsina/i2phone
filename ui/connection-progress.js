@@ -10,12 +10,16 @@ const phaseText = {
 export function connectionProgress(bar, label, value) {
   const completed = new Set();
   let lanes = 0;
-  function render({ mode, phase, boot, trial, total = 16, ready = 0 }) {
+  function render({ mode, phase, boot, trial, reconnecting, retryInMs, total = 16, ready = 0 }) {
     let text = label.textContent;
     if (phase === 'start') {
       completed.clear();
       lanes = 0;
+      text = 'Starting phone engine';
+    } else if (phase === 'router-module') {
       text = 'Loading I2P router';
+    } else if (phase === 'bootstrap') {
+      text = 'Checking I2P bootstrap data';
     } else if (boot) {
       if (boot.state === 'done' && milestones.includes(boot.stage)) completed.add(boot.stage);
       text = boot.stage === 'router' ? boot.detail : (phaseText[boot.stage] ?? boot.detail);
@@ -31,6 +35,7 @@ export function connectionProgress(bar, label, value) {
       completed.clear();
       lanes = 0;
       text = mode === 'expired' ? 'Trial finished' : 'I2P disconnected';
+      if (reconnecting && Number.isFinite(retryInMs)) text = `Retry scheduled · ${Math.ceil(retryInMs / 1000)} s delay`;
     } else if (mode === 'live') {
       text = trial ? 'I2P · Trial · 3 calls, 30 s each' : 'Connected via I2P';
     }

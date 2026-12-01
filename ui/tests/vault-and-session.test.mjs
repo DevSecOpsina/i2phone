@@ -177,7 +177,7 @@ test('an INVITE built for one card never reaches another card after a slow micro
   const app = await readFile(join(UI_ROOT, 'app.js'), 'utf8');
   const placeCall = app.slice(app.indexOf('async function placeCall()'), app.indexOf('function insertDigit('));
   assert.match(placeCall, /const sessionGen = state\.sessionGen;/);
-  assert.match(placeCall, /await sendInviteWhenAudioReady\(state, invite, startAudio\)/);
+  assert.match(placeCall, /await sendInviteWhenAudioReady\(state, invite, \(\) => startAudio\(choice === 'masked'\)\)/);
   assert.doesNotMatch(app, /postMessage\(\{ type: 'invite'/, 'app.js posts INVITE only through the guard');
   assert.match(placeCall, /if \(sessionGen !== state\.sessionGen \|\| \(callId && state\.callId !== callId\)\) return;/);
   // Changing the card invalidates the session before anything else happens.

@@ -22,6 +22,7 @@
     "app.js",
     "handset-view.js",
     "handset-audio.js",
+    "voice-choice.js",
     "worker.js",
     "audio-worklet.js",
     "protocol.js",

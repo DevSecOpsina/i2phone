@@ -340,6 +340,8 @@ textarea {
 }
 
 .status-line:empty { display: none; }
+#card-code-help:has(+ #onboarding-status:not(:empty)) { display: none; }
+#onboarding-status { margin: 0; padding: 0; border: 0; font-size: .82rem; }
 .status-line[data-tone="error"] { color: var(--danger); border-left-color: var(--danger); }
 .status-line[data-tone="success"] { color: var(--ink); border-left-color: var(--ink); font-weight: 600; }
 

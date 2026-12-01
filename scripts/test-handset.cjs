@@ -3,33 +3,38 @@ const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { readFile } = require('node:fs/promises');
+const { createServer } = require('node:http');
 
 (async () => {
-  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome' });
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
+    args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] });
+  // Worklet module fetches run outside Playwright's page request interception.
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const pathname = url.pathname === '/' ? '/index.html' : url.pathname;
+    try {
+      const data = await readFile(path.join(__dirname, '../ui/dist', pathname));
+      const type = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css',
+        '.wasm': 'application/wasm' }[path.extname(pathname)];
+      res.writeHead(200, { 'Content-Type': type || 'application/octet-stream' }).end(data);
+    } catch { res.writeHead(404).end(); }
+  });
   try {
-    const page = await browser.newPage({ viewport: { width: 320, height: 820 }, serviceWorkers: 'block' });
-    await page.route('**/*', async route => {
-      const u = new URL(route.request().url());
-      if (u.origin !== 'https://handset.test') return route.abort();
-      const file = path.join(__dirname, '../ui/dist', u.pathname === '/' ? 'index.html' : u.pathname);
-      try {
-        const contentType = { '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css',
-          '.wasm': 'application/wasm' }[path.extname(file)];
-        await route.fulfill({ body: await readFile(file), contentType });
-      } catch { await route.fulfill({ status: 404, body: '' }); }
-    });
+    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+    const page = await browser.newPage({ viewport: { width: 320, height: 820 }, serviceWorkers: 'block', permissions: ['microphone'] });
     await page.addInitScript(() => {
       Object.defineProperty(navigator, 'contacts', { value: { select: async () => [{ tel: ['+1 202 555 0101', '+1 202 555 0102'] }] } });
       window.Worker = class extends EventTarget {
         postMessage(msg) {
           window.testPhoneWorker = this;
+          if (msg.type === 'invite') window.testInvites = (window.testInvites || 0) + 1;
           if (msg.type === 'connect') queueMicrotask(() => this.dispatchEvent(new MessageEvent('message',
             { data: { type: 'transport', mode: 'live', label: 'Live' } })));
         }
         terminate() {}
       };
     });
-    await page.goto('https://handset.test/');
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
     await page.evaluate(() => {
       const offer = new Event('beforeinstallprompt', { cancelable: true });
       window.installRequests = 0;
@@ -68,6 +73,9 @@ const { readFile } = require('node:fs/promises');
       data.items.add(file);
       document.querySelector('#card-drop-zone').dispatchEvent(new DragEvent('drop', { dataTransfer: data }));
     });
+    assert.equal(await page.locator('#onboarding-status').innerText(), 'Reading card file…');
+    assert.ok(await page.locator('#card-code-help').isHidden());
+    assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
     for (const text of [demo, oldFormat]) {
       await field.focus();
       await page.keyboard.insertText(text);
@@ -120,6 +128,49 @@ const { readFile } = require('node:fs/promises');
     await page.locator('#console').waitFor();
     assert.equal(await page.locator('#verified-caller-id').inputValue(), '+12025550199');
     assert.ok(await page.locator('#verified-caller-id option').count() >= 2);
+    await page.locator('#target-number').fill('9196');
+    const dialog = page.getByRole('dialog', { name: 'Mask your voice?' });
+    await page.locator('#call-button').click();
+    await dialog.waitFor();
+    assert.equal(await page.evaluate(() => window.testInvites || 0), 0);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.locator('#call-button').click();
+    await dialog.getByRole('checkbox').check();
+    await page.evaluate(() => {
+      const devices = navigator.mediaDevices;
+      const getStream = devices.getUserMedia.bind(devices);
+      devices.getUserMedia = async constraints => {
+        await new Promise(resolve => { window.allowTestMicrophone = resolve; });
+        return getStream(constraints);
+      };
+    });
+    await dialog.getByRole('button', { name: 'Use masked voice' }).click();
+    await page.waitForFunction(() => typeof window.allowTestMicrophone === 'function');
+    assert.equal(await page.locator('#status-detail').innerText(), 'Requesting microphone access…');
+    assert.equal(await page.evaluate(() => window.testInvites || 0), 0);
+    await page.evaluate(() => window.allowTestMicrophone());
+    await page.waitForFunction(() => window.testInvites === 1 || document.querySelector('#status-detail').textContent.startsWith('Call blocked:'));
+    assert.equal(await page.evaluate(() => window.testInvites), 1, await page.locator('#status-detail').textContent());
+    await page.locator('#hangup-button').click();
+    await page.reload();
+    await page.locator('#console').waitFor();
+    await page.locator('#target-number').fill('9196');
+    await page.locator('#call-button').click();
+    await page.waitForFunction(() => window.testInvites === 1 || document.querySelector('#status-detail').textContent.startsWith('Call blocked:'));
+    assert.equal(await page.evaluate(() => window.testInvites), 1, await page.locator('#status-detail').textContent());
+    assert.ok(await dialog.isHidden());
+    await page.locator('#hangup-button').click();
+    await page.locator('#tab-audio').click();
+    await page.locator('#voice-setting').selectOption('ask');
+    await page.locator('#echo-test-button').click();
+    await dialog.getByRole('checkbox').check();
+    await dialog.getByRole('button', { name: 'Use natural voice' }).click();
+    await page.waitForFunction(() => window.testInvites === 2);
+    await page.locator('#hangup-button').click();
+    await page.reload();
+    await page.locator('#tab-audio').click();
+    assert.equal(await page.locator('#voice-setting').inputValue(), 'natural');
     await page.evaluate(() => window.testPhoneWorker.dispatchEvent(new MessageEvent('message', {
       data: { type: 'transport', mode: 'expired', label: 'Trial finished' },
     })));
@@ -130,5 +181,5 @@ const { readFile } = require('node:fs/promises');
     }
     assert.ok(await page.locator('#reconnect-button').isHidden());
     console.log('Handset layout, contacts, mute and encrypted caller ID restore passed.');
-  } finally { await browser.close(); }
+  } finally { server.close(); await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

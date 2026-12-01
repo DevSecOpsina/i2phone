@@ -267,8 +267,13 @@ function ensureRouter(state, wasm, emit) {
   state.router = null;
   if (state.routerStarting) return state.routerStarting;
   const card = state.card;
+  const generation = state.connectGeneration;
+  emit('transport', { mode: 'connecting', label: 'loading I2P router', phase: 'router-module' });
   const starting = (async () => {
     const module = state.deps.routerModule ?? await loadBrowserRouterModule(wasm);
+    if (generation === state.connectGeneration) {
+      emit('transport', { mode: 'connecting', label: 'checking I2P bootstrap data', phase: 'bootstrap' });
+    }
     return BrowserI2PRouter.start({
       module,
       card,

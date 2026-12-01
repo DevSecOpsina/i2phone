@@ -160,6 +160,9 @@ The console renders these values in a 16-cell matrix. Under **connection details
 
 ## Audio pipeline
 
+Before an outgoing call, the handset asks whether to mask the microphone. Remembering either choice stores a device-local preference. Audio settings can restore the prompt. Masked calls use a separate Rust/WebAssembly eight-band noise vocoder on the AudioWorklet thread at 8 kHz. The microphone feeds the outgoing encoder and the local recording through that processor. Speaker playback stays independent. A failed mask initialization blocks the call before microphone capture. Rhythm, vocabulary and accent can still identify a speaker.
+
+
 The browser creates an `AudioContext` at 8000 Hz and loads the `i2phone-audio` processor. Capture converts each 160-sample Float32 block into a μ-law byte frame and posts it to the worker. Playback pulls decoded μ-law bytes from a bounded queue and writes Float32 samples to the output channel. Microphone access is requested only when a call starts; demo mode can run with silence.
 
 ## Transport and offline preview

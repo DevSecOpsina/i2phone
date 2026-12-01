@@ -24,6 +24,7 @@ const ROOT_FILES = [
   'app.js',
   'handset-view.js',
   'handset-audio.js',
+  'voice-choice.js',
   'worker.js',
   'audio-worklet.js',
   'protocol.js',
@@ -222,6 +223,9 @@ export async function build() {
     }
     await copyTree(join(ROUTER_PKG, 'snippets'), join(output, 'snippets'));
   }
+
+  const voiceMask = join(REPO_ROOT, 'target/wasm32-unknown-unknown/release/i2phone_voice_mask.wasm');
+  if (await exists(voiceMask)) await cp(voiceMask, join(DIST, 'voice-mask.wasm'));
 
   let wasmMode = 'fallback';
   await mkdir(join(DIST, 'wasm-pkg'), { recursive: true });

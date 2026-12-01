@@ -305,6 +305,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "i2phone-voice-mask"
+version = "0.1.0"
+
+[[package]]
 name = "i2phone-wasm"
 version = "0.1.0"
 dependencies = [

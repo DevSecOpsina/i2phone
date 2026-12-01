@@ -54,6 +54,7 @@ jobs:
       - name: Build the browser I2P router and the softphone engine
         run: |
           python3 scripts/build_browser_router.py
+          cargo build --locked --release --target wasm32-unknown-unknown -p i2phone-voice-mask
           wasm-pack build --target web --release wasm-core
 
       - name: Test the WebAssembly core

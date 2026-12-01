@@ -1,11 +1,12 @@
 # i2phone is Rust first. The project's own crates:
 #   wasm-core  (i2phone-wasm)       browser core: card parser, vault, Ed25519 lane
 #                                   authentication, G.711 and the 16-lane engine
+#   voice-mask (i2phone-voice-mask)  browser microphone noise vocoder
 #   forwarder  (i2phone-forwarder)  native WebSocket to TCP entry forwarder; it keeps
 #                                   its own manifest and lockfile for native builds
 # Upstream sources (i2pd, FreeSWITCH, Emissary) are used unmodified.
 [workspace]
-members = ["wasm-core"]
+members = ["wasm-core", "voice-mask"]
 resolver = "3"
 exclude = ["forwarder", "wasm-core/upstream"]
 

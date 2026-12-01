@@ -1,6 +1,6 @@
 import { state, ui, setStatusDetail, updateMeters, syncCallControls } from './handset-view.js';
 
-let audioWorkletPromise = null;
+const workletLoads = new WeakMap();
 
 const DTMF_FREQS = {
   1: [697, 1209],
@@ -85,7 +85,6 @@ export function ensureAudioContext() {
     if (state.selectedSpeakerId && typeof state.audioContext.setSinkId === 'function') {
       state.audioContext.setSinkId(state.selectedSpeakerId).catch(() => {});
     }
-    state.audioInitPromise = null;
   }
   if (state.audioContext.state === 'suspended') {
     state.audioContext.resume().catch(() => {});
@@ -160,59 +159,108 @@ export async function refreshAudioDevices() {
   }
 }
 
+let micGeneration = 0;
+let voiceModulePromise = null;
+
+function stopMicrophone() {
+  micGeneration++;
+  state.mediaSource?.disconnect();
+  state.mediaStream?.getTracks().forEach(track => track.stop());
+  state.mediaSource = null;
+  state.mediaStream = null;
+}
+
 export async function openMicrophoneStream() {
-  if (!globalThis.navigator?.mediaDevices?.getUserMedia || !state.audioContext || !state.audioNode) return;
+  stopMicrophone();
+  const generation = micGeneration;
+  const node = state.audioNode;
+  if (!navigator.mediaDevices?.getUserMedia || !node) return;
   const preferred = state.selectedMicId ? { deviceId: { exact: state.selectedMicId } } : {};
   try {
+    let stream;
     try {
-      state.mediaStream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { ...preferred, channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
-    } catch {
-      state.mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+      if (!state.selectedMicId || generation !== micGeneration || error.name === 'NotAllowedError') throw error;
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     }
-    state.mediaSource = state.audioContext.createMediaStreamSource(state.mediaStream);
-    state.mediaSource.connect(state.audioNode);
-    if (state.recordMix) {
-      state.recordTap?.disconnect();
-      state.recordTap = state.audioContext.createMediaStreamSource(state.mediaStream);
-      state.recordTap.connect(state.recordMix);
+    if (generation !== micGeneration || state.audioNode !== node) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
     }
+    state.mediaStream = stream;
+    state.mediaSource = state.audioContext.createMediaStreamSource(stream);
+    state.mediaSource.connect(node);
     refreshAudioDevices();
   } catch {
-    setStatusDetail('Microphone unavailable; call audio playback will continue.', 'error');
+    if (generation === micGeneration) setStatusDetail('Microphone unavailable; call audio playback will continue.', 'error');
   }
 }
 
-export async function startAudio() {
+function loadVoiceModule() {
+  voiceModulePromise ??= fetch(new URL('./voice-mask.wasm', import.meta.url))
+    .then(async response => {
+      if (!response.ok) throw new Error('Voice mask download failed');
+      return WebAssembly.compile(await response.arrayBuffer());
+    }).catch(() => {
+      voiceModulePromise = null;
+      throw new Error('Voice mask unavailable. Try again or choose a natural voice.');
+    });
+  return voiceModulePromise;
+}
+
+export async function startAudio(masked) {
   const ctx = ensureAudioContext();
-  if (!state.audioNode) {
-    state.audioInitPromise ??= preloadAudioWorklet(ctx) ?? ctx.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url));
-    await state.audioInitPromise;
-    state.audioNode = new AudioWorkletNode(ctx, 'i2phone-audio', {
-      numberOfInputs: 1,
-      numberOfOutputs: 1,
-      outputChannelCount: [2],
-      processorOptions: { muted: state.muted },
-    });
-    state.audioNode.connect(state.gainNode);
-    state.audioNode.port.addEventListener('message', (event) => {
-      if (event.data?.type === 'audio' && state.worker) {
-        state.worker.postMessage({
-          type: 'audio',
-          payload: Array.from(event.data.payload),
-          timestampSamples: event.data.timestampSamples,
-        });
-      } else if (event.data?.type === 'levels') {
-        updateMeters(event.data.mic, event.data.spk);
+  const call = state.callId;
+  setStatusDetail(masked ? 'Loading voice mask…' : 'Preparing call audio…');
+  const [voiceModule] = await Promise.all([
+    masked ? loadVoiceModule().then(module => {
+      if (state.callId === call) setStatusDetail('Preparing call audio…');
+      return module;
+    }) : null, ctx.resume(), preloadAudioWorklet(ctx),
+  ]);
+  if (!call || state.callId !== call || state.audioContext !== ctx) return;
+  const node = new AudioWorkletNode(ctx, 'i2phone-audio', {
+    numberOfInputs: 1, numberOfOutputs: 2, outputChannelCount: [2, 1],
+    processorOptions: { muted: state.muted, masked, voiceModule },
+  });
+  state.audioNode = node;
+  node.connect(state.gainNode, 0);
+  node.connect(state.recordMix, 1);
+  const ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Microphone processor did not start')), 5000);
+    node.onprocessorerror = () => {
+      clearTimeout(timer);
+      if (state.audioNode === node) {
+        stopMicrophone();
+        setStatusDetail('Microphone processor stopped. End this call and try again.', 'error');
       }
-    });
-    state.audioNode.port.start();
+      reject(new Error('Microphone processor failed'));
+    };
+    node.port.onmessage = ({ data }) => {
+      if (data.type === 'ready') {
+        clearTimeout(timer);
+        resolve();
+      } else if (state.audioNode === node && state.callId === call) {
+        if (data.type === 'audio') {
+          state.worker?.postMessage({ type: 'audio', payload: data.payload, timestampSamples: data.timestampSamples });
+        } else if (data.type === 'levels') updateMeters(data.mic, data.spk);
+      }
+    };
+  });
+  try {
+    await ready;
+    if (state.audioNode !== node || state.callId !== call) return;
+    setStatusDetail('Requesting microphone access…');
+    await openMicrophoneStream();
+    if (state.callId === call && state.mediaStream) setStatusDetail('Connecting your call…');
+    if (state.callId === call && state.recordingRequested && !state.recording) startCallRecording();
+  } catch (error) {
+    if (state.audioNode === node) stopAudio();
+    throw error;
   }
-  state.audioNode.port.postMessage({ type: 'clear' });
-  await ctx.resume();
-  if (!state.mediaStream) await openMicrophoneStream();
-  if (state.recordingRequested && !state.recording) startCallRecording();
 }
 
 function pickRecordingMime() {
@@ -293,30 +341,18 @@ export function toggleCallRecording() {
 
 export function stopAudio() {
   stopCallRecording(true);
-  state.recordTap?.disconnect();
-  state.recordTap = null;
-  state.mediaSource?.disconnect();
-  state.mediaStream?.getTracks().forEach((track) => track.stop());
-  state.mediaSource = null;
-  state.mediaStream = null;
-  state.audioNode?.port.postMessage({ type: 'clear' });
+  stopMicrophone();
+  if (state.audioNode) {
+    state.audioNode.port.close();
+    state.audioNode.disconnect();
+    state.audioNode = null;
+  }
   updateMeters(0, 0);
 }
 
 export async function shutdownAudio() {
   stopRingback();
   stopAudio();
-  if (state.audioNode) {
-    try {
-      state.audioNode.port.close();
-    } catch {
-      // The port may already be closed.
-    }
-    state.audioNode.disconnect();
-    state.audioNode = null;
-  }
-  state.recordTap?.disconnect();
-  state.recordTap = null;
   state.recordMix?.disconnect();
   state.recordMix = null;
   state.recordDest = null;
@@ -324,19 +360,19 @@ export async function shutdownAudio() {
   state.compressorNode?.disconnect();
   state.gainNode = null;
   state.compressorNode = null;
-  state.audioInitPromise = null;
   if (state.audioContext && state.audioContext.state !== 'closed') await state.audioContext.close();
   state.audioContext = null;
 }
 
 
 export function preloadAudioWorklet(ctx) {
-  if (audioWorkletPromise) return audioWorkletPromise;
   const context = ctx ?? (state.audioContext && state.audioContext.state !== 'closed' ? state.audioContext : null);
   if (!context) return null;
-  audioWorkletPromise = context.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url)).catch((error) => {
-    audioWorkletPromise = null;
-    throw error;
-  });
-  return audioWorkletPromise;
+  if (!workletLoads.has(context)) {
+    workletLoads.set(context, context.audioWorklet.addModule(new URL('./audio-worklet.js', import.meta.url)).catch(error => {
+      workletLoads.delete(context);
+      throw error;
+    }));
+  }
+  return workletLoads.get(context);
 }

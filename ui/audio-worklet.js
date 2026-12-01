@@ -22,7 +22,7 @@ function linearToMuLaw(sample) {
     if (value & 0x4000) break;
     value <<= 1;
   }
-  const mantissa = (value >> 4) & 0x0f;
+  const mantissa = (value >> 10) & 0x0f;
   return (~(sign | (exponent << 4) | mantissa)) & 0xff;
 }
 
@@ -39,6 +39,13 @@ function muLawToLinear(byte) {
 class I2PhoneAudioProcessor extends AudioWorkletProcessor {
   constructor(options) {
     super();
+    this.maskSample = null;
+    if (options?.processorOptions?.masked) {
+      const instance = new WebAssembly.Instance(options.processorOptions.voiceModule);
+      this.maskSample = instance.exports.mask_sample;
+      if (typeof this.maskSample !== 'function') throw new Error('Voice mask is unavailable');
+    }
+    this.localSample = 0;
     this.muted = Boolean(options?.processorOptions?.muted);
     const contextRate = typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate > 0
       ? sampleRate : TARGET_RATE;
@@ -78,6 +85,7 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
         for (const frame of message.frames ?? []) this.enqueue(frame);
       }
     };
+    this.port.postMessage?.({ type: 'ready' });
   }
 
   // Live frames are Float32 PCM from the Rust engine; loopback frames are mu-law bytes.
@@ -98,7 +106,8 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
   }
 
   pushCaptureSample(sample) {
-    this.frame[this.frameIndex] = this.muted ? 0 : sample;
+    this.localSample = this.muted ? 0 : (this.maskSample ? this.maskSample(sample) : sample);
+    this.frame[this.frameIndex] = this.localSample;
     this.frameIndex += 1;
     if (this.frameIndex === FRAME_SAMPLES) {
       const bytes = new Uint8Array(FRAME_SAMPLES);
@@ -133,6 +142,7 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
     const input = inputs[0]?.[0];
     const outChannels = outputs[0];
     const primaryOut = outChannels?.[0];
+    const recording = outputs[1]?.[0];
     if (input) {
       for (let i = 0; i < input.length; i += 1) {
         const sample = this.muted ? 0 : input[i];
@@ -151,6 +161,8 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
             this.captureAccum -= this.captureRatio;
           }
         }
+        // Output 1 is the local side of the recording mix. Never feed it to the speaker.
+        if (recording) recording[i] = this.muted ? 0 : (this.maskSample ? this.localSample : sample);
       }
     }
     if (primaryOut) {

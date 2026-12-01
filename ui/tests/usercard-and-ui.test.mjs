@@ -166,7 +166,7 @@ test('first screen has no passwords or profiles and the softphone keeps a clean 
     assert.match(html, new RegExp(`id="${id}"`), id);
   }
   assert.doesNotMatch(await readFile(join(UI_ROOT, 'handset-audio.js'), 'utf8'), /sampleRate:\s*8000/, 'app.js uses native AudioContext sample rate');
-  assert.match(await readFile(join(UI_ROOT, 'handset-audio.js'), 'utf8'), /outputChannelCount:\s*\[2\]/, 'audio node outputs stereo channels');
+  assert.match(await readFile(join(UI_ROOT, 'handset-audio.js'), 'utf8'), /outputChannelCount:\s*\[2, 1\]/, 'audio node outputs stereo playback and a mono recording tap');
   const keypad = html.slice(html.indexOf('<div id="dialpad"'), html.indexOf('</div>', html.indexOf('<div id="dialpad"')));
   for (const [digit, letters] of [
     ['1', ''], ['2', 'ABC'], ['3', 'DEF'], ['4', 'GHI'], ['5', 'JKL'], ['6', 'MNO'],

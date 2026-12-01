@@ -47,6 +47,7 @@ async function main() {
     assert.equal(await page.evaluate(() => window.echoProbe.mode), 'live');
     await page.locator('#tab-audio').click();
     await page.locator('#echo-test-button').click();
+    await page.getByRole('button', { name: 'Use masked voice' }).click();
     await page.waitForFunction(() => window.echoProbe.receivedFrames > 0 &&
       document.querySelector('#call-status').textContent.startsWith('In Call'), undefined, { timeout: 60000 });
     const result = await page.evaluate(() => window.echoProbe);

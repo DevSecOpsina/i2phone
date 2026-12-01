@@ -23,6 +23,7 @@ The browser router build also needs `git`, the `patch` utility, and network acce
 python3 scripts/build_browser_router.py
 cargo fmt --all -- --check
 cargo tree --manifest-path wasm-core/Cargo.toml --target wasm32-unknown-unknown --edges normal
+cargo build --locked --release --target wasm32-unknown-unknown -p i2phone-voice-mask
 wasm-pack build --target web --release wasm-core
 cargo test --manifest-path wasm-core/Cargo.toml
 npm test --prefix ui

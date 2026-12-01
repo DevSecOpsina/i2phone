@@ -907,7 +907,6 @@ function wireEvents() {
 function wireInstallButton() {
   const button = element('install-app');
   const guide = element('install-guide');
-  element('iwa-install-help').addEventListener('click', () => element('iwa-install-guide').showModal());
   const standalone = window.matchMedia('(display-mode: standalone)');
   let installed = false;
   let pendingPrompt = null;

@@ -70,6 +70,16 @@ const { createServer } = require('node:http');
       }));
       assert.ok(layout.scrollWidth <= width && layout.scrollHeight <= height &&
         layout.items.every(item => item.visible && item.top >= 0 && item.bottom <= height), JSON.stringify({ width, height, layout }));
+      const trigger = page.getByRole('button', { name: 'Install desktop app' });
+      await trigger.focus();
+      await page.keyboard.press('Enter');
+      const guide = page.getByRole('dialog', { name: 'Install the desktop app' });
+      assert.ok(await guide.isVisible());
+      assert.equal(await guide.getByRole('link', { name: 'latest release' }).getAttribute('href'), 'https://github.com/DevSecOpsina/i2phone/releases/latest');
+      const guideLayout = await guide.evaluate(node => ({ scroll: node.scrollHeight, client: node.clientHeight, top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom }));
+      assert.ok(guideLayout.scroll <= guideLayout.client && guideLayout.top >= 0 && guideLayout.bottom <= height, JSON.stringify({ width, height, guideLayout }));
+      await page.keyboard.press('Escape');
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'iwa-install-help');
     }
     for (const width of [320, 360, 390]) {
       await page.setViewportSize({ width, height: 640 });
@@ -394,7 +404,8 @@ const { createServer } = require('node:http');
         });
         return { height: document.documentElement.scrollHeight, gap: footer.top - card.bottom, visible,
           header: document.querySelector('.site-header').getBoundingClientRect().height,
-          footer: footer.height };
+          footer: footer.height, heading: document.querySelector('.onboarding .panel-heading').getBoundingClientRect().height,
+          title: document.querySelector('#onboarding-title').getBoundingClientRect().height };
       });
       assert.ok(layout.height <= 568 && layout.gap >= 20 && layout.visible, JSON.stringify({ font, layout }));
       await fontStyle.evaluate(node => node.remove());

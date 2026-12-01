@@ -30,11 +30,23 @@
     <p id="install-steps"></p>
     <form method="dialog"><button class="button" autofocus>Close</button></form>
   </dialog>
+  <dialog id="iwa-install-guide" aria-labelledby="iwa-install-title">
+    <h2 id="iwa-install-title">Install the desktop app</h2>
+    <p>The signed desktop app connects directly to I2P. A normal website installation does not enable Direct Sockets.</p>
+    <ol>
+      <li>On desktop Chrome or a compatible Chromium browser, download <strong>i2phone.swbn</strong> from the <a href="https://github.com/DevSecOpsina/i2phone/releases/latest" target="_blank" rel="noopener noreferrer">latest release</a>, when available.</li>
+      <li>Paste <code>chrome://flags/#enable-isolated-web-app-dev-mode</code> into the address bar, enable the setting, and restart the browser.</li>
+      <li>Paste <code>chrome://web-app-internals</code> into the address bar. Under “Install IWA from Signed Web Bundle”, select the downloaded file and install it.</li>
+      <li>Open i2phone from your applications and import your phone card.</li>
+    </ol>
+    <form method="dialog"><button class="button" autofocus>Close</button></form>
+  </dialog>
 
   <main id="main" class="page-shell">
     <section id="onboarding" class="panel onboarding" aria-labelledby="onboarding-title">
       <div class="panel-heading">
         <h2 id="onboarding-title">Open your phone</h2>
+        <button type="button" id="iwa-install-help" aria-label="Install desktop app" aria-haspopup="dialog">Install</button>
       </div>
 
       <div id="bootstrap-progress" class="network-progress" role="progressbar" aria-label="I2P router startup"

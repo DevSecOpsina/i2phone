@@ -45,6 +45,9 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     router: null,
     routerStarting: null,
     live: null,
+    // Short trial invitations use this placeholder instead of a SIP credential.
+    // It suppresses preview dialing before the gateway confirms the plan.
+    trial: card?.sipPassword === 'gateway-managed',
     transport: 'loopback',
     callId: '',
     // earlyMedia opens playout only; answered also opens the microphone and DTMF.
@@ -112,7 +115,7 @@ export function laneTelemetry(state) {
     serverB32: state.card?.serverB32 ?? null,
     sessionId: state.sessionId,
     transport: state.transport,
-    activeLanes: live?.activeLanes ?? state.lanes,
+    activeLanes: live?.activeLanes ?? (state.transport === 'loopback' ? state.lanes : 0),
     totalFrames: live?.totalFrames ?? state.sequence,
     muted: state.muted,
     callActive: state.callActive,
@@ -202,18 +205,22 @@ function handleGatewayControl(state, emit, message) {
   }
 }
 
-function fallBackToLoopback(state, emit, reason, message = {}) {
+function connectionFailed(state, emit, reason, message = {}) {
+  const expired = reason === 'gateway refused registration: Trial finished (3 answered calls)';
+  const mode = expired ? 'expired' : state.trial ? 'offline' : 'loopback';
   stopLiveMedia(state);
   const hadCall = state.callActive;
   state.live = null;
-  state.transport = 'loopback';
-  state.loopback = true;
+  if (expired) disconnectLive(state);
+  state.transport = mode;
+  state.loopback = mode === 'loopback';
   state.callActive = false;
   state.callId = '';
   for (const stats of state.laneStats) Object.assign(stats, { frames: 0, bytes: 0, jitterFill: 0, state: 'idle' });
-  emit('transport', { mode: 'loopback', label: TRANSPORT_LOOPBACK, reason });
+  const label = { loopback: TRANSPORT_LOOPBACK, offline: 'I2P disconnected', expired: 'Trial finished' }[mode];
+  emit('transport', { mode, label, reason });
   if (hadCall) emit('call-ended', { reason });
-  connectLoopback(state, emit, message);
+  if (state.loopback) connectLoopback(state, emit, message);
   broadcast(state, emit, 'telemetry');
 }
 
@@ -235,8 +242,8 @@ function scheduleReconnect(state, emit, reason) {
   const delayMs = Math.min(max, base * 2 ** Math.min(state.reconnectAttempt, 4));
   state.reconnectAttempt += 1;
   emit('transport', {
-    mode: 'loopback',
-    label: TRANSPORT_LOOPBACK,
+    mode: state.transport,
+    label: state.loopback ? TRANSPORT_LOOPBACK : 'I2P disconnected',
     reason,
     reconnecting: true,
     retryInMs: delayMs,
@@ -322,7 +329,7 @@ export async function connectLive(state, emit, message = {}) {
       onClosed: (reason) => {
         if (!current()) return;
         const messageReason = `gateway connection lost: ${reason}`;
-        fallBackToLoopback(state, emit, messageReason);
+        connectionFailed(state, emit, messageReason);
         scheduleReconnect(state, emit, messageReason);
       },
     });
@@ -330,7 +337,7 @@ export async function connectLive(state, emit, message = {}) {
   } catch (error) {
     transport?.close();
     if (!current()) return false;
-    fallBackToLoopback(state, emit, error.message, message);
+    connectionFailed(state, emit, error.message, message);
     // A refused card or signature is final; everything else may heal.
     if (!error.permanent && !/rejected lane|refused registration/i.test(error.message)) {
       scheduleReconnect(state, emit, error.message);
@@ -344,6 +351,7 @@ export async function connectLive(state, emit, message = {}) {
   state.reconnectAttempt = 0;
   clearReconnectTimer(state);
   state.live = transport;
+  state.trial = transport.trial === true;
   state.transport = 'live';
   state.loopback = false;
   state.sessionId = transport.sessionId;
@@ -471,6 +479,7 @@ export function processMessage(state, message, emit) {
       return;
 
     case 'connect':
+      if (state.transport === 'expired') return;
       if (liveConfigured(state) && !state.live) {
         // Asynchronous: progress is reported through transport events.
         state.connecting = connectLive(state, emit, message);
@@ -480,6 +489,7 @@ export function processMessage(state, message, emit) {
       return;
 
     case 'reconnect':
+      if (state.transport === 'expired') return;
       if (liveConfigured(state)) {
         clearReconnectTimer(state);
         state.reconnectAttempt = 0;
@@ -492,6 +502,10 @@ export function processMessage(state, message, emit) {
       return;
 
     case 'invite': {
+      if (state.transport === 'expired' || state.transport === 'offline') {
+        emit('error', { reason: state.transport === 'expired' ? 'Trial finished.' : 'Waiting for I2P registration.' });
+        return;
+      }
       const callerId = message.payload?.verified_caller_id;
       if (!callerId) {
         emit('error', { reason: 'Your verified phone number* is required before dialing' });

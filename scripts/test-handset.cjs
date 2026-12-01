@@ -22,6 +22,7 @@ const { readFile } = require('node:fs/promises');
       Object.defineProperty(navigator, 'contacts', { value: { select: async () => [{ tel: ['+1 202 555 0101', '+1 202 555 0102'] }] } });
       window.Worker = class extends EventTarget {
         postMessage(msg) {
+          window.testPhoneWorker = this;
           if (msg.type === 'connect') queueMicrotask(() => this.dispatchEvent(new MessageEvent('message',
             { data: { type: 'transport', mode: 'live', label: 'Live' } })));
         }
@@ -119,6 +120,15 @@ const { readFile } = require('node:fs/promises');
     await page.locator('#console').waitFor();
     assert.equal(await page.locator('#verified-caller-id').inputValue(), '+12025550199');
     assert.ok(await page.locator('#verified-caller-id option').count() >= 2);
+    await page.evaluate(() => window.testPhoneWorker.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'transport', mode: 'expired', label: 'Trial finished' },
+    })));
+    assert.equal(await page.locator('#call-status').textContent(), 'Trial finished');
+    assert.match(await page.locator('#status-detail').textContent(), /three trial calls/);
+    for (const id of ['call-button', 'echo-test-button', 'tone-test-button']) {
+      assert.ok(await page.locator('#' + id).isDisabled(), id);
+    }
+    assert.ok(await page.locator('#reconnect-button').isHidden());
     console.log('Handset layout, contacts, mute and encrypted caller ID restore passed.');
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

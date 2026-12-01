@@ -146,7 +146,10 @@ function startWorker(card) {
         } else if (message.mode === 'live') {
           if (!state.callId) setCompactStatus('Ready');
           setStatusDetail('');
-        } else if (message.mode === 'loopback') {
+        } else if (message.mode === 'expired') {
+          setCompactStatus('Trial finished', 'error');
+          setStatusDetail('All three trial calls have been used.', 'error');
+        } else if (message.mode === 'loopback' || message.mode === 'offline') {
           if (!state.callId) setCompactStatus(message.reconnecting ? 'Reconnecting...' : 'Offline', 'error');
           setStatusDetail(
             `${message.reconnecting ? 'Reconnecting to phone network' : 'Offline: no phone network connection'}`
@@ -224,8 +227,8 @@ function renderTransport(message) {
   const label = `${message.label[0].toUpperCase()}${message.label.slice(1)}`;
   ui.transportMode.textContent = label;
   ui.transportMode.dataset.mode = message.mode;
-  ui.routerMode.textContent = { live: 'Emissary (WebAssembly)', connecting: 'Starting I2P', loopback: 'Offline preview' }[message.mode];
-  if (ui.reconnectButton) ui.reconnectButton.hidden = message.mode !== 'loopback';
+  ui.routerMode.textContent = { live: 'Emissary (WebAssembly)', connecting: 'Starting I2P', loopback: 'Offline preview', offline: 'Disconnected', expired: 'Disconnected' }[message.mode];
+  if (ui.reconnectButton) ui.reconnectButton.hidden = !['offline', 'loopback'].includes(message.mode);
   syncCallControls();
 }
 
@@ -239,7 +242,8 @@ function resetCallControls() {
   state.answered = false;
   state.recordingRequested = false;
   const mode = ui.transportMode?.dataset.mode;
-  if (mode === 'loopback') setCompactStatus('Offline', 'error');
+  if (mode === 'expired') setCompactStatus('Trial finished', 'error');
+  else if (mode === 'loopback' || mode === 'offline') setCompactStatus('Offline', 'error');
   else if (mode === 'connecting') setCompactStatus('Connecting...');
   else setCompactStatus('Ready');
   syncCallStrip();
@@ -471,6 +475,7 @@ function hangUp() {
 
 async function placeCall() {
   if (state.callId) return;
+  if (['expired', 'offline'].includes(ui.transportMode?.dataset.mode)) return;
   if (ui.transportMode?.dataset.mode === 'connecting') {
     setStatusDetail('Still connecting to the phone network. Please wait until Ready.');
     return;
@@ -737,7 +742,7 @@ function wireEvents() {
     state.worker?.postMessage({ type: 'reconnect' });
   });
   globalThis.addEventListener?.('online', () => {
-    if (state.card && state.worker && ui.transportMode?.dataset.mode === 'loopback') {
+    if (state.card && state.worker && ['offline', 'loopback'].includes(ui.transportMode?.dataset.mode)) {
       state.worker.postMessage({ type: 'reconnect' });
     }
   });

@@ -124,7 +124,7 @@ export function setCompactStatus(text, tone = 'info') {
   if (ui.statusLed) {
     if (state.answered) ui.statusLed.dataset.state = 'incall';
     else if (ui.transportMode?.dataset.mode === 'live') ui.statusLed.dataset.state = 'live';
-    else if (ui.transportMode?.dataset.mode === 'loopback') ui.statusLed.dataset.state = 'offline';
+    else if (['loopback', 'offline', 'expired'].includes(ui.transportMode?.dataset.mode)) ui.statusLed.dataset.state = 'offline';
     else ui.statusLed.dataset.state = 'connecting';
   }
 }
@@ -240,9 +240,11 @@ export function renderTelemetry(telemetry) {
 }
 
 export function syncCallControls() {
-  const connecting = ui.transportMode?.dataset.mode === 'connecting';
+  const unavailable = ['connecting', 'offline', 'expired'].includes(ui.transportMode?.dataset.mode);
   const inCall = Boolean(state.callId);
-  if (ui.callButton) ui.callButton.disabled = connecting || inCall;
+  for (const button of [ui.callButton, ui.echoTestButton, ui.toneTestButton]) {
+    if (button) button.disabled = unavailable || inCall;
+  }
   if (ui.hangupButton) ui.hangupButton.disabled = !inCall;
   if (ui.recordButton) {
     const active = state.recording || state.recordingRequested;
@@ -251,7 +253,7 @@ export function syncCallControls() {
     ui.recordButton.title = active ? 'Stop recording' : 'Record call';
     ui.recordButton.setAttribute('aria-label', active ? 'Stop recording' : 'Record call');
   }
-  for (const button of ui.recentCalls?.querySelectorAll('.recent-call') ?? []) button.disabled = connecting || inCall;
+  for (const button of ui.recentCalls?.querySelectorAll('.recent-call') ?? []) button.disabled = unavailable || inCall;
 }
 
 export function startCallTimer() {

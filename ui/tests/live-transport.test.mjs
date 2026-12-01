@@ -192,7 +192,10 @@ function createGateway(card, script = {}) {
           }
           gateway.controls.push({ laneId: this.laneId, message });
           if (message.type === 'REGISTER') {
-            if (gateway.lanes.size === 16) control('REGISTERED', { operator_extension: card.operatorExtension, lanes: 16, free_sms: true });
+            if (gateway.script.registrationError) control('ERROR', { reason: gateway.script.registrationError });
+            else if (gateway.lanes.size === 16) control('REGISTERED', {
+              operator_extension: card.operatorExtension, lanes: 16, free_sms: true, trial: gateway.script.trial === true,
+            });
             else control('ERROR', { reason: 'REGISTER requires 16 authenticated lanes' });
           } else if (message.type === 'SMS_SEND') {
             control('SMS_RESULT', { accepted: false, detail: 'Out of quota' });
@@ -449,6 +452,53 @@ test('unreachable forwarder degrades to the loopback preview and keeps dialing u
   assert.equal(sent.payload.message.verified_caller_id, '+15550100000');
   processMessage(state, { type: 'audio', payload: new Uint8Array(160) }, emit);
   assert.equal(emitted.filter((entry) => entry.type === 'audio-frame').length, 1);
+});
+
+test('a used-up trial cannot dial a preview call, including after a lost registration', async (t) => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const gateway = createGateway(CARD, { trial: true });
+  const state = createWorkerState(CARD, 'd'.repeat(32), {
+    live: true, deps: { wasm, routerModule: gateway.routerModule, autoReconnect: false },
+  });
+  t.after(() => disconnectLive(state));
+  const events = [];
+  const emit = (type, payload) => events.push({ type, payload });
+  const dial = () => processMessage(state, { type: 'invite', payload: buildInvite({
+    callId: 'trial-test', targetNumber: '9196', verifiedCallerId: '+15550100000',
+  }) }, emit);
+  processMessage(state, { type: 'connect' }, emit);
+  assert.ok(await state.connecting);
+  gateway.drop(0);
+  await until(() => !state.live, 'trial disconnected');
+  dial();
+  assert.equal(state.callActive, false);
+  gateway.script.registrationError = 'Trial finished (3 answered calls)';
+  processMessage(state, { type: 'reconnect' }, emit);
+  assert.equal(await state.connecting, false);
+  assert.equal(state.transport, 'expired');
+  dial();
+  assert.equal(state.callActive, false);
+  assert.equal(state.router, null);
+  assert.equal(state.reconnectTimer, null);
+  assert.ok(!events.some(event => event.type === 'invite-sent' || event.payload.transport === 'loopback'));
+});
+
+test('a reopened short trial card stays offline when the router cannot start', async (t) => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const card = { ...CARD, sipPassword: 'gateway-managed' };
+  const gateway = createGateway(card, { routerFails: true });
+  const state = createWorkerState(card, 'd'.repeat(32), {
+    live: true, deps: { wasm, routerModule: gateway.routerModule, autoReconnect: false },
+  });
+  t.after(() => disconnectLive(state));
+  const events = [];
+  const emit = (type, payload) => events.push({ type, payload });
+  processMessage(state, { type: 'connect' }, emit);
+  assert.equal(await state.connecting, false);
+  assert.equal(state.transport, 'offline');
+  assert.ok(!events.some(event => event.type === 'connected'));
 });
 
 test('a gateway that rejects the signature never reaches live mode', async (t) => {

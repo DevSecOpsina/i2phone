@@ -27,10 +27,10 @@ export function connectionProgress(bar, label, value) {
       for (const stage of milestones) completed.add(stage);
       lanes = Math.min(total, Math.max(0, ready));
       text = lanes === total ? 'Registering phone' : `Authenticating lines · ${lanes}/${total}`;
-    } else if (mode === 'loopback') {
+    } else if (['loopback', 'offline', 'expired'].includes(mode)) {
       completed.clear();
       lanes = 0;
-      text = 'I2P disconnected';
+      text = mode === 'expired' ? 'Trial finished' : 'I2P disconnected';
     } else if (mode === 'live') {
       text = trial ? 'I2P · Trial · 3 calls, 30 s each' : 'Connected via I2P';
     }

@@ -138,7 +138,7 @@ A card pins `snapshot_sha256`, and the router checks the downloaded snapshot aga
 
 ## Caller ID handling
 
-The required field **Your verified phone number*** is validated in the browser before an `INVITE` can be created. The server sanitizes it to digits with an optional leading plus and forwards it to FreeSWITCH via `X-Verified-Caller-ID` and origination variables. The dialplan must fall back to the operator's verified number when the header is absent. Never accept an unverified caller-supplied number as a trusted identity outside this controlled bridge.
+The handset and gateway check the format of the selected Caller ID. The gateway passes it in the SIP header `X-Verified-Caller-ID`. For authenticated i2phone calls from the configured PBX source, the FreeSWITCH dialplan sets the outbound caller ID from this header. The configured route supplies the fallback. A valid number format does not establish ownership. The SIP provider controls which identities the account may present.
 
 ## Operational hardening
 

@@ -110,7 +110,7 @@ Every outbound `INVITE` includes the exact field value as `verified_caller_id`:
 }
 ```
 
-`i2phone-server` sanitizes that value for SIP (digits with an optional leading `+`) and forwards it to FreeSWITCH in `X-Verified-Caller-ID` and the `effective_caller_id_number` / `outbound_caller_id_number` origination variables. FreeSWITCH reads `${sip_h_X-Verified-Caller-ID}` in its outbound dialplan before bridging to the provider. An empty or malformed field blocks the call in the browser before any control frame is created.
+`i2phone-server` sanitizes that value for SIP (digits with an optional leading `+`) and forwards it to FreeSWITCH in the SIP header `X-Verified-Caller-ID`. The FreeSWITCH outbound dialplan uses its digits for `effective_caller_id_number` and `effective_caller_id_name` before bridging to the provider. An empty or malformed field blocks the call in the browser before any control frame is created.
 
 ## 16-lane parallel I2P streaming
 
@@ -133,7 +133,7 @@ Control frames are length-prefixed JSON with `frame_kind = 0x01`. Lane 0 carries
 4. `INVITE` with `verified_caller_id`, `target_number`, `codec`, `ptime_ms`, and `lanes`.
 5. `RINGING`, `ANSWER`, `DTMF`, `BYE`, `PING`, `PONG`, and `ERROR`.
 
-The browser gate in `ui/call-controller.js` refuses to build an `INVITE` when **Your verified phone number*** is empty. The worker repeats the check before emitting a control frame. The server sanitizes the value for SIP and sets `X-Verified-Caller-ID` plus FreeSWITCH caller ID variables.
+The browser gate in `ui/call-controller.js` refuses to build an `INVITE` when **Your verified phone number*** is empty. The worker repeats the check before emitting a control frame. The server validates the number again before constructing the SIP header.
 
 ## Media frame layout
 

@@ -91,7 +91,7 @@ nginx serves both files under the same domain with CORS `*` and `no-store`. The 
 
 ## 4. Configure FreeSWITCH caller ID routing
 
-`i2phone-server` sanitizes `verified_caller_id` from the `INVITE` and passes it to FreeSWITCH as `X-Verified-Caller-ID` plus `effective_caller_id_number` and `outbound_caller_id_number`.
+`i2phone-server` sanitizes `verified_caller_id` from the `INVITE` and passes it to FreeSWITCH in the SIP header `X-Verified-Caller-ID`.
 
 When issuing or refreshing cards, the PBX deployment reads the configured `effective_caller_id_number` from the outbound dialplan. Set `PBX_DEFAULT_CALLER_ID` to override it with a number authorized by the SIP provider. Existing cards keep their authentication keys. Distribute the replacement regular card or reimport the existing trial invitation to pick up the new default.
 
@@ -99,10 +99,10 @@ Install the outbound dialplan from `server/deploy/configure_pbx.py` or create `/
 
 1. Read `${sip_h_X-Verified-Caller-ID}`.
 2. Fall back to the operator's verified number when the header is empty.
-3. Set `effective_caller_id_number` and `effective_caller_id_name` to the digits of the header. The condition `^\+?([0-9]{1,20})$` drops an optional leading `+`, so the provider always receives the bare number (for example `15550100000`).
+3. Set `effective_caller_id_number` and `effective_caller_id_name` to the digits of the header. The condition `^\+?([0-9]{1,20})$` drops an optional leading `+`, so the outbound leg uses digits for both variables.
 4. Bridge the call to the provider gateway.
 
-Never allow an arbitrary caller-provided value to bypass the verified number fallback.
+Only the configured PBX source and authenticated i2phone SIP accounts may override the route default. The provider determines which numbers the account may present.
 
 ### Log hygiene
 

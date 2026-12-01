@@ -27,6 +27,8 @@
     "worker-diagnostics.js",
     "worker.js",
     "raw-socket.js",
+    "ygg-wasm.js",
+    "ygg-peers.json",
     "audio-worklet.js",
     "protocol.js",
     "encoding.js",

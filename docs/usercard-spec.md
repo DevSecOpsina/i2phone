@@ -67,6 +67,8 @@ Blank lines and lines starting with `#` are ignored. Values are trimmed. A card 
 
 ## Public-bootstrap cards
 
+A public configuration with `"transport": "ygg"` runs a Yggdrasil node in the browser tab. It reaches I2P through signed RouterInfos advertising mesh NTCP2 addresses. The handset uses the existing card Destination and credentials. [Configuration and browser verification](yggdrasil.md)
+
 Distributed handset files contain one sealed `I2CARD2-` line. Their payload sets `bootstrap_mode` to `public`, identifies the service by its I2P Destination and omits all four legacy bootstrap fields. The handset supplies the public bootstrap configuration. A public `snapshot_url` and `snapshot_sha256` select Direct Sockets, optionally with an explicit `"transport": "raw"`. A configuration with a forwarder uses WSS. The deployment script exports all ten handset files on the PBX and downloads the exports. SIP authentication remains on the gateway.
 
 ## Field reference

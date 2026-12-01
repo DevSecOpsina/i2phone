@@ -13,7 +13,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
-def records(raw):
+def records(raw, *, include_ygg=False):
     if len(raw) > 16384 or raw[384:385] != b'\x05' or raw[387:389] != b'\x00\x07':
         return
     size = 387 + int.from_bytes(raw[385:387], 'big')
@@ -47,6 +47,8 @@ def records(raw):
             host, port = ipaddress.ip_address(params['host']), int(params['port'])
             if host.version == 4 and host.is_global and 16384 <= port <= 65535 and port not in {27017,31000,32000}:
                 endpoints.append(f'{host}:{port}')
+            elif include_ygg and host.version == 6 and host in ipaddress.ip_network('200::/7') and 16384 <= port <= 65535 and port not in {27017,31000,32000}:
+                endpoints.append(f'[{host}]:{port}')
     if endpoints:
         key = base64.b64encode(hashlib.sha256(identity).digest(), altchars=b'-~').decode()
         return key, endpoints
@@ -59,15 +61,18 @@ def snapshot(router, output):
     for path in [router / 'router.info', *candidates]:
         try:
             raw = path.read_bytes()
-            found = records(raw)
+            found = records(raw, include_ygg=True)
             if found:
                 data[found[0]] = raw, found[1]
         except (OSError, IndexError, ValueError, InvalidSignature, struct.error):
             continue
         if len(data) >= 2048:
             break
-    if len(data) < 16:
-        raise ValueError(f'waiting for public NTCP2 RouterInfos ({len(data)}/16)')
+    # This archive also feeds IPv4 clients and the forwarder's allowlist.
+    ipv4_routers = sum(any(not address.startswith('[') for address in endpoints)
+                       for _, endpoints in data.values())
+    if ipv4_routers < 16:
+        raise ValueError(f'waiting for public IPv4 NTCP2 RouterInfos ({ipv4_routers}/16)')
     output.mkdir(parents=True, exist_ok=True)
     tmp = output / 'snapshot.tmp'
     with tarfile.open(tmp, 'w:gz', format=tarfile.USTAR_FORMAT) as tar:

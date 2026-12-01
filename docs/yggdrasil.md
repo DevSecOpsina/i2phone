@@ -1,0 +1,61 @@
+# I2P over Yggdrasil in a browser tab
+
+The tab runs a Yggdrasil node and a TCP/IPv6 stack in WebAssembly. A public Yggdrasil peer accepts its WebSocket connection and routes encrypted mesh packets. Inside the mesh the phone opens NTCP2 directly to an I2P router that advertises a Yggdrasil address. Existing phone cards continue to identify the gateway by its I2P Destination.
+
+## Implementation and acceptance plan
+
+1. **Reach a public peer.** From the actual HTTPS site, negotiate the `ygg-ws` subprotocol with an operator-published WSS endpoint and complete Yggdrasil peering. Record the browser and the result. An HTTP upgrade or a locally generated IPv6 address alone is insufficient.
+2. **Authenticate an I2P peer.** Load a fresh, verified RouterInfo advertising NTCP2 in `0200::/7`, dial it through the in-tab TCP stack, and observe the successful NTCP2 handshake in Emissary. Check that the Yggdrasil mode can only dial mesh addresses.
+   Bind a temporary incoming NTCP2 listener inside the tab's Yggdrasil stack. Publish its actual mesh address, port and transport keys. Verify that a second node can authenticate this listener and that stopping the tab closes it. This accommodates i2pd's check for a mesh address in SessionConfirmed. [i2pd implementation](https://github.com/PurpleI2P/i2pd/blob/3.0.0/libi2pd/NTCP2.cpp#L1090)
+3. **Verify the phone.** From an ordinary tab, open a provisioned card, authenticate all 16 I2P Streaming lanes, call echo extension 9196, receive audio and hang up. Disconnect one lane and observe it reauthenticate while the others stay up.
+4. **Qualify across browsers.** Repeat from fresh Chromium, Firefox and WebKit sessions. Record boot time and call results, including the result after a page reload. Enable the public site configuration after the public path passes.
+
+## Public deployment configuration
+
+Set `transport` to `ygg` in the public bootstrap. Keep the existing `snapshot_url` and `snapshot_signing_key` (or pinned `snapshot_sha256`). An explicit `ygg_peers` array selects the operator's public WSS peers. Omitting that field uses the [catalog of browser candidates](../ui/ygg-peers.json) at build time. At least one peer must accept the site's browser Origin and complete Yggdrasil peering. The overlay peer and the I2P router may be different nodes. The WSS peer sees the browser's network address and Yggdrasil peering traffic.
+
+The [catalog snapshot](yggdrasil-public-peers.csv) contains all 423 distinct URIs in the [upstream directory at b267a17](https://github.com/yggdrasil-network/public-peers/tree/b267a17b958d792fb9aa1a62b8815ea2dc4576fc). Seven advertise WSS. The [upstream browser example](https://github.com/asciimoth/ygg/blob/91c5c2029c01fb68b86702628d65e45226a5ee22/web/index.html) supplies an eighth WSS candidate. The CSV also includes other transports for native Yggdrasil clients. Some directory entries require access to an overlay network.
+
+### Browser results on December 1, 2026
+
+Chromium opened each published WSS address using the Pages origin `https://devsecopsina.github.io`, the `ygg-ws` subprotocol and normal certificate validation. All attempts ended before peering. These results describe the network used for the test.
+
+Run `node scripts/test-ygg-peers.cjs` with Playwright Core and Chromium to repeat the checks from another network. A successful WebSocket upgrade qualifies a peer for the subsequent Yggdrasil and NTCP2 handshake tests.
+
+| Published host | Directory location | Browser result |
+| --- | --- | --- |
+| ygg-evn-1.wgos.org | Armenia | HTTP 403 |
+| donotclickthis.link | Russia | HTTP 403 |
+| assets.route172.de | Russia | Timed out |
+| ygg.mvault.ru.net | Russia | DNS lookup failed |
+| ygg.fi.mvault.ru.net | Finland | DNS lookup failed |
+| ygg.ch.mvault.ru.net | Switzerland | DNS lookup failed |
+| leo.node.3dt.net | United States | Connection refused |
+| ygg.being.pet | Upstream example, location unspecified | Timed out |
+
+The signed snapshot tested on December 1, 2026 contained four RouterInfos with Yggdrasil NTCP2 addresses out of 70. This is evidence of advertised routes. Reachability requires a live handshake. [Snapshot used for inspection](https://github.com/DevSecOpsina/i2phone/blob/546e01d4872eb03abbcbec69b03c6777481ca7d6/snapshot.tar.gz)
+
+## Local verification
+
+Build the two WebAssembly packages and the native test peer. The test peer uses a checkout of the same `asciimoth/ygg` commit pinned in `scripts/ygg-build.py`.
+
+```sh
+python3 scripts/ygg-build.py --out target/ygg-pkg
+python3 scripts/build_browser_router.py
+python3 scripts/test-ygg-build-fixture.py --source /path/to/pinned/ygg
+node scripts/ygg-test-inbound.cjs
+export YGG_BOOTSTRAP_SNAPSHOT=/path/to/fresh/snapshot.tar.gz
+YGG_BROWSERS=chromium,firefox,webkit node scripts/test-ygg-browser.cjs --ntcp2
+python3 scripts/test-ygg-build-router.py
+node scripts/test-ygg-router-inbound.cjs
+python3 scripts/test-ygg-mesh.py --snapshot "$YGG_BOOTSTRAP_SNAPSHOT"
+```
+
+The tests use Playwright Core, its browser engines, Python with `cryptography` and the `i2pd` executable. They start isolated browser profiles and a loopback WSS peer with a temporary test certificate.
+
+- The carrier test compares 98,321 bytes between two browser workers over a temporary mesh listener and checks shutdown and restart.
+- The three-browser native test runs `start_phone_network` from the production WASM package. The browser verifies the native responder's identity and completes its side of the handshake. A second worker supplies a damaged RouterInfo signature and checks that no connection attempt occurs. The fixture forwards its virtual TCP service to i2pd on loopback IPv4.
+- The two-router test uses a separate observer build. It starts two browser I2P routers with their own signed RouterInfos, asks the second to establish a direct NTCP2 session with the first and checks data-phase activity. Both routers retain their normal client-only capabilities.
+- The Linux mesh test uses the production browser package and a native i2pd in a temporary Docker container with an isolated network namespace. A TUN interface delivers IPv6 packets to i2pd with the browser's actual Yggdrasil source address. The test checks the native responder's acceptance of SessionConfirmed, encrypted I2NP traffic, browser tunnel readiness and shutdown. It requires Docker, the local Ubuntu 24.04 image, and compatible host Python and i2pd binaries.
+
+On December 1, the local carrier and native responder tests passed in Chromium, Firefox and WebKit. Two Chromium workers exchanged authenticated I2NP messages and closed their NTCP2 connection. In the separate Linux mesh test the native i2pd accepted the browser's advertised address, decrypted incoming messages, and the browser completed both I2P tunnel directions. Public registration on 16 lanes and audio from extension 9196 still require a reachable public WSS peer.

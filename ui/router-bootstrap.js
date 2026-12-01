@@ -9,28 +9,35 @@ export async function renewedSnapshotDigest(card, fetcher = globalThis.fetch) {
   return await signedSnapshotDigest(card.snapshotUrl, dest.slice(352, 384), fetcher) ?? pin;
 }
 
+function publicURL(value, protocol, allowPeerKey = false) {
+  let url;
+  try { url = new URL(value); } catch { throw new Error('Invalid public bootstrap URL'); }
+  const host = url.hostname.replace(/\.$/, '');
+  const pinnedPeer = allowPeerKey && /^\?key=[a-f\d]{64}$/i.test(url.search);
+  if (typeof value !== 'string' || url.protocol !== protocol || url.username || url.password || (url.search && !pinnedPeer) || url.hash ||
+      !host.includes('.') || /(?:^|\.)(?:localhost|local|internal|invalid|i2p)$/.test(host) ||
+      /^(?:0|10|127|169\.254|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9.]+$/.test(host)) {
+    throw new Error('Public bootstrap requires secure public URLs');
+  }
+  return url.href;
+}
+
 // Reject unknown fields before publishing the deployment's bootstrap configuration.
 export function validatePublicBootstrap(value) {
-  const raw = !Object.hasOwn(value ?? {}, 'forwarder_url');
-  const signed = Object.hasOwn(value ?? {}, 'snapshot_signing_key');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid public bootstrap fields');
+  const ygg = value.transport === 'ygg';
+  const direct = !Object.hasOwn(value, 'forwarder_url');
+  const signed = Object.hasOwn(value, 'snapshot_signing_key');
   const anchor = signed ? 'snapshot_signing_key' : 'snapshot_sha256';
-  const fields = raw ? ['snapshot_url', anchor] : ['forwarder_url', 'snapshot_url', 'capability', anchor];
-  if (raw && value?.transport === 'raw') fields.push('transport');
-  if (!value || Object.keys(value).length !== fields.length ||
-      fields.some(name => typeof value[name] !== 'string' || !Object.hasOwn(value, name))) {
+  const fields = direct ? ['snapshot_url', anchor] : ['forwarder_url', 'snapshot_url', 'capability', anchor];
+  if (direct && (value.transport === 'raw' || ygg)) fields.push('transport');
+  if (direct && ygg) fields.push('ygg_peers');
+  if (Object.keys(value).length !== fields.length || fields.some(name =>
+    !Object.hasOwn(value, name) || (name !== 'ygg_peers' && typeof value[name] !== 'string'))) {
     throw new Error('Invalid public bootstrap fields');
   }
-  for (const [name, protocol] of [['forwarder_url', 'wss:'], ['snapshot_url', 'https:']]) {
-    if (raw && name === 'forwarder_url') continue;
-    let url;
-    try { url = new URL(value[name]); } catch { throw new Error('Invalid public bootstrap URL'); }
-    const host = url.hostname.replace(/\.$/, '');
-    if (url.protocol !== protocol || url.username || url.password || url.search || url.hash ||
-        !host.includes('.') || /(?:^|\.)(?:localhost|local|internal|invalid|i2p)$/.test(host) ||
-        /^(?:0|10|127|169\.254|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9.]+$/.test(host)) {
-      throw new Error('Public bootstrap requires secure public URLs');
-    }
-  }
+  publicURL(value.snapshot_url, 'https:');
+  if (!direct) publicURL(value.forwarder_url, 'wss:');
   if (!signed && !/^[0-9a-f]{64}$/i.test(value.snapshot_sha256)) throw new Error('Invalid public snapshot digest');
   for (const field of fields.filter(name => name === 'capability' || name === 'snapshot_signing_key')) {
     const token = value[field];
@@ -38,13 +45,20 @@ export function validatePublicBootstrap(value) {
       throw new Error('Invalid public bootstrap key or capability');
     }
   }
-  if (raw) return { snapshot_url: value.snapshot_url, [anchor]: value[anchor], transport: 'raw' };
+  if (ygg) {
+    if (!Array.isArray(value.ygg_peers) || !value.ygg_peers.length) throw new Error('Yggdrasil requires at least one WSS peer');
+    const peers = [...new Set(value.ygg_peers.map(peer => publicURL(peer, 'wss:', true)))];
+    return { snapshot_url: value.snapshot_url, [anchor]: value[anchor], transport: 'ygg', ygg_peers: peers };
+  }
+  if (direct) return { snapshot_url: value.snapshot_url, [anchor]: value[anchor], transport: 'raw' };
   return Object.fromEntries(fields.map(name => [name, value[name]]));
 }
 
 export const missingPublicBootstrap = 'This deployment needs a public I2P bootstrap configuration.';
 export const mixedBootstrap = 'This card shares its private bootstrap settings with the public deployment.';
 export const fullTrialRequired = 'Use the full I2CARD2 code from your trial card.';
+export const YGG_PEER_UNAVAILABLE = 'No Yggdrasil peer accepted the connection.';
+export const YGG_START_FAILED = 'The Yggdrasil network stack could not start.';
 
 export function cardBootstrapError(card, config) {
   if (!config) return card.bootstrapMode === 'public' ? missingPublicBootstrap : null;
@@ -64,7 +78,9 @@ export async function publicRouterConfig(publicBootstrap, fetcher) {
   const config = validatePublicBootstrap(publicBootstrap);
   const digest = config.snapshot_sha256?.toLowerCase() ?? await signedSnapshotDigest(config.snapshot_url, base64urlDecode(config.snapshot_signing_key), fetcher);
   if (!digest) throw new Error('Public I2P snapshot verification failed');
-  if (config.transport === 'raw') return { transport: 'raw', snapshot_url: config.snapshot_url, snapshot_sha256: digest };
+  if (config.transport === 'raw' || config.transport === 'ygg') {
+    return { transport: config.transport, snapshot_url: config.snapshot_url, snapshot_sha256: digest };
+  }
   return { forwarder_url: config.forwarder_url, snapshot_url: config.snapshot_url, capability: config.capability,
     snapshot_sha256: digest, transport: 'wss' };
 }

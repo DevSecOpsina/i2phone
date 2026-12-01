@@ -4,6 +4,8 @@
 
 This directory contains the technical guides for the `i2phone` browser softphone and its self-hosted gateway. All documentation is written in English.
 
+The [browser Yggdrasil guide](yggdrasil.md) tracks the in-tab transport, peer catalog, and release checks.
+
 - [Architecture](architecture.md): browser components, the browser-hosted I2P router, topology and exposure, what each party learns, frame formats, and call flow.
 - [Virtual phone card specification](usercard-spec.md): card fields, canonical card codes, `.b32.i2p` derivation, and the snapshot pin with its signed renewal.
 - [Server deployment](server-deployment.md): PBX gateway, FreeSWITCH, I2P router, NTCP2 bridge, signed bootstrap renewal, nginx TLS, and dialplan setup.
@@ -26,10 +28,10 @@ Open the [published handset](https://devsecopsina.github.io/i2phone/) and import
 - Virtual phone card onboarding from encrypted `usercard.txt` (`I2PHONE-CARD-V2`), drag and drop, or pasted card text (including a single `I2CARD2-...` or legacy `I2CARD1-...` code).
 - Password-free: the card file or its code is all a user needs. Operator cards are sealed `I2PHONE-CARD-V2` envelopes (`mode=0x00`) that keep the gateway address and every credential out of plaintext.
 - The opened card is kept as AES-256-GCM ciphertext in OPFS under a non-extractable WebCrypto key held in IndexedDB (`i2phone-keystore`); nothing about it is written to `localStorage`. Recent calls are kept per card and removed with it.
-- A responsive handset with an expanded Caller ID selector and a connection progress strip. **Connection details** opens the diagnostics inside the handset. Supported browsers offer **Install web app** after a card opens.
+- A responsive handset with an expanded Caller ID selector and a connection progress strip. **Connection details** opens the diagnostics inside the handset.
 - Offline shell with a content-hashed cache: a reload after an update always runs the new build.
 - Deterministic `.b32.i2p` server derivation from the card destination (SHA-256, lowercase Base32, no padding).
-- Live transport: a browser-hosted Rust/WASM I2P router (Emissary) opens 16 I2P Streaming lanes to the card Destination, port `0`, driven by the Rust `SoftphoneEngine`. No WebSocket carries call data. The only WebSocket is the router's NTCP2 link through the bridge. Ordinary cards support local preview calls while the live transport is unavailable.
+- Live transport: a browser-hosted Rust/WASM I2P router (Emissary) opens 16 I2P Streaming lanes to the card Destination, port `0`, driven by the Rust `SoftphoneEngine`. In Yggdrasil mode, encrypted I2P traffic reaches a public mesh peer over WSS. In forwarder mode, the bridge carries NTCP2. Ordinary cards support local preview calls while the live transport is unavailable.
 - Signed bootstrap renewal: the gateway republishes a signed snapshot digest, so a card's pinned digest can be superseded without issuing a new card.
 - 16 parallel I2P streams with authenticated handshakes on lanes `0..15`, per-lane packet striping counters, RTT, and jitter buffer health telemetry. The count is application streams, not tunnels.
 - Real WebAudio capture at 8 kHz mono, G.711 μ-law encoding into 160-byte 20 ms frames, and reorder-buffered playback.
@@ -47,7 +49,7 @@ The project's own logic lives in Rust. Everything else is a thin shell around th
 
 The browser worker drives `SoftphoneEngine` for every live call: it signs the 16 `AUTH` frames, builds `REGISTER` / `INVITE` / `DTMF` / `BYE`, and stripes and reorders the audio. JavaScript only moves bytes between the engine, the browser router's lane streams, and WebAudio, and provides an offline preview when the WebAssembly core or the router package is missing or the router cannot start.
 
-i2pd and FreeSWITCH are installed unmodified and configured only through their own configuration files. The browser router is not unmodified: `scripts/build_browser_router.py` fetches one pinned revision of the gipny browser router, which applies its own client-only NTCP2 patch to a pinned Emissary, applies two i2phone patches (`scripts/router/one-hop.patch` for 1-hop tunnels and `scripts/router/idle-streams.patch` for idle lanes without an application heartbeat), and appends an i2phone entry point (`start_phone_network`, from `scripts/router/phone-network.rs`) that starts a client-only router with a fresh, memory-only Destination. The router build is labeled experimental by its package.
+i2pd and FreeSWITCH are installed unmodified and configured only through their own configuration files. The build applies the i2phone transport and tunnel patches to the pinned Emissary browser router. Each run creates a fresh, memory-only I2P Destination. [Build details](build-and-ci.md)
 
 ## Build, run, and deploy
 

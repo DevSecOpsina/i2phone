@@ -11,9 +11,12 @@ i2pd and FreeSWITCH are used unmodified and remain under their own licenses.
 The browser I2P router is Emissary (https://github.com/eepnet/emissary, MIT
 license), built from a pinned revision of the gipny browser router
 (GPL-3.0-only). That router
-applies its own client-only NTCP2 patch to a pinned Emissary, and
-scripts/build_browser_router.py then applies two i2phone patches
-(scripts/router/one-hop.patch and scripts/router/idle-streams.patch) and
-appends one i2phone entry point (scripts/router/phone-network.rs). It is
-therefore a modified Emissary, not an unmodified one. The Emissary license text is carried by the gipny router
-package as LICENSE-emissary.
+applies its client-only NTCP2 patch to a pinned Emissary.
+scripts/build_browser_router.py incorporates the i2phone patches and the
+phone network entry point from scripts/router/. The browser distribution
+includes the Emissary license as router-pkg/LICENSE-emissary.
+
+The browser Yggdrasil carrier builds on https://github.com/asciimoth/ygg
+at 91c5c2029c01fb68b86702628d65e45226a5ee22. scripts/ygg-build.py builds
+the modified worker and userspace TCP listener. The distribution includes
+the Go runtime and upstream dependency notices under ygg-wasm/licenses/.

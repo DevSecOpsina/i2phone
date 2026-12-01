@@ -1,17 +1,17 @@
 // Browser-hosted I2P router adapter. The router is the Rust/WASM Emissary build
-// (client-only NTCP2 over Direct Sockets or a WSS entry forwarder); every call lane is an I2P
+// (client-only NTCP2 over Yggdrasil, Direct Sockets or a WSS entry forwarder); every call lane is an I2P
 // Streaming connection to the Destination on the card. The card's forwarder is
 // the router's NTCP2 bridge only: no I2PHONE/1 byte ever crosses it in clear.
 //
 // Expected WASM surface (wasm-bindgen --target web):
-//   start_phone_network(config_json: string, on_event: (json: string) => void): Promise<BrowserNetwork>
+//   start_phone_network(config_json: string, on_event: (json: string) => void, cancel?: Promise<void>): Promise<BrowserNetwork>
 //   BrowserNetwork  { destination(): string, connect(address: string, port: number): Promise<BrowserStream>, close(), free() }
 //   BrowserStream   { read_frame(): Promise<Uint8Array>, write_frame(bytes: Uint8Array): Promise<void>, close(), free() }
 // read_frame/write_frame carry one u32-length-prefixed frame each, with the
 // prefix stripped on the wire side of this API. StreamLane re-adds and checks it,
 // so the lane the transport sees is exactly the I2PHONE/1 byte stream.
 
-import { publicRouterConfig, renewedSnapshotDigest } from './router-bootstrap.js';
+import { publicRouterConfig, renewedSnapshotDigest, YGG_PEER_UNAVAILABLE, YGG_START_FAILED } from './router-bootstrap.js';
 import { readU32be } from './encoding.js';
 
 export const ROUTER_MODULE_PATH = './router-pkg/i2phone_router.js';
@@ -130,6 +130,51 @@ function releaseStream(stream) {
   }
 }
 
+async function openYggLink(peers, signal, loadCarrier, onBoot) {
+  onBoot({ stage: 'ygg', state: 'active', detail: '' });
+  let carrier;
+  try {
+    carrier = await loadCarrier(peers, { signal });
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw new Error(error?.code === 'YGG_PEER_UNAVAILABLE' ? YGG_PEER_UNAVAILABLE : YGG_START_FAILED, { cause: error });
+  }
+  const socket = endpoint => carrier.socket(endpoint);
+  let closed = false;
+  const stop = () => {
+    if (closed) return;
+    closed = true;
+    Promise.resolve(carrier.close()).catch(() => {});
+  };
+  const close = () => {
+    if (globalThis.gipnyYggSocket === socket) {
+      delete globalThis.gipnyYggSocket;
+      delete globalThis.gipnyYggListen;
+      delete globalThis.gipnyYggEndpoint;
+    }
+    stop();
+  };
+  if (signal?.aborted || globalThis.gipnyYggSocket) {
+    close();
+    signal?.throwIfAborted();
+    throw new Error('A Yggdrasil router is already running in this worker');
+  }
+  if (typeof carrier.listen !== 'function' || typeof carrier.endpoint !== 'string') {
+    close();
+    throw new Error(YGG_START_FAILED);
+  }
+  globalThis.gipnyYggSocket = socket;
+  globalThis.gipnyYggEndpoint = carrier.endpoint;
+  globalThis.gipnyYggListen = callback => carrier.listen(callback);
+  onBoot({ stage: 'ygg', state: 'done', detail: '' });
+  return close;
+}
+
+async function loadYggCarrier(peers, options) {
+  const { startYggCarrier } = await import('./ygg-wasm.js');
+  return startYggCarrier(peers, options);
+}
+
 // One I2P Streaming connection as an ordered I2PHONE/1 byte stream. read()
 // resolves with one complete length-prefixed frame and rejects when the stream
 // ends; write() takes complete frames and keeps them in call order.
@@ -190,17 +235,19 @@ export class StreamLane {
 }
 
 export class BrowserI2PRouter {
-  constructor(network, secret = '') {
+  constructor(network, secret = '', closeLink) {
     this.network = network;
     this.secret = secret;
     this.closed = false;
     this.failure = null;
     this.lanes = new Set();
+    this.closeLink = closeLink;
   }
 
   // Boots the router and builds the application tunnels. Takes minutes on a
   // cold start; onBoot receives the router's {stage, state, detail} events.
-  static async start({ module, card, publicBootstrap, fetcher, onBoot = () => {}, timeoutMs = ROUTER_START_TIMEOUT_MS }) {
+  static async start({ module, card, publicBootstrap, fetcher, onBoot = () => {}, timeoutMs = ROUTER_START_TIMEOUT_MS,
+    signal, startCarrier = loadYggCarrier }) {
     const config = publicBootstrap ? await publicRouterConfig(publicBootstrap, fetcher) : routerConfigFromCard(card);
     if (!publicBootstrap) config.snapshot_sha256 = await renewedSnapshotDigest(card, fetcher);
     const secret = config.capability;
@@ -212,25 +259,31 @@ export class BrowserI2PRouter {
         // A malformed boot event is only progress information.
       }
     };
-    let starting;
+    signal?.throwIfAborted();
+    const closeLink = config.transport === 'ygg'
+      ? await openYggLink(publicBootstrap.ygg_peers, signal, startCarrier, onBoot) : undefined;
+    let cancelBoot;
+    const cancelled = closeLink && new Promise(resolve => { cancelBoot = resolve; });
     try {
-      starting = Promise.resolve(module.start_phone_network(JSON.stringify(config), onEvent));
+      if (cancelBoot) signal?.addEventListener('abort', cancelBoot, { once: true });
+      signal?.throwIfAborted();
+      const configJSON = JSON.stringify(config);
+      const starting = Promise.resolve(cancelled ? module.start_phone_network(configJSON, onEvent, cancelled)
+        : module.start_phone_network(configJSON, onEvent));
+      const network = await withTimeout(starting, timeoutMs, 'I2P router startup timed out', releaseStream);
+      const router = new BrowserI2PRouter(network, secret, closeLink);
+      if (signal?.aborted) {
+        router.close();
+        signal.throwIfAborted();
+      }
+      return router;
     } catch (error) {
+      cancelBoot?.();
+      closeLink?.();
       throw new Error(`I2P router could not start: ${redact(asError(error).message, secret)}`);
+    } finally {
+      if (cancelBoot) signal?.removeEventListener('abort', cancelBoot);
     }
-    let network;
-    try {
-      network = await withTimeout(starting, timeoutMs, 'I2P router startup timed out', (late) => {
-        try {
-          late.close();
-        } catch {
-          // Already stopped.
-        }
-      });
-    } catch (error) {
-      throw new Error(`I2P router could not start: ${redact(asError(error).message, secret)}`);
-    }
-    return new BrowserI2PRouter(network, secret);
   }
 
   get destination() {
@@ -284,5 +337,6 @@ export class BrowserI2PRouter {
     } catch {
       // Freed with its wrapper.
     }
+    this.closeLink?.();
   }
 }

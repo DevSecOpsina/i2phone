@@ -2,9 +2,102 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigFromCard, routerConfigured, StreamLane } from '../browser-router.js';
 import { CARD } from './router-test-card.mjs';
+import { publicRouterConfig, validatePublicBootstrap, YGG_PEER_UNAVAILABLE } from '../router-bootstrap.js';
 
 const tick = () => new Promise((done) => setImmediate(done));
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+const meshBootstrap = {
+  transport: 'ygg',
+  ygg_peers: ['wss://peer.example/ygg'],
+  snapshot_url: 'https://snapshot.example/routers.tgz',
+  snapshot_sha256: 'ab'.repeat(32),
+};
+
+test('Yggdrasil bootstrap separates the carrier peer list from verified I2P router config', async () => {
+  assert.deepEqual(validatePublicBootstrap(meshBootstrap), meshBootstrap);
+  const pinnedPeer = `wss://peer.example/ygg?key=${'aa'.repeat(32)}`;
+  assert.deepEqual(validatePublicBootstrap({ ...meshBootstrap, ygg_peers: [pinnedPeer] }).ygg_peers, [pinnedPeer]);
+  assert.deepEqual(await publicRouterConfig(meshBootstrap), {
+    transport: 'ygg', snapshot_url: meshBootstrap.snapshot_url, snapshot_sha256: meshBootstrap.snapshot_sha256,
+  });
+  for (const patch of [{ ygg_peers: [] }, { ygg_peers: 'wss://peer.example/' },
+    { ygg_peers: ['ws://peer.example/'] }, { ygg_peers: ['wss://user@peer.example/'] },
+    { ygg_peers: ['wss://127.0.0.1/'] }, { ygg_peers: ['wss://peer.example/?password=private'] },
+    { transport: 'raw' }, { forwarder_url: 'wss://peer.example/' },
+    { capability: 'a'.repeat(43) }]) {
+    assert.throws(() => validatePublicBootstrap({ ...meshBootstrap, ...patch }));
+  }
+});
+
+test('each mesh router owns its carrier and waits for Yggdrasil before starting I2P', async () => {
+  let closed = 0;
+  const stages = [];
+  const controller = new AbortController();
+  const carrier = { socket: addr => ({ addr }), endpoint: '[200::1]:55555',
+    listen: callback => { callback('incoming'); return () => {}; }, close: () => { closed++; } };
+  const startCarrier = async (peers, { signal }) => {
+    assert.deepEqual(peers, meshBootstrap.ygg_peers);
+    assert.equal(signal, controller.signal);
+    return carrier;
+  };
+  const options = { publicBootstrap: meshBootstrap, startCarrier, signal: controller.signal,
+    module: { start_phone_network: config => {
+      assert.equal(JSON.parse(config).transport, 'ygg');
+      assert.deepEqual(globalThis.gipnyYggSocket('[200::1]:9999'), { addr: '[200::1]:9999' });
+      assert.equal(globalThis.gipnyYggEndpoint, carrier.endpoint);
+      assert.equal(typeof globalThis.gipnyYggListen(socket => assert.equal(socket, 'incoming')), 'function');
+      return { close() {} };
+    } }, onBoot: event => stages.push([event.stage, event.state]) };
+  const router = await BrowserI2PRouter.start(options);
+  assert.deepEqual(stages, [['ygg', 'active'], ['ygg', 'done']]);
+  controller.abort();
+  router.close();
+  router.close();
+  assert.equal(closed, 1);
+  assert.equal(globalThis.gipnyYggSocket, undefined);
+  assert.equal(globalThis.gipnyYggListen, undefined);
+  assert.equal(globalThis.gipnyYggEndpoint, undefined);
+  await assert.rejects(BrowserI2PRouter.start({ ...options, signal: undefined, startCarrier: async () => carrier,
+    module: { start_phone_network: () => Promise.reject(new Error('No signed mesh addresses')) } }), /signed mesh addresses/);
+  assert.equal(closed, 2);
+  assert.equal(globalThis.gipnyYggSocket, undefined);
+  await assert.rejects(BrowserI2PRouter.start({ ...options, signal: controller.signal }), /abort/i);
+});
+
+test('offline Yggdrasil peers never start I2P or fall back to a different carrier', async () => {
+  let starts = 0;
+  await assert.rejects(BrowserI2PRouter.start({ publicBootstrap: meshBootstrap,
+    startCarrier: () => Promise.reject(Object.assign(new Error('internal endpoint'), { code: 'YGG_PEER_UNAVAILABLE' })),
+    module: { start_phone_network() { starts++; } },
+  }), { message: YGG_PEER_UNAVAILABLE });
+  assert.equal(starts, 0);
+  assert.equal(globalThis.gipnyYggSocket, undefined);
+});
+
+test('disconnect cancels a pending mesh router before releasing its carrier', async () => {
+  const controller = new AbortController();
+  const events = [];
+  let markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const boot = BrowserI2PRouter.start({
+    publicBootstrap: meshBootstrap,
+    signal: controller.signal,
+    startCarrier: async () => ({ socket() {}, listen() {}, endpoint: '[200::1]:50001',
+      close() { events.push('carrier closed'); } }),
+    module: { async start_phone_network(config, onEvent, cancelled) {
+      markStarted();
+      await cancelled;
+      events.push('router cancelled');
+      throw Error('router startup cancelled');
+    } },
+  });
+  await started;
+  controller.abort();
+  await assert.rejects(boot, /cancelled/);
+  assert.deepEqual(events, ['router cancelled', 'carrier closed']);
+  assert.equal(globalThis.gipnyYggSocket, undefined);
+});
 
 function fakeStream(frames = []) {
   return {

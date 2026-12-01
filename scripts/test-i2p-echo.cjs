@@ -3,8 +3,8 @@ const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 
 async function main() {
-  const [url, cardFile] = process.argv.slice(2);
-  assert.ok(url && cardFile, 'Usage: node scripts/test-i2p-echo.cjs <site-url> <card-file>');
+  const [url, cardFile, option] = process.argv.slice(2);
+  assert.ok(url && cardFile && (!option || option === '--ygg'), 'Usage: node scripts/test-i2p-echo.cjs <site-url> <card-file> [--ygg]');
   const browser = await chromium.launch({
     executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
     args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
@@ -12,7 +12,7 @@ async function main() {
   try {
     const page = await browser.newPage({ permissions: ['microphone'], serviceWorkers: 'block' });
     await page.addInitScript(() => {
-      window.echoProbe = { mode: '', receivedFrames: 0, lanes: 0, stage: '' };
+      window.echoProbe = { mode: '', receivedFrames: 0, lanes: 0, stage: '', ygg: false, ntcp2: false };
       const RealWorker = window.Worker;
       window.Worker = class extends RealWorker {
         constructor(...args) {
@@ -22,8 +22,11 @@ async function main() {
             if (data.type === 'telemetry') window.echoProbe.lanes = data.activeLanes;
             if (data.type === 'transport') {
               const stage = data.boot?.stage;
+              if (data.boot?.state === 'done' && (stage === 'ygg' || stage === 'ntcp2')) {
+                window.echoProbe[stage] = true;
+              }
               Object.assign(window.echoProbe, { mode: data.mode,
-                stage: ['router', 'session', 'inbound', 'outbound', 'tunnels'].includes(stage) ? stage : '' });
+                stage: ['ygg', 'ntcp2', 'router', 'session', 'inbound', 'outbound', 'tunnels'].includes(stage) ? stage : '' });
             }
           });
         }
@@ -46,6 +49,10 @@ async function main() {
       await page.waitForTimeout(1000);
     }
     assert.equal(await page.evaluate(() => window.echoProbe.mode), 'live');
+    if (option === '--ygg') {
+      const probe = await page.evaluate(() => window.echoProbe);
+      assert.ok(probe.ygg && probe.ntcp2, 'A Yggdrasil peering and an authenticated NTCP2 session are required');
+    }
     await page.locator('#tab-audio').click();
     await page.locator('#echo-test-button').click();
     await page.getByRole('button', { name: 'Use masked voice' }).click();

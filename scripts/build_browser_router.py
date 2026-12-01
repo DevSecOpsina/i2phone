@@ -24,6 +24,8 @@ def main():
         # Emissary ClientIdentity and BrowserNetwork types are already imported.
         with (router / "src/network.rs").open("a") as network:
             network.write("\n" + (ROOT / "scripts/router/phone-network.rs").read_text())
+        subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
+                        str(ROOT / "scripts/router/ygg-transport.patch")], cwd=router, check=True)
         subprocess.run(["wasm-pack", "build", "--target", "web", "--release",
                         "--out-name", "i2phone_router", "--out-dir", str(ROOT / "target/browser-router-pkg"), "--locked"],
                        cwd=router, check=True)

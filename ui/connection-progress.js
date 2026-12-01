@@ -1,6 +1,10 @@
 // Each router milestone, authenticated lane and final REGISTERED reply counts once.
+import { YGG_PEER_UNAVAILABLE, YGG_START_FAILED } from './router-bootstrap.js';
+
 const milestones = ['router', 'session', 'inbound', 'outbound', 'tunnels'];
 const phaseText = {
+  ygg: 'Connecting to a Yggdrasil peer',
+  ntcp2: 'Connecting to an I2P peer',
   router: 'Starting I2P router',
   session: 'Starting I2P session',
   inbound: 'Building inbound tunnel',
@@ -11,7 +15,7 @@ const phaseText = {
 export function connectionProgress(bar, label, value, routerOnly = false) {
   const completed = new Set();
   let lanes = 0;
-  function render({ mode, phase, boot, trial, reconnecting, retryInMs, total = 16, ready = 0 }) {
+  function render({ mode, phase, boot, trial, reason, reconnecting, retryInMs, total = 16, ready = 0 }) {
     let text = label.textContent;
     if (phase === 'engine-timeout') {
       text = 'Phone engine did not respond · Reload to retry';
@@ -29,7 +33,7 @@ export function connectionProgress(bar, label, value, routerOnly = false) {
       if (boot.state === 'done' && milestones.includes(boot.stage)) completed.add(boot.stage);
       text = Object.hasOwn(phaseText, boot.stage) ? phaseText[boot.stage] : 'Connecting to I2P';
       if (boot.state === 'done') {
-        text = { router: 'I2P router ready', session: 'I2P identity ready', inbound: 'Inbound tunnel ready',
+        text = { ygg: 'Connected to Yggdrasil', ntcp2: 'I2P peer authenticated', router: 'I2P router ready', session: 'I2P identity ready', inbound: 'Inbound tunnel ready',
           outbound: 'Outbound tunnel ready', tunnels: 'Opening I2P streams' }[boot.stage] ?? text;
       }
     } else if (mode === 'router-ready') {
@@ -43,7 +47,10 @@ export function connectionProgress(bar, label, value, routerOnly = false) {
       completed.clear();
       lanes = 0;
       text = mode === 'expired' ? 'Trial finished' : 'I2P disconnected';
-      if (reconnecting && Number.isFinite(retryInMs)) text = `Retry scheduled · ${Math.ceil(retryInMs / 1000)} s delay`;
+      if ([YGG_PEER_UNAVAILABLE, YGG_START_FAILED].includes(reason)) {
+        text = reason;
+        if (reconnecting && Number.isFinite(retryInMs)) text += ` Retry in ${Math.ceil(retryInMs / 1000)} s`;
+      } else if (reconnecting && Number.isFinite(retryInMs)) text = `Retry scheduled · ${Math.ceil(retryInMs / 1000)} s delay`;
     } else if (mode === 'live') {
       text = trial ? 'I2P · Trial · 3 calls, 30 s each' : 'Connected via I2P';
     }

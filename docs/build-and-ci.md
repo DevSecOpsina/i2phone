@@ -17,9 +17,12 @@ Node.js 24 is required by `ui/package.json`. No npm dependencies are installed b
 
 The browser router build also needs `git`, the `patch` utility, and network access to GitHub: it fetches one pinned commit of the gipny browser router and, through that router's own preparation script, a pinned Emissary. `wasm-pack` and the `wasm32-unknown-unknown` target are required, as for the softphone core.
 
+The Yggdrasil package uses Go 1.26.8 in CI and requires access to the pinned source and Go modules.
+
 ## Local build
 
 ```sh
+python3 scripts/ygg-build.py --out target/ygg-pkg
 python3 scripts/build_browser_router.py
 cargo fmt --all -- --check
 cargo tree --manifest-path wasm-core/Cargo.toml --target wasm32-unknown-unknown --edges normal
@@ -34,7 +37,7 @@ python3 -m pytest server/tests/ -q
 python3 scripts/check_doc_paths.py
 ```
 
-`python3 scripts/build_browser_router.py` builds the browser I2P router. It fetches the gipny browser router at the revision pinned in the script (`REVISION`), runs that router's own `scripts/prepare_emissary.py` (which, per the router's documentation, checks out the pinned Emissary and applies its client-only NTCP2 patch), applies two i2phone patches with the system `patch` tool (`--fuzz=0`, so the build fails if either stops applying cleanly), appends the i2phone entry point `start_phone_network` from `scripts/router/phone-network.rs` to the router's `src/network.rs`, and runs `wasm-pack build --target web --release --locked`. The patches are `scripts/router/one-hop.patch`, which sets exploratory and default application tunnels to 1 hop, and `scripts/router/idle-streams.patch`, which lets an authenticated lane stay idle without an application heartbeat (the first byte of a frame is awaited without a deadline, a partially received frame must still finish in time, and frames over 16 KiB are refused). The package is written to `target/browser-router-pkg/` (not tracked), with `i2phone_router.js`, `i2phone_router_bg.wasm`, and `snippets/`. The build uses a temporary checkout and needs no pre-existing router tree. Run it before `npm run build --prefix ui`: the UI build copies the package into `ui/dist/router-pkg/` only when it exists.
+The browser router build fetches the pinned gipny and Emissary sources into a temporary checkout. It applies the tunnel length, idle stream, backpressure and Yggdrasil patches with `--fuzz=0`, incorporates the phone entry point and runs `wasm-pack build --target web --release --locked`. The resulting module and JavaScript bindings are under `target/browser-router-pkg/`. The separate Go build writes the in-tab Yggdrasil carrier and its notices to `target/ygg-pkg/`. Build both packages before assembling the site for Yggdrasil. [Transport configuration and integration tests](yggdrasil.md)
 
 Without that package the build still succeeds, but the PWA contains no router, and a card can only open the offline preview. This repository's own `scripts/prepare_emissary.py` is no longer part of the browser build or of CI.
 
@@ -59,9 +62,9 @@ These UI suites drive the adapter through injected router modules and lane strea
 `ui/build.mjs` copies native ES modules from `ui/src/` when that directory exists, otherwise from `ui/`. It then:
 
 1. Copies `wasm-core/pkg/` into `dist/wasm-pkg/` when the Rust package exists.
-2. Copies `i2phone_router.js`, `i2phone_router_bg.wasm`, and `snippets/` from `target/browser-router-pkg/` into `dist/router-pkg/` when that package exists, so the router and its glue are served from the PWA's own origin. The router's Emissary license file is not copied into `dist/`.
+2. Copies `i2phone_router.js`, `i2phone_router_bg.wasm`, and `snippets/` from `target/browser-router-pkg/` into `dist/router-pkg/` when that package exists, so the router and its glue are served from the PWA's own origin. The build includes `LICENSE-emissary` alongside the router. It copies the Yggdrasil carrier, Go runtime and dependency notices to `dist/ygg-wasm/` when present.
 3. Always writes `dist/wasm-pkg/i2phone_shim.js` so WASM load failures degrade to a deterministic fallback for the softphone core. The shim contains no router.
-4. Generates a precaching service worker `dist/sw.js` that serves the page and its scripts network-first and falls back to the cache only when the network is unreachable. It precaches every shipped asset, `router-pkg/` included, and deletes only older `i2phone-*` caches. The router's own public RouterInfo caches (`gipny-public-netdb*`, entries of at most 4 MiB) are separate and survive an update.
+4. Generates a precaching service worker `dist/sw.js` that serves the page and its scripts network-first and falls back to the cache only when the network is unreachable. It precaches the handset and `router-pkg/`, downloads `ygg-wasm/` assets on first use, and deletes only older `i2phone-*` caches. The router's own public RouterInfo caches (`gipny-public-netdb*`, entries of at most 4 MiB) are separate and survive an update.
 5. Writes `dist/build-manifest.json` with sorted SHA-256 hashes and the selected core mode (`wasm` or `fallback`). That mode describes the softphone core only; the manifest lists `router-pkg/` files when they are present.
 
 The manifest is byte-for-byte deterministic for a given source tree and a given router package.

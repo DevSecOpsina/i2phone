@@ -1,11 +1,11 @@
 // Log only fixed lifecycle labels: worker payloads can contain private data.
 const phases = new Set(['start', 'router-module', 'bootstrap', 'lines']);
 const modes = new Set(['connecting', 'router-ready', 'live', 'loopback', 'offline', 'expired']);
-const stages = new Set(['router', 'session', 'inbound', 'outbound', 'tunnels']);
+const stages = new Set(['ygg', 'ntcp2', 'router', 'session', 'inbound', 'outbound', 'tunnels']);
 
 export function startupNotice(config, directSocketsAvailable) {
   const missingBootstrap = !config;
-  const missingSockets = !directSocketsAvailable && (!config || config.transport === 'raw' || !config.forwarder_url);
+  const missingSockets = !directSocketsAvailable && !config?.forwarder_url && config?.transport !== 'ygg';
   if (missingBootstrap && missingSockets) return 'I2P bootstrap is not configured. Direct Sockets is unavailable in this browser tab.';
   if (missingBootstrap) return 'I2P bootstrap is not configured in this app.';
   if (missingSockets) return 'Direct Sockets is unavailable in this browser tab.';
@@ -27,7 +27,7 @@ export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, lo
     awaiting = false;
     clearTimeout(timer);
     if (phases.has(data.phase)) log(`phase: ${data.phase}`);
-    else if (stages.has(data.boot?.stage) && ['start', 'done'].includes(data.boot?.state)) {
+    else if (stages.has(data.boot?.stage) && ['start', 'active', 'done'].includes(data.boot?.state)) {
       log(`router: ${data.boot.stage} ${data.boot.state}`);
     } else if (modes.has(data.mode)) log(`connection: ${data.mode}`);
   };

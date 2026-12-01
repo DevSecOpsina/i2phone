@@ -12,6 +12,7 @@ test('the onboarding notice identifies absent bootstrap and Direct Sockets', () 
   assert.equal(startupNotice({ transport: 'raw' }, false), 'Direct Sockets is unavailable in this browser tab.');
   assert.match(startupNotice(null, true), /bootstrap is not configured/);
   assert.equal(startupNotice({ transport: 'raw' }, true), '');
+  assert.equal(startupNotice({ transport: 'ygg' }, false), '');
 });
 
 test('unresponsive and failed workers report fixed, non-sensitive errors', async () => {
@@ -53,4 +54,10 @@ test('startup timeout and late worker response are visible without exposing work
   assert.equal(label.textContent, 'Phone engine did not respond · Reload to retry');
   render({ mode: 'connecting', phase: 'router-module' });
   assert.equal(label.textContent, 'Loading I2P router');
+  render({ mode: 'connecting', boot: { stage: 'ygg', state: 'active' } });
+  assert.equal(label.textContent, 'Connecting to a Yggdrasil peer');
+  render({ mode: 'connecting', boot: { stage: 'ntcp2', state: 'done' } });
+  assert.equal(label.textContent, 'I2P peer authenticated');
+  render({ mode: 'offline', reason: 'No Yggdrasil peer accepted the connection.', reconnecting: true, retryInMs: 4000 });
+  assert.match(label.textContent, /No Yggdrasil peer.*Retry in 4 s/);
 });

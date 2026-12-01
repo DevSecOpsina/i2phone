@@ -1,0 +1,795 @@
+--- a/src/ntcp2.rs
++++ b/src/ntcp2.rs
+@@ -2,7 +2,7 @@
+ //! NTCP2 specification and pinned emissary's initiator.rs; cryptography uses
+ //! emissary's public implementations. This does not run Router<BrowserRuntime>.
+ 
+-use crate::{configure_forwarder_authenticated, BrowserRuntime, BrowserTcpStream};
++use crate::{BrowserRuntime, BrowserTcpStream};
+ use emissary_core::{
+     crypto::{
+         aes::cbc::Aes, base64_encode, chachapoly::ChaChaPoly, hmac::Hmac, noise::NoiseContext,
+@@ -131,6 +131,23 @@
+ /// IPv4 NTCP2 only for this spike; PQ and IPv6 remain separate experiments.
+ /// Addresses on ports refused by [`is_allowed_ntcp2_port`] are ignored.
+ pub fn verified_peer(bytes: &[u8]) -> Result<VerifiedPeer, ProbeError> {
++    verified_peer_mode(bytes, false)
++}
++
++/// Verified Yggdrasil transport address, regardless of address order in RI.
++pub fn verified_ygg_peer(bytes: &[u8]) -> Result<VerifiedPeer, ProbeError> {
++    verified_peer_mode(bytes, true)
++}
++
++pub fn is_ygg_address(address: SocketAddr) -> bool {
++    match address {
++        SocketAddr::V6(address) => matches!(address.ip().octets()[0], 2 | 3)
++            && address.scope_id() == 0 && is_allowed_ntcp2_port(address.port()),
++        SocketAddr::V4(_) => false,
++    }
++}
++
++fn verified_peer_mode(bytes: &[u8], ygg: bool) -> Result<VerifiedPeer, ProbeError> {
+     if bytes.len() > MAX_ROUTER_INFO_BYTES {
+         return Err(ProbeError::RouterInfo);
+     }
+@@ -153,7 +170,7 @@
+                 iv: Some(iv),
+                 socket_address: Some(address),
+                 ..
+-            } if address.is_ipv4() && is_allowed_ntcp2_port(address.port()) => {
++            } if (if ygg { is_ygg_address(*address) } else { address.is_ipv4() && is_allowed_ntcp2_port(address.port()) }) => {
+                 Some((*address, StaticPublicKey::X25519(*key), *iv))
+             }
+             _ => None,
+@@ -438,7 +455,8 @@
+     endpoint: String,
+     capability: String,
+ ) -> Result<String, JsValue> {
+-    configure_forwarder_authenticated(&endpoint, &capability).map_err(JsValue::from_str)?;
++    let _scope = crate::tasks::TaskScope::enter().map_err(JsValue::from_str)?;
++    crate::socket::configure_transport(&endpoint, &capability, "wss").map_err(JsValue::from_str)?;
+     let result = probe(&router_info)
+         .await
+         .map_err(|e| JsValue::from_str(&format!("{e:?}")))?;
+@@ -450,7 +468,28 @@
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::{freshest_endpoints, Ranked};
++    use super::{freshest_endpoints, is_ygg_address, Ranked};
++
++    #[test]
++    fn ygg_route_allows_only_ygg_ipv6_and_safe_ports() {
++        assert!(is_ygg_address("[200:1234::1]:19990".parse().unwrap()));
++        assert!(is_ygg_address("[3ff:ffff::1]:19990".parse().unwrap()));
++        for address in ["[400::1]:19990", "[2001:4860::1]:19990", "[::1]:19990", "8.8.8.8:19990", "[200:1234::1]:80", "[200:1234::1]:27017"] {
++            assert!(!is_ygg_address(address.parse().unwrap()), "{address}");
++        }
++    }
++
++    #[test]
++    fn runtime_ygg_mode_does_not_dial_clearnet_and_raw_remains_unchanged() {
++        use emissary_core::runtime::Runtime;
++        crate::socket::configure_transport("", "", "ygg").unwrap();
++        assert!(crate::BrowserRuntime::can_dial_ntcp2_address("[200:1234::1]:19990".parse().unwrap()));
++        assert!(!crate::BrowserRuntime::can_dial_ntcp2_address("8.8.8.8:19990".parse().unwrap()));
++        assert!(!crate::BrowserRuntime::can_dial_ntcp2_address("[2001:4860::1]:19990".parse().unwrap()));
++        assert!(!crate::BrowserRuntime::can_dial_ntcp2_address("[200:1234::1]:27017".parse().unwrap()));
++        crate::socket::configure_transport("", "", "raw").unwrap();
++        assert!(crate::BrowserRuntime::can_dial_ntcp2_address("8.8.8.8:19990".parse().unwrap()));
++    }
+ 
+     fn ranked(published_ms: u64, address: &str, hash: &str) -> Ranked {
+         Ranked {
+--- a/src/bootstrap.rs
++++ b/src/bootstrap.rs
+@@ -6,7 +6,7 @@
+ //! running are kept between sessions ([`LiveNetDb`]), so a restart is warm even
+ //! when the snapshot cannot be fetched or has outlived its 36 hours. Both are
+ //! public RouterInfos and go through the same per-record checks.
+-use crate::{ntcp2::verified_peer, BrowserRuntime};
++use crate::{ntcp2::{verified_peer, verified_ygg_peer, is_ygg_address}, BrowserRuntime};
+ use emissary_core::{
+     crypto::{base64_encode, sha256::Sha256},
+     runtime::Runtime,
+@@ -153,8 +153,8 @@
+         entry
+             .read_to_end(&mut bytes)
+             .map_err(|_| "truncated RouterInfo")?;
+-        match verified_peer(&bytes) {
+-            Ok(peer) if is_public_ipv4(peer.address.ip()) => {
++        match verified_peer(&bytes).ok().filter(|peer| is_public_ipv4(peer.address.ip())).or_else(|| verified_ygg_peer(&bytes).ok()) {
++            Some(peer) if is_public_ipv4(peer.address.ip()) || is_ygg_address(peer.address) => {
+                 let hash = peer.router.identity.hash().to_vec();
+                 if !seen.insert(hash) {
+                     receipt.duplicates += 1;
+@@ -187,8 +187,8 @@
+ /// A RouterInfo the browser can start from: signed, on the I2P network, fresh,
+ /// with a public IPv4 NTCP2 address. Returns its router id and publication time.
+ fn usable(bytes: &[u8]) -> Option<(String, u64)> {
+-    let peer = verified_peer(bytes).ok()?;
+-    is_public_ipv4(peer.address.ip()).then(|| {
++    let peer = verified_peer(bytes).ok().filter(|peer| is_public_ipv4(peer.address.ip())).or_else(|| verified_ygg_peer(bytes).ok())?;
++    (is_public_ipv4(peer.address.ip()) || is_ygg_address(peer.address)).then(|| {
+         (
+             base64_encode(peer.router.identity.id().to_vec()),
+             *peer.router.published.date(),
+@@ -330,6 +330,19 @@
+     }
+ }
+ 
++/// Each transport evaluates the verified cache independently; a mixed cache
++/// from another session must not suppress a usable release snapshot download.
++#[cfg(target_arch = "wasm32")]
++fn suitable_for_transport(routers: &[Vec<u8>], ygg: bool) -> bool {
++    if ygg {
++        routers.iter().any(|bytes| crate::ntcp2::verified_ygg_peer(bytes).is_ok())
++    } else {
++        routers.iter().filter(|bytes| crate::ntcp2::verified_peer(bytes)
++            .is_ok_and(|peer| is_public_ipv4(peer.address.ip())))
++            .take(MIN_ROUTERS).count() >= MIN_ROUTERS
++    }
++}
++
+ /// Literal public IPv4 targets supported by the current browser transport.
+ pub fn is_public_ipv4(ip: std::net::IpAddr) -> bool {
+     let std::net::IpAddr::V4(ip) = ip else {
+@@ -360,4 +373,4 @@
+ pub use prewarm::PublicBootstrap;
+ 
+ #[cfg(target_arch = "wasm32")]
+-pub use browser::{bootstrap_routers, fetch_snapshot, live_netdb};
++pub use browser::{bootstrap_routers, bootstrap_routers_ygg, fetch_snapshot, live_netdb};
+--- a/src/bootstrap/browser.rs
++++ b/src/bootstrap/browser.rs
+@@ -20,6 +20,15 @@
+ /// Validate local candidates before attempting the network. A stale release
+ /// snapshot must not make a fresh learned netDb wait for the download deadline.
+ pub async fn bootstrap_routers(url: &str, digest: &str) -> Result<Snapshot, String> {
++    bootstrap_routers_for_transport(url, digest, false).await
++}
++
++/// A cache usable for one transport need not be usable for another.
++pub async fn bootstrap_routers_ygg(url: &str, digest: &str) -> Result<Snapshot, String> {
++    bootstrap_routers_for_transport(url, digest, true).await
++}
++
++async fn bootstrap_routers_for_transport(url: &str, digest: &str, ygg: bool) -> Result<Snapshot, String> {
+     validate_source(url, digest)?;
+     let started = web_time::Instant::now();
+     let (published, live) = futures::join!(cached_snapshot(digest), saved_routers());
+@@ -30,10 +39,12 @@
+     };
+     let local_ms = started.elapsed().as_millis();
+     if let Ok(mut snapshot) = merge_routers(published, live) {
+-        snapshot.receipt.from_cache = true;
+-        snapshot.receipt.source = source.into();
+-        snapshot.receipt.local_ms = local_ms;
+-        return Ok(snapshot);
++        if super::suitable_for_transport(&snapshot.routers, ygg) {
++            snapshot.receipt.from_cache = true;
++            snapshot.receipt.source = source.into();
++            snapshot.receipt.local_ms = local_ms;
++            return Ok(snapshot);
++        }
+     }
+     let mut snapshot = download_snapshot(url, digest).await?;
+     snapshot.receipt.source = "download".into();
+--- a/src/router.rs
++++ b/src/router.rs
+@@ -15,20 +15,20 @@
+ use std::{num::NonZeroUsize, time::Duration};
+ use wasm_bindgen::{prelude::*, JsCast};
+ 
+-pub(crate) fn client_config(routers: Vec<Vec<u8>>) -> Config {
++pub(crate) fn client_config(routers: Vec<Vec<u8>>, ygg: bool) -> Config {
+     Config {
+         ntcp2: Some(Ntcp2Config {
+             disable_pq: true,
+-            ipv4: true,
++            ipv4: !ygg,
+             ipv4_host: None,
+-            ipv6: false,
+-            ipv6_host: None,
++            ipv6: ygg,
++            ipv6_host: if ygg { crate::unsupported::ygg_endpoint().map(|a| match a.ip() { std::net::IpAddr::V6(ip) => ip, _ => unreachable!() }) } else { None },
+             iv: BrowserRuntime::rng().random(),
+             key: BrowserRuntime::rng().random(),
+             ml_kem: None,
+-            port: 0,
++            port: if ygg { crate::unsupported::ygg_endpoint().map_or(0, |a| a.port()) } else { 0 },
+             publish_ipv4: false,
+-            publish_ipv6: false,
++            publish_ipv6: ygg,
+             max_connections: NonZeroUsize::new(16),
+         }),
+         routers,
+@@ -110,7 +110,7 @@
+     let _tasks = TaskScope::enter().map_err(str::to_owned)?;
+     let started = web_time::Instant::now();
+     let (mut router, mut events, local_info) =
+-        RouterBuilder::<BrowserRuntime>::new(client_config(routers))
++        RouterBuilder::<BrowserRuntime>::new(client_config(routers, false))
+             .build()
+             .await
+             .map_err(|e| format!("RouterBuilder: {e:?}"))?;
+@@ -239,7 +239,7 @@
+     #[wasm_bindgen_test]
+     async fn client_router_starts_without_a_listener_or_published_address() {
+         let _tasks = TaskScope::enter().unwrap();
+-        let (router, _, bytes) = RouterBuilder::<BrowserRuntime>::new(client_config(Vec::new()))
++        let (router, _, bytes) = RouterBuilder::<BrowserRuntime>::new(client_config(Vec::new(), false))
+             .build()
+             .await
+             .unwrap();
+@@ -248,11 +248,44 @@
+ 
+     #[wasm_bindgen_test]
+     async fn browser_runtime_rejects_inbound_publication() {
+-        let mut config = client_config(Vec::new());
++        let mut config = client_config(Vec::new(), false);
+         config.ntcp2.as_mut().unwrap().publish_ipv4 = true;
+         assert!(RouterBuilder::<BrowserRuntime>::new(config)
+             .build()
+             .await
+             .is_err());
+     }
++
++    #[wasm_bindgen_test]
++    async fn ygg_listener_publishes_only_the_registered_endpoint() {
++        let _tasks = TaskScope::enter().unwrap();
++        crate::socket::configure_transport("", "", "ygg").unwrap();
++        let global = js_sys::global();
++        js_sys::Reflect::set(&global, &"gipnyYggEndpoint".into(), &"[200::1234]:12345".into()).unwrap();
++        let listen = js_sys::Function::new_with_args("callback", "globalThis.testYggCallback = callback; return () => { globalThis.testYggUnsubscribed = true; }; ");
++        js_sys::Reflect::set(&global, &"gipnyYggListen".into(), &listen).unwrap();
++        let (router, _, bytes) = RouterBuilder::<BrowserRuntime>::new(client_config(Vec::new(), true))
++            .build().await.unwrap();
++        verify_ygg_listener(router.protocol_address_info(), &bytes).unwrap();
++        assert!(crate::ntcp2::verified_ygg_peer(&bytes).is_ok());
++        assert!(verify_no_listener(router.protocol_address_info(), &bytes).is_err());
++        drop(router);
++        gloo_timers::future::TimeoutFuture::new(10).await;
++        assert!(js_sys::Reflect::get(&global, &"testYggUnsubscribed".into()).unwrap().as_bool().unwrap_or(false));
++        crate::socket::configure_transport("", "", "raw").unwrap();
++        assert!(<crate::BrowserTcpListener as emissary_core::runtime::TcpListener<crate::BrowserTcpStream>>::bind("[::]:12345".parse().unwrap()).await.is_none());
++    }
++}
++
++/// Verify the sole published endpoint is the real bound Ygg listener.
++pub(crate) fn verify_ygg_listener(info: &emissary_core::router::ProtocolAddressInfo, bytes: &[u8]) -> Result<(), String> {
++    let endpoint = crate::unsupported::ygg_endpoint().ok_or("Ygg listener endpoint unavailable")?;
++    if info.ntcp2_port != Some(endpoint.port()) || info.ssu2_port.is_some() || info.i2cp.is_some() || info.sam_tcp.is_some() || info.sam_udp.is_some() {
++        return Err("unexpected listening protocol".into());
++    }
++    let router = RouterInfo::parse::<BrowserRuntime>(bytes).map_err(|e| format!("local RI: {e:?}"))?;
++    if router.addresses.len() != 1 || !matches!(&router.addresses[0], RouterAddress::Ntcp2 { socket_address: Some(addr), iv: Some(_), .. } if *addr == endpoint) {
++        return Err("signed local RI does not match Ygg listener".into());
++    }
++    Ok(())
+ }
+--- a/src/socket.rs
++++ b/src/socket.rs
+@@ -37,8 +37,11 @@
+     /// `transport: "raw"` opens a Direct Sockets TCP connection straight to the
+     /// peer's NTCP2 address; no forwarder URL or capability is configured.
+     static RAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    static YGG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+ }
+ 
++pub(crate) fn ygg_mode() -> bool { YGG.with(|v| v.get()) }
++
+ /// Authenticate through a WebSocket subprotocol, keeping the capability out of
+ /// URLs and access logs. The forwarder must echo the selected subprotocol.
+ pub fn configure_forwarder_authenticated(
+@@ -84,6 +87,8 @@
+     capability: &str,
+     transport: &str,
+ ) -> Result<(), &'static str> {
++    RAW.with(|value| value.set(false));
++    YGG.with(|value| value.set(false));
+     match transport {
+         "wss" | "webrtc" => {
+             configure_forwarder_authenticated(endpoint, capability)?;
+@@ -98,6 +103,10 @@
+             // forwarder endpoint or capability to validate.
+             RAW.with(|value| value.set(true));
+         }
++        "ygg" => {
++            RAW.with(|value| value.set(true));
++            YGG.with(|value| value.set(true));
++        }
+         _ => return Err("unknown browser transport"),
+     }
+     Ok(())
+@@ -130,9 +139,11 @@
+ #[wasm_bindgen]
+ extern "C" {
+     #[derive(Clone)]
+-    type RawSocket;
++    pub(crate) type RawSocket;
+     #[wasm_bindgen(catch, js_namespace = globalThis, js_name = gipnyRawSocket)]
+     fn create_raw_socket(endpoint: &str) -> Result<RawSocket, JsValue>;
++    #[wasm_bindgen(catch, js_namespace = globalThis, js_name = gipnyYggSocket)]
++    fn create_ygg_socket(endpoint: &str) -> Result<RawSocket, JsValue>;
+     #[wasm_bindgen(method, setter, js_name = onopen)]
+     fn raw_onopen(this: &RawSocket, value: Option<&js_sys::Function>);
+     #[wasm_bindgen(method, setter, js_name = onmessage)]
+@@ -146,7 +157,7 @@
+     #[wasm_bindgen(method, catch, js_name = send)]
+     fn raw_send(this: &RawSocket, bytes: &[u8]) -> Result<(), JsValue>;
+     #[wasm_bindgen(method, catch, js_name = close)]
+-    fn raw_close(this: &RawSocket) -> Result<(), JsValue>;
++    pub(crate) fn raw_close(this: &RawSocket) -> Result<(), JsValue>;
+ }
+ 
+ #[derive(Clone)]
+@@ -337,7 +348,12 @@
+             // Direct Sockets: connect straight to the peer's NTCP2 address. The
+             // same port policy guards against a poisoned RouterInfo naming a
+             // service port.
+-            if crate::ntcp2::is_allowed_ntcp2_port(address.port()) {
++            let allowed = if YGG.with(|v| v.get()) {
++                crate::ntcp2::is_ygg_address(address)
++            } else {
++                crate::ntcp2::is_allowed_ntcp2_port(address.port())
++            };
++            if allowed {
+                 crate::tasks::spawn_local(run_socket(
+                     address.to_string(),
+                     None,
+@@ -573,7 +589,7 @@
+     reply: oneshot::Sender<Option<BrowserTcpStream>>,
+ ) {
+     let socket = if raw {
+-        create_raw_socket(&endpoint).map(TransportSocket::Raw)
++        if YGG.with(|v| v.get()) { create_ygg_socket(&endpoint) } else { create_raw_socket(&endpoint) }.map(TransportSocket::Raw)
+     } else {
+         match (rtc, protocol.as_deref()) {
+             (true, Some(protocol)) => {
+@@ -589,6 +605,14 @@
+     let Ok(ws) = socket else {
+         return;
+     };
++    drive_socket(ws, protocol, rtc, raw, false, reply).await;
++}
++
++pub(crate) async fn accepted_ygg_socket(socket: RawSocket, reply: oneshot::Sender<Option<BrowserTcpStream>>) {
++    drive_socket(TransportSocket::Raw(socket), None, false, true, true, reply).await;
++}
++
++async fn drive_socket(ws: TransportSocket, protocol: Option<String>, rtc: bool, raw: bool, already_open: bool, reply: oneshot::Sender<Option<BrowserTcpStream>>) {
+     if let TransportSocket::Ws(ref socket) = ws {
+         socket.set_binary_type(web_sys::BinaryType::Arraybuffer);
+     }
+@@ -664,9 +688,9 @@
+         })
+     };
+     ws.set_onopen(Some(open.as_ref().unchecked_ref()));
+-    ws.set_onmessage(Some(message.as_ref().unchecked_ref()));
+     ws.set_onerror(Some(error.as_ref().unchecked_ref()));
+     ws.set_onclose(Some(close.as_ref().unchecked_ref()));
++    ws.set_onmessage(Some(message.as_ref().unchecked_ref()));
+     let guard = SocketGuard {
+         ws,
+         _open: open,
+@@ -677,7 +701,7 @@
+     };
+ 
+     let timeout = gloo_timers::future::TimeoutFuture::new(if rtc || raw { 30_000 } else { 10_000 });
+-    if !matches!(
++    if !already_open && !matches!(
+         futures::future::select(opened_rx, timeout).await,
+         futures::future::Either::Left((Ok(true), _))
+     ) {
+--- a/src/network.rs
++++ b/src/network.rs
+@@ -67,7 +67,7 @@
+     let cfg: ConfigDto =
+         serde_json::from_str(config_json).map_err(|e| format!("invalid config JSON: {e}"))?;
+ 
+-    if !matches!(cfg.transport.as_str(), "wss" | "webrtc" | "raw") {
++    if !matches!(cfg.transport.as_str(), "wss" | "webrtc" | "raw" | "ygg") {
+         return Err("unknown browser transport".into());
+     }
+ 
+@@ -92,7 +92,7 @@
+         return Err("snapshot SHA256 must contain 64 hex digits".into());
+     }
+ 
+-    if cfg.transport == "raw" {
++    if cfg.transport == "raw" || cfg.transport == "ygg" {
+         // Direct Sockets: the browser opens TCP itself, so a forwarder or
+         // capability would be silently ignored. Reject them explicitly.
+         if cfg.forwarder_url.is_some() || cfg.capability.is_some() {
+@@ -450,6 +450,8 @@
+     ) -> Result<BrowserNetwork, JsValue> {
+         let config = validate_config(config_json).map_err(|e| JsValue::from_str(&e))?;
+ 
++        // Acquire exclusivity before mutating the thread-local transport.
++        let scope = TaskScope::enter().map_err(JsValue::from_str)?;
+         crate::socket::configure_transport(
+             config.forwarder_url.as_deref().unwrap_or(""),
+             config.capability.as_deref().unwrap_or(""),
+@@ -457,8 +459,6 @@
+         )
+         .map_err(JsValue::from_str)?;
+ 
+-        let scope = TaskScope::enter().map_err(JsValue::from_str)?;
+-
+         let fatal_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+         let fatal_writer = fatal_error.clone();
+         let cancellation_source = Arc::new(Mutex::new(CancellationSource::new()));
+@@ -474,10 +474,22 @@
+                 "active",
+                 "Fetching NetDb bootstrap snapshot",
+             );
+-            let snapshot =
+-                bootstrap::bootstrap_routers(&config.snapshot_url, &config.snapshot_sha256)
+-                    .await
+-                    .map_err(|e| format!("fetch snapshot failed: {e}"))?;
++            let mut snapshot = if config.transport == "ygg" {
++                bootstrap::bootstrap_routers_ygg(&config.snapshot_url, &config.snapshot_sha256).await
++            } else {
++                bootstrap::bootstrap_routers(&config.snapshot_url, &config.snapshot_sha256).await
++            }.map_err(|e| format!("fetch snapshot failed: {e}"))?;
++            let ygg = config.transport == "ygg";
++            if ygg {
++                // A sorted full netDb is not sufficient: hop selection shuffles
++                // its profiles. Seed only authenticated Ygg-capable first hops;
++                // the router may learn additional network RIs over I2P later.
++                snapshot.routers.retain(|bytes| crate::ntcp2::verified_ygg_peer(bytes).is_ok());
++                if snapshot.routers.is_empty() { return Err("snapshot contains no verified Yggdrasil NTCP2 peer".to_string()); }
++            } else {
++                let ipv4_count = snapshot.routers.iter().filter(|bytes| crate::ntcp2::verified_peer(bytes).is_ok_and(|peer| bootstrap::is_public_ipv4(peer.address.ip()))).count();
++                if ipv4_count < bootstrap::MIN_ROUTERS { return Err("snapshot has too few usable IPv4 routers".to_string()); }
++            }
+             // What this session learns is kept for the next start.
+             let live = bootstrap::live_netdb(&snapshot.routers);
+ 
+@@ -488,14 +500,20 @@
+                 "Verifying peer signatures and initializing router",
+             );
+             let (router, _events, local_info) =
+-                RouterBuilder::<BrowserRuntime>::new(client_config(snapshot.routers))
++                RouterBuilder::<BrowserRuntime>::new(client_config(snapshot.routers, ygg))
+                     .with_storage(live)
+                     .build()
+                     .await
+                     .map_err(|e| format!("RouterBuilder failed: {e:?}"))?;
+ 
+-            verify_no_listener(router.protocol_address_info(), &local_info)
+-                .map_err(|e| format!("listener check: {e}"))?;
++            if ygg {
++                crate::router::verify_ygg_listener(router.protocol_address_info(), &local_info)
++                    .map_err(|e| format!("listener check: {e}"))?;
++            } else {
++                verify_no_listener(router.protocol_address_info(), &local_info)
++                    .map_err(|e| format!("listener check: {e}"))?;
++            }
++            let ntcp2_baseline = crate::metrics::metrics_snapshot().counter("ntcp2_handshake_success_count");
+ 
+             emit_boot(
+                 on_event_ref,
+@@ -525,10 +543,15 @@
+             let creating = client_handle.create(&identity);
+             futures::pin_mut!(creating);
+             let mut previous = None;
++            let mut handshake_reported = false;
+             let session = loop {
+                 // These are router pool gauges, not a fabricated percentage or
+                 // a promise that the application destination is ready yet.
+                 let metrics = crate::metrics::metrics_snapshot();
++                if !handshake_reported && metrics.counter("ntcp2_handshake_success_count") > ntcp2_baseline {
++                    emit_boot(on_event_ref, "ntcp2", "done", "Authenticated NTCP2 session established");
++                    handshake_reported = true;
++                }
+                 let directions = (
+                     metrics.gauge("tunnel_inbound_count") > 0,
+                     metrics.gauge("tunnel_outbound_count") > 0,
+@@ -565,6 +588,11 @@
+                     Either::Right(_) => {}
+                 }
+             };
++            // A very fast handshake and client session can complete between
++            // metric polls. Do not miss it when `creating` wins the select.
++            if !handshake_reported && crate::metrics::metrics_snapshot().counter("ntcp2_handshake_success_count") > ntcp2_baseline {
++                emit_boot(on_event_ref, "ntcp2", "done", "Authenticated NTCP2 session established");
++            }
+             // A successful client session requires its own established pool.
+             emit_boot(on_event_ref, "inbound", "done", "Client inbound path ready");
+             emit_boot(
+@@ -1022,6 +1050,18 @@
+         // The wrapper deliberately remains alive until the end of this test.
+     }
+ 
++
++
++    #[wasm_bindgen_test(async)]
++    async fn a_second_router_cannot_switch_the_active_transport() {
++        let _first = TaskScope::enter().unwrap();
++        crate::socket::configure_transport("", "", "ygg").unwrap();
++        let config = format!(r#"{{"snapshot_url":"https://seeds.example/snapshot.tar.gz","snapshot_sha256":"{}","transport":"raw"}}"#, "a".repeat(64));
++        let result = BrowserNetwork::start(ClientIdentity::generate::<BrowserRuntime>(), &config, js_sys::Function::new_no_args("")).await;
++        assert!(result.is_err());
++        assert!(crate::socket::ygg_mode());
++    }
++
+     #[wasm_bindgen_test]
+     fn raw_transport_accepts_snapshot_only_and_rejects_forwarder() {
+         let sha = "9c3d1e7baf399c4fbd4dee36fe5825a48dfe392492a4419e9a82eba2dd03ebbf";
+@@ -1037,6 +1077,15 @@
+         ));
+         assert!(with_forwarder.is_err());
+ 
++        let ygg = validate_config(&format!(
++            r#"{{"snapshot_url":"{snap}","snapshot_sha256":"{sha}","transport":"ygg"}}"#
++        ));
++        assert!(ygg.is_ok());
++        let ygg_with_forwarder = validate_config(&format!(
++            r#"{{"snapshot_url":"{snap}","snapshot_sha256":"{sha}","transport":"ygg","forwarder_url":"wss://bridge.example/stream"}}"#
++        ));
++        assert!(ygg_with_forwarder.is_err());
++
+         let wss = validate_config(&format!(
+             r#"{{"snapshot_url":"{snap}","snapshot_sha256":"{sha}","forwarder_url":"wss://bridge.example/stream","capability":"{}","transport":"wss"}}"#,
+             "A".repeat(43)
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -121,6 +121,19 @@
+ 
+ impl Runtime for BrowserRuntime {
+     const TCP_LISTENER_SUPPORTED: bool = false;
++    fn tcp_listener_supported() -> bool { crate::socket::ygg_mode() }
++    fn can_dial_ntcp2_address(address: std::net::SocketAddr) -> bool {
++        !crate::socket::ygg_mode() || crate::ntcp2::is_ygg_address(address)
++    }
++    fn can_select_tunnel_peer(router: &emissary_core::primitives::RouterInfo) -> bool {
++        !crate::socket::ygg_mode() || router.addresses().any(|address| matches!(
++            address,
++            emissary_core::primitives::RouterAddress::Ntcp2 {
++                static_key: emissary_core::crypto::StaticPublicKey::X25519(_),
++                iv: Some(_), socket_address: Some(address), ..
++            } if crate::ntcp2::is_ygg_address(*address)
++        ))
++    }
+     fn memory_stream_pair() -> Option<(Self::TcpStream, Self::TcpStream)> {
+         Some(BrowserTcpStream::memory_pair())
+     }
+--- a/src/unsupported.rs
++++ b/src/unsupported.rs
+@@ -1,4 +1,6 @@
+ use crate::BrowserTcpStream;
++use futures::{channel::{mpsc, oneshot}, StreamExt};
++use wasm_bindgen::{closure::Closure, prelude::wasm_bindgen, JsCast, JsValue};
+ use emissary_core::runtime::{TcpListener, UdpSocket};
+ use std::{
+     net::SocketAddr,
+@@ -6,20 +8,87 @@
+     task::{Context, Poll},
+ };
+ 
+-/// Browsers cannot listen on TCP or bind UDP. Explicit failure is preferable to
+-/// a pending future that would leave router initialization stuck indefinitely.
+-pub struct BrowserTcpListener;
++/// The only supported browser listener belongs to the in-process Ygg netstack.
++pub struct BrowserTcpListener {
++    local: SocketAddr,
++    incoming: mpsc::Receiver<(BrowserTcpStream, SocketAddr)>,
++    cancel: Option<oneshot::Sender<()>>,
++}
++
++pub(crate) fn ygg_endpoint() -> Option<SocketAddr> {
++    if !crate::socket::ygg_mode() { return None; }
++    let value = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("gipnyYggEndpoint")).ok()?.as_string()?;
++    let addr: SocketAddr = value.parse().ok()?;
++    crate::ntcp2::is_ygg_address(addr).then_some(addr)
++}
++
++#[wasm_bindgen]
++extern "C" {
++    #[wasm_bindgen(catch, js_namespace = globalThis, js_name = gipnyYggListen)]
++    fn ygg_listen(callback: &js_sys::Function) -> Result<js_sys::Function, JsValue>;
++}
++
++struct ListenerGuard {
++    unlisten: js_sys::Function,
++    _callback: Closure<dyn FnMut(crate::socket::RawSocket, String)>,
++}
++struct PendingIncoming { socket: Option<crate::socket::RawSocket>, address: SocketAddr }
++impl Drop for PendingIncoming {
++    fn drop(&mut self) { if let Some(socket) = self.socket.take() { let _ = socket.raw_close(); } }
++}
++impl Drop for ListenerGuard {
++    fn drop(&mut self) { let _ = self.unlisten.call0(&JsValue::UNDEFINED); }
++}
+ 
+ impl TcpListener<BrowserTcpStream> for BrowserTcpListener {
+-    async fn bind(_: SocketAddr) -> Option<Self> {
+-        None
++    async fn bind(requested: SocketAddr) -> Option<Self> {
++        let local = ygg_endpoint()?;
++        if !requested.is_ipv6() || !requested.ip().is_unspecified() || requested.port() != local.port() { return None; }
++        let (raw_tx, mut raw_rx) = mpsc::channel::<PendingIncoming>(16);
++        let raw_tx = std::rc::Rc::new(std::cell::RefCell::new(raw_tx));
++        let callback: Closure<dyn FnMut(crate::socket::RawSocket, String)> = Closure::new(move |socket: crate::socket::RawSocket, peer: String| {
++            let address = peer.parse::<SocketAddr>().ok().filter(|a| {
++                matches!(a.ip(), std::net::IpAddr::V6(ip) if (ip.octets()[0] & 0xfe) == 0x02) && a.port() != 0
++            });
++            if let Some(address) = address {
++                let _ = raw_tx.borrow_mut().try_send(PendingIncoming { socket: Some(socket), address });
++                return;
++            }
++            let _ = socket.raw_close();
++        });
++        let unlisten = ygg_listen(callback.as_ref().unchecked_ref()).ok()?;
++        let (incoming_tx, incoming) = mpsc::channel(16);
++        let (cancel, mut cancelled) = oneshot::channel();
++        let guard = ListenerGuard { unlisten, _callback: callback };
++        crate::tasks::spawn_local(async move {
++            let _guard = guard;
++            let mut tx = incoming_tx;
++            loop {
++                let mut pending = match futures::future::select(raw_rx.next(), &mut cancelled).await {
++                    futures::future::Either::Left((Some(item), _)) => item,
++                    _ => break,
++                };
++                let socket = pending.socket.take().expect("pending socket exists");
++                let address = pending.address;
++                let (reply, stream) = oneshot::channel();
++                crate::tasks::spawn_local(crate::socket::accepted_ygg_socket(socket, reply));
++                match futures::future::select(stream, &mut cancelled).await {
++                    futures::future::Either::Left((Ok(Some(stream)), _)) => { let _ = tx.try_send((stream, address)); },
++                    futures::future::Either::Right(_) => break,
++                    _ => continue,
++                }
++            }
++        });
++        Some(Self { local, incoming, cancel: Some(cancel) })
+     }
+-    fn poll_accept(&mut self, _: &mut Context<'_>) -> Poll<Option<(BrowserTcpStream, SocketAddr)>> {
+-        Poll::Ready(None)
+-    }
+-    fn local_address(&self) -> Option<SocketAddr> {
+-        None
++    fn poll_accept(&mut self, cx: &mut Context<'_>) -> Poll<Option<(BrowserTcpStream, SocketAddr)>> {
++        use futures::Stream;
++        Pin::new(&mut self.incoming).poll_next(cx)
+     }
++    fn local_address(&self) -> Option<SocketAddr> { Some(self.local) }
++}
++impl Drop for BrowserTcpListener {
++    fn drop(&mut self) { if let Some(cancel) = self.cancel.take() { let _ = cancel.send(()); } }
+ }
+ 
+ #[derive(Clone)]
+--- a/upstream/emissary/emissary-core/src/transport/ntcp2/session/mod.rs
++++ b/upstream/emissary/emissary-core/src/transport/ntcp2/session/mod.rs
+@@ -441,7 +441,7 @@
+                         );
+                         false
+                     }
+-                    _ => true,
++                    _ => R::can_dial_ntcp2_address(*socket_address),
+                 },
+                 RouterAddress::Ssu2 { .. } => false,
+                 RouterAddress::Ntcp2 { .. } => false,
+--- a/upstream/emissary/emissary-core/src/runtime/mod.rs
++++ b/upstream/emissary/emissary-core/src/runtime/mod.rs
+@@ -172,6 +172,7 @@
+ pub trait Runtime: Clone + Unpin + Send + 'static {
+     /// Whether TCP listeners are supported; outbound streams may still work.
+     const TCP_LISTENER_SUPPORTED: bool = true;
++    fn tcp_listener_supported() -> bool { Self::TCP_LISTENER_SUPPORTED }
+ 
+     /// Optional bounded byte pipe for clients embedded in the router process.
+     /// Neither endpoint is a listening network socket.
+@@ -180,6 +181,11 @@
+     /// Bounded public client lifecycle counters; never keys or protocol data.
+     fn client_event(_name: &'static str, _value: usize) {}
+ 
++    /// Runtime-specific restrictions on direct tunnel peer reachability.
++    fn can_select_tunnel_peer(_router: &crate::primitives::RouterInfo) -> bool { true }
++    /// Runtime-specific restrictions on an outbound NTCP2 address.
++    fn can_dial_ntcp2_address(_address: SocketAddr) -> bool { true }
++
+     type TcpStream: TcpStream;
+     type UdpSocket: UdpSocket;
+     type TcpListener: TcpListener<Self::TcpStream>;
+--- a/upstream/emissary/emissary-core/src/tunnel/pool/selector.rs
++++ b/upstream/emissary/emissary-core/src/tunnel/pool/selector.rs
+@@ -182,8 +182,10 @@
+             router_ids
+                 .into_iter()
+                 .filter_map(|router_id| {
++                    let router_info = reader.router_info(&router_id)?;
++                    if !R::can_select_tunnel_peer(router_info) { return None; }
+                     let addresses =
+-                        reader.router_info(&router_id)?.addresses().map(|address| match address {
++                        router_info.addresses().map(|address| match address {
+                             RouterAddress::Ntcp2 { socket_address, .. } => *socket_address,
+                             RouterAddress::Ssu2 { socket_address, .. } => *socket_address,
+                         });
+--- a/upstream/emissary/emissary-core/src/transport/ntcp2/mod.rs
++++ b/upstream/emissary/emissary-core/src/transport/ntcp2/mod.rs
+@@ -268,7 +268,7 @@
+             }
+         };
+ 
+-        if !R::TCP_LISTENER_SUPPORTED {
++        if !R::tcp_listener_supported() {
+             if config.publish_ipv4 || config.publish_ipv6 {
+                 return Err(Error::NotSupported);
+             }
+@@ -511,7 +511,11 @@
+                             "inbound ipv4 tcp connection, accept session",
+                         );
+ 
+-                        if this.max_connections.is_some_and(|max| max.get() == this.num_connections)
++                        if this.max_connections.is_some_and(|max| {
++                            this.num_connections
++                                .saturating_add(this.pending_connections.len())
++                                .saturating_add(this.pending_handshakes.len()) >= max.get()
++                        })
+                         {
+                             tracing::debug!(
+                                 target: LOG_TARGET,
+@@ -546,7 +550,11 @@
+                             "inbound ipv6 tcp connection, accept session",
+                         );
+ 
+-                        if this.max_connections.is_some_and(|max| max.get() == this.num_connections)
++                        if this.max_connections.is_some_and(|max| {
++                            this.num_connections
++                                .saturating_add(this.pending_connections.len())
++                                .saturating_add(this.pending_handshakes.len()) >= max.get()
++                        })
+                         {
+                             tracing::debug!(
+                                 target: LOG_TARGET,
+@@ -1091,6 +1099,44 @@
+     }
+ 
+     #[tokio::test]
++    async fn connection_limit_includes_silent_handshakes() {
++        let config = Ntcp2Config {
++            port: 0, ipv4_host: Some("127.0.0.1".parse().unwrap()), ipv6_host: None,
++            publish_ipv4: true, publish_ipv6: false, key: [0xaa; 32], iv: [0xbb; 16],
++            ipv4: true, ipv6: false, ml_kem: None, disable_pq: true,
++            max_connections: NonZeroUsize::new(1),
++        };
++        let (context, address, _) = Ntcp2Transport::<MockRuntime>::initialize(Some(config)).await.unwrap();
++        let address = address.unwrap().socket_address().unwrap();
++        let (tx, _rx) = mpsc::channel(16);
++        let mut transport = Ntcp2Transport::new(context.unwrap(), true, RouterContextBuilder::default().build(), tx);
++        let _first = tokio::net::TcpStream::connect(address).await.unwrap();
++        timeout!(async {
++            loop {
++                tokio::select! {
++                    event = transport.next() => panic!("unexpected event: {event:?}"),
++                    _ = tokio::time::sleep(Duration::from_millis(20)) => {
++                        if transport.pending_handshakes.len() == 1 { break; }
++                    }
++                }
++            }
++        }).await.unwrap();
++        let dropped = MockRuntime::get_counter_value(CONNECTIONS_DROPPED).unwrap_or(0);
++        let _second = tokio::net::TcpStream::connect(address).await.unwrap();
++        timeout!(async {
++            loop {
++                tokio::select! {
++                    event = transport.next() => panic!("unexpected event: {event:?}"),
++                    _ = tokio::time::sleep(Duration::from_millis(20)) => {
++                        if MockRuntime::get_counter_value(CONNECTIONS_DROPPED).unwrap_or(0) > dropped { break; }
++                    }
++                }
++            }
++        }).await.unwrap();
++        assert_eq!(transport.pending_handshakes.len(), 1);
++    }
++
++    #[tokio::test]
+     async fn connection_limits_work() {
+         let config = Ntcp2Config {
+             port: 0u16,

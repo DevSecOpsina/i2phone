@@ -51,6 +51,15 @@ jobs:
             exit 1
           fi
 
+      - name: Set up Go for the Yggdrasil browser carrier
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.8'
+          cache: false
+
+      - name: Build the in-tab Yggdrasil network stack
+        run: python3 scripts/ygg-build.py --out target/ygg-pkg
+
       - name: Build the browser I2P router and the softphone engine
         run: |
           python3 scripts/build_browser_router.py

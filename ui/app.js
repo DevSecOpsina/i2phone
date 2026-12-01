@@ -7,7 +7,7 @@ import { voiceChoice } from './voice-choice.js';
 import { scriptURL } from './script-url.js';
 import { observeWorker, startupNotice } from './worker-diagnostics.js';
 import { publicBootstrap } from './public-bootstrap.js';
-import { cardBootstrapError, fullTrialRequired, missingPublicBootstrap, mixedBootstrap } from './router-bootstrap.js';
+import { cardBootstrapError, fullTrialRequired, missingPublicBootstrap, mixedBootstrap, YGG_PEER_UNAVAILABLE, YGG_START_FAILED } from './router-bootstrap.js';
 import { connectionProgress } from './connection-progress.js';
 import { bytesToHex } from './encoding.js';
 import { encodeCardCode, LANE_COUNT, normalizeTargetNumber, parseUserCard } from './protocol.js';
@@ -237,6 +237,7 @@ function startWorker(card) {
           setStatusDetail(
             message.reason === 'Offline preview card' ? 'Demo card. Choose Change card and open a live phone card.'
               : message.reason === missingPublicBootstrap ? startupNotice(publicBootstrap, typeof globalThis.TCPSocket === 'function')
+              : [YGG_PEER_UNAVAILABLE, YGG_START_FAILED].includes(message.reason) ? message.reason
               : message.reconnecting ? 'Reconnecting to I2P.' : 'I2P connection unavailable.',
             'error',
           );

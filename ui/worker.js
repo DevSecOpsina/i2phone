@@ -20,7 +20,7 @@ import {
 import { bytesToHex, utf8Encode } from './encoding.js';
 import { publicBootstrap } from './public-bootstrap.js';
 import { createRawSocket } from './raw-socket.js';
-import { cardBootstrapError } from './router-bootstrap.js';
+import { cardBootstrapError, YGG_PEER_UNAVAILABLE, YGG_START_FAILED } from './router-bootstrap.js';
 import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigured } from './browser-router.js';
 import { LiveTransport, TRANSPORT_LIVE, TRANSPORT_LOOPBACK } from './live-transport.js';
 import { loadWasmRouter } from './wasm-loader.js';
@@ -48,6 +48,7 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     // The browser I2P router outlives the lane transport that uses it.
     router: null,
     routerStarting: null,
+    routerAbort: null,
     live: null,
     // Short trial invitations use this placeholder instead of a SIP credential.
     // It suppresses preview dialing before the gateway confirms the plan.
@@ -285,6 +286,8 @@ function ensureRouter(state, wasm, emit) {
   state.router?.close();
   state.router = null;
   if (state.routerStarting) return state.routerStarting;
+  const controller = state.publicBootstrap?.transport === 'ygg' ? new AbortController() : null;
+  state.routerAbort = controller;
   const card = state.card;
   const generation = state.connectGeneration;
   emit('transport', { mode: 'connecting', label: 'loading I2P router', phase: 'router-module' });
@@ -298,6 +301,8 @@ function ensureRouter(state, wasm, emit) {
       card,
       publicBootstrap: state.publicBootstrap,
       fetcher: state.deps.fetcher,
+      startCarrier: state.deps.startCarrier,
+      signal: controller?.signal,
       timeoutMs: state.deps.routerTimeoutMs,
       onBoot: (boot) => state.routerStarting === starting && emit('transport', {
         mode: 'connecting', label: 'starting the I2P router', ready: 0, total: state.lanes, boot,
@@ -325,10 +330,11 @@ function prepareRouter(state, emit) {
     if (generation !== state.connectGeneration || state.card) return;
     state.reconnectAttempt = 0;
     emit('transport', { mode: 'router-ready' });
-  }).catch(() => {
+  }).catch(error => {
     if (generation !== state.connectGeneration || state.card) return;
-    emit('transport', { mode: 'offline' });
-    scheduleReconnect(state, emit, 'I2P bootstrap unavailable');
+    const reason = [YGG_PEER_UNAVAILABLE, YGG_START_FAILED].includes(error.message) ? error.message : 'I2P bootstrap unavailable';
+    emit('transport', { mode: 'offline', reason });
+    scheduleReconnect(state, emit, reason);
   });
 }
 
@@ -413,6 +419,8 @@ export function disconnectLive(state) {
   stopLiveMedia(state);
   state.live?.close();
   state.live = null;
+  state.routerAbort?.abort();
+  state.routerAbort = null;
   state.router?.close();
   state.router = null;
   state.routerStarting = null;

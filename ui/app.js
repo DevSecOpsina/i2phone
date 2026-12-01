@@ -6,7 +6,6 @@
 import { voiceChoice } from './voice-choice.js';
 import { publicBootstrap } from './public-bootstrap.js';
 import { cardBootstrapError, fullTrialRequired, missingPublicBootstrap, mixedBootstrap } from './router-bootstrap.js';
-import { openTrialCard } from './trial-card.js';
 import { connectionProgress } from './connection-progress.js';
 import { bytesToHex } from './encoding.js';
 import { encodeCardCode, LANE_COUNT, normalizeTargetNumber, parseUserCard } from './protocol.js';
@@ -430,12 +429,8 @@ async function openCard(source) {
   try {
     const text = typeof source === 'string' ? source : await source.text();
     if (state.sessionGen !== myGen) return;
-    const input = text.trim();
-    if (publicBootstrap && input.startsWith('T1-')) throw new Error(fullTrialRequired);
-    const trimmed = await openTrialCard(input, globalThis.fetch, text => {
-      if (state.sessionGen === myGen) setStatus(ui.onboardingStatus, text);
-    });
-    if (state.sessionGen !== myGen) return;
+    const trimmed = text.trim();
+    if (trimmed.startsWith('T1-')) throw new Error(fullTrialRequired);
     if (!trimmed && typeof source === 'string') return;
     const card = parseUserCard(trimmed);
     setStatus(ui.onboardingStatus, 'Verifying phone card…');

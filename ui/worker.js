@@ -679,6 +679,17 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
         live: event.data.live,
       });
     }
+    if (event.data?.type === 'init' && !state.publicBootstrap) {
+      const card = event.data.card;
+      // A browser deployment without a network entry must never bootstrap from
+      // a private address embedded in an old card or restored device profile.
+      const preview = card?.forwarderUrl && URL.canParse(card.forwarderUrl)
+        && new URL(card.forwarderUrl).hostname.endsWith('.invalid');
+      if (card && !preview) {
+        processMessage(state, { ...event.data, card: { ...card, bootstrapMode: 'public' } }, emit);
+        return;
+      }
+    }
     processMessage(state, event.data, emit);
   });
 }

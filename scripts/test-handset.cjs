@@ -123,17 +123,11 @@ const { createServer } = require('node:http');
     assert.ok(await entry.isHidden(), 'Change card dismisses a running transition');
 
     const secret = Buffer.alloc(16, 1);
-    const iv = Buffer.alloc(12, 2);
-    const cipher = require('node:crypto').createCipheriv('aes-128-gcm', secret, iv);
-    cipher.setAAD(Buffer.from('i2phone/trial/v1/'));
-    const sealedTrial = Buffer.concat([iv, cipher.update(demo), cipher.final(), cipher.getAuthTag()]);
-    await page.route('https://trial.invalid/trial/*', route => route.fulfill({
-      contentType: 'application/octet-stream', body: sealedTrial, headers: { 'Access-Control-Allow-Origin': '*' },
-    }));
+    let invitationRequests = 0;
+    await page.route('https://trial.invalid/trial/*', route => { invitationRequests++; return route.abort(); });
     await field.fill('T1-trial.invalid:' + secret.toString('base64url'));
-    await entry.waitFor();
-    await page.locator('#lock-profile-button').click();
-    await field.waitFor();
+    await page.getByText('Use the full I2CARD2 code from your trial card.').waitFor();
+    assert.equal(invitationRequests, 0);
     await page.locator('#card-file').setInputFiles(sample('usercard-1002.txt'));
     await entry.waitFor();
     await page.locator('#console').waitFor();

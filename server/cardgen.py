@@ -286,7 +286,7 @@ def private_write(path, content):
             Path(tmp.name).unlink(missing_ok=True)
 
 
-def provision(registry, output, card, sip_user=None, pin=None, sealed=False):
+def provision(registry, output, card, sip_user=None, pin=None, sealed=False, trial=False):
     """Publish card before authorizing it. Retrying recovers an interrupted issuance."""
     registry, output = Path(registry), Path(output)
     registry.parent.mkdir(parents=True, exist_ok=True)
@@ -315,10 +315,16 @@ def provision(registry, output, card, sip_user=None, pin=None, sealed=False):
             card = validate(merged)
         record = dict(client_pubkey_hex=card["client_ed25519_pubkey_hex"], sip_user=sip_user or ext,
                       sip_password=card["sip_password"], card_id=card["card_id"])
-        if ext in records and records[ext] != record:
+        previous = records.get(ext, {})
+        if previous and any(previous.get(key) != value for key, value in record.items()):
             raise ValueError("extension already belongs to another credential")
         if not output.exists() or updated:
             private_write(output, card_text(card, pin=pin, sealed=sealed))
+        record = {**previous, **record}
+        if trial:
+            record["trial"] = True
+            if not record.get("gateway_sip_password"):
+                record["gateway_sip_password"] = secrets.token_urlsafe(32)
         records[ext] = record
         private_write(registry, json.dumps(records, indent=2) + "\n")
     return card

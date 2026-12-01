@@ -10,7 +10,7 @@ const phaseText = {
 export function connectionProgress(bar, label, value) {
   const completed = new Set();
   let lanes = 0;
-  function render({ mode, phase, boot, total = 16, ready = 0 }) {
+  function render({ mode, phase, boot, trial, total = 16, ready = 0 }) {
     let text = label.textContent;
     if (phase === 'start') {
       completed.clear();
@@ -32,7 +32,7 @@ export function connectionProgress(bar, label, value) {
       lanes = 0;
       text = 'I2P disconnected';
     } else if (mode === 'live') {
-      text = 'Connected via I2P';
+      text = trial ? 'I2P · Trial · 3 calls, 30 s each' : 'Connected via I2P';
     }
     const percent = mode === 'live' ? 100 : Math.round(100 * (completed.size + lanes) / (milestones.length + total + 1));
     bar.style.setProperty('--completed', `${percent}%`);

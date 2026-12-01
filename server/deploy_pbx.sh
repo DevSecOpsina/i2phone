@@ -22,7 +22,7 @@ rustup target add "$target"
 cargo build --locked --release --target "$target" --manifest-path "$repo/forwarder/Cargo.toml"
 artifact="$repo/forwarder/target/$target/release/i2phone-forwarder"
 ssh "${ssh_opts[@]}" "$host" 'install -d -m 755 /opt/i2phone/deploy'
-tar -C "$base" --exclude='__pycache__' -cf - cardgen.py i2phone_server.py sip_bridge.py free_sms.py billing.py deploy |
+tar -C "$base" --exclude='__pycache__' -cf - cardgen.py trial.py i2phone_server.py sip_bridge.py free_sms.py billing.py deploy |
     ssh "${ssh_opts[@]}" "$host" 'umask 022; tar --no-same-owner --no-same-permissions -xf - -C /opt/i2phone; cd /opt/i2phone && chown -R root:root deploy *.py && chmod -R go-w deploy *.py'
 local_hash=$(sha256sum "$artifact" | cut -d' ' -f1)
 remote_hash=$(ssh "${ssh_opts[@]}" "$host" 'if test -f /opt/i2phone/i2phone-forwarder; then sha256sum /opt/i2phone/i2phone-forwarder | cut -d" " -f1; fi')
@@ -49,4 +49,9 @@ for extension in 1001 1002; do
     # The PIN file of an earlier deployment of this extension is obsolete.
     # Files of extensions this script does not manage are left alone.
     rm -f "$base/sample-cards/usercard-$extension.pin"
+done
+for extension in {1002..1010}; do
+    name="trial-$extension.txt"
+    scp -q "${ssh_opts[@]}" "$host:/etc/i2phone/cards/$name" "$staging/$name"
+    install -m 600 "$staging/$name" "$base/sample-cards/$name"
 done

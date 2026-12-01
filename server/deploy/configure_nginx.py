@@ -80,6 +80,13 @@ server {{
         add_header Cache-Control "no-store" always;
     }}
 
+    location ~ "^/trial/([a-f0-9]{{64}})$" {{
+        alias {snapshot_path.parent}/trial/$1;
+        default_type application/octet-stream;
+        add_header Access-Control-Allow-Origin "*" always;
+        add_header Cache-Control "no-store" always;
+    }}
+
     location = /snapshot.tar.gz.json {{
         alias {snapshot_path}.json;
         default_type application/json;

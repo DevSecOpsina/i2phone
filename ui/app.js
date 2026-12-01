@@ -3,6 +3,7 @@
 // card is sealed under a non-extractable WebCrypto key (see vault.js). All
 // user-facing strings are in English.
 
+import { openTrialCard } from './trial-card.js';
 import { connectionProgress } from './connection-progress.js';
 import { bytesToHex } from './encoding.js';
 import { encodeCardCode, LANE_COUNT, normalizeTargetNumber, parseUserCard } from './protocol.js';
@@ -391,7 +392,8 @@ async function openCard(source) {
   try {
     const text = typeof source === 'string' ? source : await source.text();
     if (state.sessionGen !== myGen) return;
-    const trimmed = text.trim();
+    const trimmed = await openTrialCard(text.trim());
+    if (state.sessionGen !== myGen) return;
     if (!trimmed && typeof source === 'string') return;
     const card = parseUserCard(trimmed);
     await verifyCardWithCore(trimmed, card);

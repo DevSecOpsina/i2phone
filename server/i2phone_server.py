@@ -15,10 +15,12 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 if __package__:
+    from .trial import DURATION, TrialLedger
     from .cardgen import number
     from .free_sms import submit as submit_sms
     from .sip_bridge import SIP
 else:
+    from trial import DURATION, TrialLedger
     from cardgen import number
     from free_sms import submit as submit_sms
     from sip_bridge import SIP
@@ -220,6 +222,8 @@ class Call:
         # early_media opens only the SIP to browser direction. answered opens
         # the microphone path and DTMF.
         self.early_media = self.answered = self.ended = False
+        self.trial_timer = None
+        self.exhausted = set()
         self.ringing = None
         self.buffers = {}
         self.task = self.dialog = None
@@ -231,8 +235,25 @@ class Call:
                 self.buffers[member] = Reorder(lambda *args, m=member: self.route(m, *args), self.window_ms)
 
     def answer(self):
+        if self.answered or self.ended:
+            return
+        trials = [member.ext for member in (self.owner, self.peer) if member and member.record.get("trial")]
+        if trials:
+            try:
+                self.exhausted = self.owner.gateway.trials.charge(trials)
+            except ValueError as exc:
+                self.stop_trial(str(exc))
+                return
+            self.trial_timer = asyncio.get_running_loop().call_later(DURATION, self.stop_trial)
         self.answered = True
         self.start_media()
+
+    def stop_trial(self, reason="Trial call reached 30 seconds"):
+        if self.ended:
+            return
+        self.end(reason)
+        if self.dialog and self.owner.sip:
+            asyncio.create_task(self.owner.sip.hangup(self.dialog))
 
     def route(self, source, seq, timestamp, codec, payload):
         if self.ended or source.call is not self:
@@ -258,6 +279,8 @@ class Call:
         if self.ended:
             return
         self.ended = True
+        if self.trial_timer:
+            self.trial_timer.cancel()
         if self.task and self.task is not asyncio.current_task():
             self.task.cancel()
         for buffer in self.buffers.values():
@@ -270,6 +293,8 @@ class Call:
                 for lane in member.lanes.values():
                     lane.purge_audio()
                 member.control("BYE", call_id=self.cid, reason=reason)
+                if member.ext in self.exhausted:
+                    asyncio.create_task(member.close())
 
 
 class Session:
@@ -322,8 +347,11 @@ class Session:
     async def register(self):
         if len(self.lanes) != LANES:
             raise ValueError("REGISTER requires 16 authenticated lanes")
+        if self.record.get("trial"):
+            self.gateway.trials.check(self.ext)
+        capabilities = {"trial": True} if self.record.get("trial") else {}
         if self.registered:
-            self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True)
+            self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True, **capabilities)
             return
         if self.ext in self.gateway.registering:
             raise ValueError("operator registration in progress")
@@ -339,12 +367,12 @@ class Session:
             self.gateway.operators[self.ext] = self
             if self.gateway.sip_peer:
                 self.sip = SIP(self.gateway.sip_peer, self.gateway.sip_domain,
-                               self.record.get("sip_user", self.ext), self.record["sip_password"],
+                               self.record.get("sip_user", self.ext), self.record.get("gateway_sip_password", self.record["sip_password"]),
                                self.sip_bye, self.sip_audio)
                 await self.sip.register()
             self.registered = True
             self.deadline.cancel()
-            self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True)
+            self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True, **capabilities)
         except BaseException:
             if self.gateway.operators.get(self.ext) is self:
                 del self.gateway.operators[self.ext]
@@ -386,6 +414,8 @@ class Session:
             await sip.invite(call.target, caller, call.codec, ringing, dialog)
             if self.call is call:
                 call.answer()
+                if call.ended:
+                    return
                 self.control("ANSWER", call_id=call.cid)
             else:
                 await sip.hangup(dialog)
@@ -435,6 +465,9 @@ class Session:
                 raise ValueError("operator busy")
             if not peer and target not in ("9196", "9197") and not self.sip:
                 raise ValueError("target unavailable")
+            for member in (self, peer):
+                if member and member.record.get("trial"):
+                    self.gateway.trials.check(member.ext)
             call = self.call = Call(self, cid, target, codec, peer, redundant, self.gateway.reorder_window_ms)
             if peer:
                 peer.call = call
@@ -444,6 +477,8 @@ class Session:
             elif target in ("9196", "9197"):
                 self.control("RINGING", call_id=cid, early_media=False)
                 call.answer()
+                if call.ended:
+                    return
                 self.control("ANSWER", call_id=cid)
                 if target == "9197":
                     call.task = asyncio.create_task(call.tone())
@@ -460,6 +495,8 @@ class Session:
             if kind in ("RINGING", "ANSWER") and call.peer is self and not call.answered:
                 if kind == "ANSWER":
                     call.answer()
+                    if call.ended:
+                        return
                     call.owner.control(kind, call_id=call.cid)
                 else:
                     call.owner.control(kind, call_id=call.cid, early_media=False)
@@ -498,9 +535,10 @@ class Session:
 
 
 class Gateway:
-    def __init__(self, registry, server_b32, sip_peer=None, sip_domain=None, reorder_window_ms=450):
+    def __init__(self, registry, server_b32, sip_peer=None, sip_domain=None, reorder_window_ms=450, trial_db=None):
         self.sms_task = None
         self.next_sms_attempt = 0.0
+        self.trials = TrialLedger(trial_db or (Path(registry).with_name("trial.sqlite3") if registry else None))
         self.registry, self.b32, self.sip_peer, self.sip_domain = registry, server_b32, sip_peer, sip_domain
         self.reorder_window_ms = reorder_window_ms
         self.nonces, self.sessions, self.operators = {}, {}, {}
@@ -611,6 +649,7 @@ async def main():
     parser.add_argument("--ws-port", type=int, default=15061)
     parser.add_argument("--authorized-cards", type=Path, default=Path("/etc/i2phone/authorized-cards.json"))
     parser.add_argument("--server-b32", required=True)
+    parser.add_argument("--trial-db", type=Path, default=Path("/var/lib/i2phone-trials/calls.db"))
     parser.add_argument("--sip-host")
     parser.add_argument("--sip-port", type=int, default=5060)
     parser.add_argument("--sip-domain")
@@ -621,7 +660,7 @@ async def main():
         parser.error("invalid --server-b32")
     gateway = Gateway(args.authorized_cards, args.server_b32,
                       (args.sip_host, args.sip_port) if args.sip_host else None,
-                      args.sip_domain or args.sip_host, args.reorder_window_ms)
+                      args.sip_domain or args.sip_host, args.reorder_window_ms, args.trial_db)
     async with await asyncio.start_server(gateway.tcp, args.bind, args.port) as tcp:
         async with serve(gateway.ws, args.bind, args.ws_port, compression=None, max_size=65536):
             await tcp.serve_forever()

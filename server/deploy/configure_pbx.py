@@ -2,6 +2,7 @@
 import base64
 import grp
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,7 @@ from xml.parsers import expat
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cardgen import generate, provision, private_write, server_b32
 from bootstrap import snapshot, snapshot_targets
+from trial import TRIAL_EXTENSIONS, publish_invite
 
 BASE = Path("/opt/i2phone")
 ETC = Path("/etc/i2phone")
@@ -69,7 +71,7 @@ def write_config(path, data, uid, gid, mode):
     path.chmod(mode)
 
 
-def provision_sealed(registry, cards, ext, card, sip_user):
+def provision_sealed(registry, cards, ext, card, sip_user, trial=False):
     """Issue or refresh an operator card as a sealed I2PHONE-CARD-V2 file.
 
     Operators open the card with the file alone: no PIN is created. A card of
@@ -79,7 +81,7 @@ def provision_sealed(registry, cards, ext, card, sip_user):
     """
     pin_path = Path(cards) / f'usercard-{ext}.pin'
     old_pin = pin_path.read_text().strip() if pin_path.exists() else None
-    card = provision(registry, Path(cards) / f'usercard-{ext}.txt', card, sip_user, pin=old_pin, sealed=True)
+    card = provision(registry, Path(cards) / f'usercard-{ext}.txt', card, sip_user, pin=old_pin, sealed=True, trial=trial)
     pin_path.unlink(missing_ok=True)
     return card
 
@@ -280,6 +282,30 @@ def update_outbound_dialplan(xml_text, ip, default_cid_digits, units_per_minute=
     return ET.tostring(tree, encoding='unicode') + '\n', True
 
 
+def configure_operator(registry, cards, card, tls_domain):
+    ext = card["operator_extension"]
+    name = 'i2phone-' + ext
+    trial = ext in TRIAL_EXTENSIONS
+    card = provision_sealed(registry, cards, ext, card, name, trial=trial)
+    password = card['sip_password']
+    if trial:
+        password = json.loads(registry.read_text())[ext]['gateway_sip_password']
+        publish_invite(card, tls_domain, BASE / 'public/trial', cards / f'trial-{ext}.txt')
+    # The gateway owns a dedicated directory identity for each operator.
+    user = ET.Element('include')
+    u = ET.SubElement(user, 'user', id=name)
+    params = ET.SubElement(u, 'params')
+    ET.SubElement(params, 'param', name='password', value=password)
+    variables = ET.SubElement(u, 'variables')
+    for key, val in [('user_context','default'), ('accountcode', name), ('effective_caller_id_number', ext)]:
+        ET.SubElement(variables, 'variable', name=key, value=val)
+    ET.indent(user)
+    directory = FS / 'directory/default'
+    st = directory.stat()
+    write_config(directory / f'{name}.xml', ET.tostring(user, encoding='unicode') + '\n',
+                 st.st_uid, st.st_gid, 0o640)
+
+
 def deploy():
     ip = os.environ.get('PBX_IP', '').strip()
     if not ip:
@@ -324,24 +350,10 @@ def deploy():
         domain = esl.api('global_getvar domain')
         if not re.fullmatch(r'[\w.-]+', domain):
             raise ValueError('invalid FreeSWITCH domain')
-        for ext in ('1001','1002'):
-            name = 'i2phone-' + ext
+        for ext in ('1001', *TRIAL_EXTENSIONS):
             card = generate(ext, dest, f'wss://{endpoint}/stream', token.read_text().strip(),
                             f'https://{endpoint}/snapshot.tar.gz', digest, caller_id=default_cid)
-            card = provision_sealed(registry, cards, ext, card, name)
-            # The gateway owns a dedicated directory identity for each operator.
-            user = ET.Element('include')
-            u = ET.SubElement(user, 'user', id=name)
-            params = ET.SubElement(u, 'params')
-            ET.SubElement(params, 'param', name='password', value=card['sip_password'])
-            variables = ET.SubElement(u, 'variables')
-            for key, val in [('user_context','default'), ('accountcode', name), ('effective_caller_id_number', ext)]:
-                ET.SubElement(variables, 'variable', name=key, value=val)
-            ET.indent(user)
-            directory = FS / 'directory/default'
-            st = directory.stat()
-            write_config(directory / f'{name}.xml', ET.tostring(user, encoding='unicode') + '\n',
-                         st.st_uid, st.st_gid, 0o640)
+            configure_operator(registry, cards, card, tls_domain)
         os.chown(registry, 0, conf_gid)
         registry.chmod(0o640)
         dialplan = FS / 'dialplan/default/01_outbound_provider.xml'
@@ -366,7 +378,7 @@ def deploy():
                 raise
         elif '+OK' not in esl.api('reloadxml'):
             raise RuntimeError('FreeSWITCH declined directory reload')
-        for ext in ('1001', '1002'):
+        for ext in ('1001', *TRIAL_EXTENSIONS):
             if esl.api(f'user_exists id i2phone-{ext} {domain}') != 'true':
                 raise RuntimeError(f'FreeSWITCH could not load the SIP user for {ext}')
         harden_logging(esl)

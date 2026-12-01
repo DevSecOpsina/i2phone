@@ -38,6 +38,7 @@ const ROOT_FILES = [
   'browser-router.js',
   'router-bootstrap.js',
   'connection-progress.js',
+  'trial-card.js',
   'call-controller.js',
   'phone-info.js',
 ];

@@ -347,7 +347,7 @@ export async function connectLive(state, emit, message = {}) {
   state.transport = 'live';
   state.loopback = false;
   state.sessionId = transport.sessionId;
-  emit('transport', { mode: 'live', label: TRANSPORT_LIVE, serverB32: transport.serverB32 });
+  emit('transport', { mode: 'live', label: TRANSPORT_LIVE, trial: transport.trial, serverB32: transport.serverB32 });
   emit('connected', { serverB32: transport.serverB32, lanes: state.lanes, transport: 'live', freeSms: transport.freeSms });
   broadcast(state, emit, 'telemetry');
   return true;

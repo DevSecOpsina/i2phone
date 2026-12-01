@@ -123,3 +123,9 @@ The router starts from a snapshot of public RouterInfos and checks the archive's
 ## Issuing a card
 
 Use the server tooling described in [server-deployment.md](server-deployment.md) to generate Destination bytes, an Ed25519 keypair, and the matching sealed card file. A deployment that finds a PIN-encrypted card from an earlier release opens it once with the stored PIN, rewrites it sealed with the same Ed25519 key and SIP password, and deletes the PIN file. Add the public key to `/etc/i2phone/authorized-cards.json` for the operator extension before the first `AUTH` handshake.
+
+## Trial invitations
+
+A trial file contains one copyable line, `T1-<gateway-host>:<secret>`. The 22 base64url characters encode a random 128-bit AES key. On first import the browser fetches an encrypted card over HTTPS from the gateway at `/trial/<hex SHA-256("i2phone/trial/v1/" || secret)>`. The key stays on the device. The blob consists of a 12-byte random nonce and an AES-GCM ciphertext with a 128-bit tag and the UTF-8 additional data `i2phone/trial/v1/`. The decrypted I2CARD2 card enters the ordinary parser and encrypted device vault. After import a saved profile can reopen offline. The invitation reveals the gateway hostname and must be kept private.
+
+The gateway provisions extensions 1002 through 1010 as trials. Each extension has three answered calls, incoming or outgoing, each limited to 30 seconds after answer. Ringing and unsuccessful attempts do not count. The third hangup closes the session. The SQLite ledger in the gateway's persistent StateDirectory follows the extension across copies, restarts, and reissues. Provider-side SIP credentials for these accounts stay on the PBX.

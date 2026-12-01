@@ -188,6 +188,7 @@ export class LiveTransport {
             const message = this.control(laneId, frame);
             if (message?.type === 'REGISTERED') {
               this.freeSms = message.free_sms === true;
+              this.trial = message.trial === true;
               established();
             } else if (message?.type === 'ERROR') fail(`gateway refused registration: ${message.reason ?? 'unknown reason'}`);
           } else {

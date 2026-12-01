@@ -23,8 +23,15 @@ jobs:
       - name: Install the router and reseed certificates
         run: |
           sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y i2pd python3-cryptography
+          # The Ubuntu i2pd 2.49 package aborted in the bootstrap job.
+          # Use the upstream Noble build, pinned and verified before install.
+          package="$RUNNER_TEMP/i2pd_3.0.0-1noble1_amd64.deb"
+          curl --fail --location --retry 3 --output "$package" \
+            https://github.com/PurpleI2P/i2pd/releases/download/3.0.0/i2pd_3.0.0-1noble1_amd64.deb
+          printf '%s  %s\n' 'b6e19c57c08c8ad4bb99b9e7e75066c789b58c66253302c8ad85d407d1c30fe9' "$package" | sha256sum --check --status
+          sudo apt-get install --no-install-recommends -y "$package" python3-cryptography
           sudo systemctl stop i2pd
+          i2pd --version
 
       - name: Reseed and collect fresh RouterInfos
         run: |

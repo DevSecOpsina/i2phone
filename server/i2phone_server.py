@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import re
+import secrets
 import struct
 import time
 
@@ -23,6 +24,7 @@ else:
     from sip_bridge import SIP
 
 LANES, MAX_FRAME = 16, 16 * 1024
+REGISTRATION_PROBE_TIMEOUT = 15
 AUDIO = struct.Struct("!BBIIB")
 
 
@@ -274,6 +276,7 @@ class Session:
     def __init__(self, gateway, identity, extension, record):
         self.gateway, self.identity, self.ext, self.record = gateway, identity, extension, record
         self.lanes = {}
+        self.registration_probe = None
         self.registered = False
         self.sip = self.call = None
         self.closed = False
@@ -322,10 +325,18 @@ class Session:
         if self.registered:
             self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True)
             return
-        if self.ext in self.gateway.operators:
-            raise ValueError("operator already registered")
-        self.gateway.operators[self.ext] = self
+        if self.ext in self.gateway.registering:
+            raise ValueError("operator registration in progress")
+        self.gateway.registering.add(self.ext)
         try:
+            previous = self.gateway.operators.get(self.ext)
+            if previous:
+                if previous.call or await previous.answers_probe() or previous.call:
+                    raise ValueError("operator already registered")
+                await previous.close()
+            if self.closed or len(self.lanes) != LANES:
+                raise ValueError("registration interrupted")
+            self.gateway.operators[self.ext] = self
             if self.gateway.sip_peer:
                 self.sip = SIP(self.gateway.sip_peer, self.gateway.sip_domain,
                                self.record.get("sip_user", self.ext), self.record["sip_password"],
@@ -335,11 +346,26 @@ class Session:
             self.deadline.cancel()
             self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True)
         except BaseException:
-            self.gateway.operators.pop(self.ext, None)
+            if self.gateway.operators.get(self.ext) is self:
+                del self.gateway.operators[self.ext]
             if self.sip:
                 await self.sip.close()
                 self.sip = None
             raise
+        finally:
+            self.gateway.registering.discard(self.ext)
+
+    async def answers_probe(self):
+        # Only another fully authenticated registration can trigger this check.
+        nonce, answered = secrets.token_hex(16), asyncio.get_running_loop().create_future()
+        self.registration_probe = (nonce, answered)
+        self.control("PING", nonce=nonce)
+        try:
+            return await asyncio.wait_for(answered, REGISTRATION_PROBE_TIMEOUT)
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            self.registration_probe = None
 
     async def external(self, call, caller):
         def ringing(early_media=False):
@@ -373,7 +399,10 @@ class Session:
         if kind == "PING":
             self.control("PONG", **{k: v for k, v in msg.items() if k != "type"})
         elif kind == "PONG":
-            return
+            if self.registration_probe:
+                nonce, answered = self.registration_probe
+                if msg.get("nonce") == nonce and not answered.done():
+                    answered.set_result(True)
         elif kind == "REGISTER":
             await self.register()
         elif not self.registered:
@@ -454,6 +483,8 @@ class Session:
         if self.closed:
             return
         self.closed = True
+        if self.registration_probe and not self.registration_probe[1].done():
+            self.registration_probe[1].set_result(False)
         self.deadline.cancel()
         if self.call:
             self.call.end("operator disconnected")
@@ -473,6 +504,7 @@ class Gateway:
         self.registry, self.b32, self.sip_peer, self.sip_domain = registry, server_b32, sip_peer, sip_domain
         self.reorder_window_ms = reorder_window_ms
         self.nonces, self.sessions, self.operators = {}, {}, {}
+        self.registering = set()
         self.last_prune = 0
 
     def authenticate(self, auth, lane):

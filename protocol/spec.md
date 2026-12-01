@@ -177,3 +177,5 @@ Limits and behavior:
 | Allowlist reload | Every 30 s from the file; an empty or unreadable file keeps the previous list, and open relays keep their sockets |
 
 Frames sent through the bridge are NTCP2 bytes of the browser router, so the 16 lanes of section 3 do not map to bridge connections. How many WebSockets the router opens, and to which peers, is decided by the router.
+
+A conflicting authenticated registration may prompt a single control-lane `PING` on the existing idle session. Echo its `nonce` in `PONG` within 15 seconds to keep that registration. The gateway preserves active calls. Idle lanes send no periodic application heartbeat.

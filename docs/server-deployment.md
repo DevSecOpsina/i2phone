@@ -121,7 +121,7 @@ systemctl list-timers i2phone-netdb.timer
 
 The bridge will not start without a readable, non-empty `/etc/i2phone/ntcp2-targets`, so the snapshot service must have run once first. `refresh_netdb.py` does not wait: it fails when i2pd knows fewer than 16 fresh public NTCP2 peers, which is common on a new router. During installation `configure_pbx.py` waits up to 240 s for that and writes the first allowlist; rerun the service later if the timer's run failed.
 
-Import the generated card into the browser softphone and run these checks. This guide records no results for them: no end-to-end call through a production gateway has been verified, and none of the items below should be reported as passed until you have seen it.
+Import a provisioned card and verify the deployed client and gateway together. The echo probe in [build-and-ci.md](build-and-ci.md) exercises registration, audio and hangup without calling a subscriber.
 
 - `https://<domain>/snapshot.tar.gz.json` returns a `sha256` equal to the SHA-256 of `https://<domain>/snapshot.tar.gz`, with a recent `issued`.
 - The derived server `.b32.i2p` matches the server log output.

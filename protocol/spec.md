@@ -145,6 +145,8 @@ A gateway that supports free outbound SMS advertises `free_sms: true` in
 `REGISTERED`. A registered client may send one control on lane 0 with
 `{"type":"SMS_SEND","phone":"+12025550123","body":"Hello"}`. The gateway
 responds with `SMS_RESULT`, a boolean `accepted` and human-readable `detail`.
+A true `accepted` means the gateway reports acceptance by its SMS provider.
+Delivery to the handset is unconfirmed. Provider selection belongs to the gateway.
 Submit one message at a time. A disconnect after submission leaves the result
 unknown. Clients must not replay the message on reconnect.
 

@@ -7,6 +7,10 @@ const TARGET_RATE = 8000;
 const FRAME_SAMPLES = 160;
 // 640 ms of playback: room for the burst released when a stalled lane recovers.
 const PLAYBACK_FRAMES = 32;
+// Keep two frames in reserve when the first of three starts playing.
+const PREBUFFER_FRAMES = 3;
+// A short talkspurt can end before it fills the prebuffer.
+const MAX_PREBUFFER_WAIT = PREBUFFER_FRAMES * FRAME_SAMPLES;
 
 function linearToMuLaw(sample) {
   let value = Math.max(-32768, Math.min(32767, Math.round(sample * 32767)));
@@ -70,6 +74,8 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
     // 128-sample render quantum.
     this.playback = [];
     this.playbackOffset = 0;
+    this.priming = true;
+    this.waitedSamples = 0;
     this.droppedFrames = 0;
     this.port.onmessage = (event) => {
       const message = event.data;
@@ -77,6 +83,8 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
       if (message?.type === 'clear') {
         this.playback = [];
         this.playbackOffset = 0;
+        this.priming = true;
+        this.waitedSamples = 0;
         this.playPhase = 1;
         this.prevSample = 0;
         this.currSample = 0;
@@ -128,7 +136,18 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
 
   nextPlaybackSample() {
     const current = this.playback[0];
-    if (current === undefined) return 0;
+    if (current === undefined) {
+      this.priming = true;
+      this.waitedSamples = 0;
+      return 0;
+    }
+    if (this.priming) {
+      if (this.playback.length < PREBUFFER_FRAMES && this.waitedSamples < MAX_PREBUFFER_WAIT) {
+        this.waitedSamples += 1;
+        return 0;
+      }
+      this.priming = false;
+    }
     const sample = current[this.playbackOffset];
     this.playbackOffset += 1;
     if (this.playbackOffset === current.length) {

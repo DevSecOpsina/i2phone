@@ -23,6 +23,10 @@ const { createServer } = require('node:http');
     await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
     const page = await browser.newPage({ viewport: { width: 320, height: 820 }, serviceWorkers: 'block', permissions: ['microphone'] });
     await page.addInitScript(() => {
+      window.testCardReveals = 0;
+      document.addEventListener('animationstart', event => {
+        if (event.animationName === 'card-reveal') window.testCardReveals++;
+      });
       Object.defineProperty(navigator, 'contacts', { value: { select: async () => [{ tel: ['+1 202 555 0101', '+1 202 555 0102'] }] } });
       window.Worker = class extends EventTarget {
         postMessage(msg) {
@@ -41,8 +45,8 @@ const { createServer } = require('node:http');
       offer.prompt = () => { window.installRequests++; return Promise.resolve({ outcome: 'dismissed' }); };
       window.dispatchEvent(offer);
     });
-    const installButton = page.getByRole('button', { name: 'Install', exact: true });
-    await installButton.waitFor();
+    const installButton = page.getByRole('button', { name: 'Install web app', exact: true });
+    assert.ok(await installButton.isHidden());
     for (const width of [320, 360, 390]) {
       await page.setViewportSize({ width, height: 640 });
       const layout = await page.evaluate(() => ({
@@ -54,13 +58,12 @@ const { createServer } = require('node:http');
         JSON.stringify({ width, layout }));
     }
     await page.setViewportSize({ width: 320, height: 640 });
-    await installButton.click();
-    assert.equal(await page.evaluate(() => window.installRequests), 1);
-    assert.ok(await installButton.isHidden());
     const field = page.locator('#card-code');
+    const entry = page.locator('#card-entry');
     await field.fill('I2CARD2-invalid');
     await page.locator('#onboarding-status[data-tone="error"]').waitFor();
     assert.ok(await page.locator('#onboarding').isVisible());
+    assert.equal(await page.evaluate(() => window.testCardReveals), 0);
     await field.fill('');
     const sample = name => path.join(__dirname, '../server/sample-cards/demo', name);
     const demo = (await readFile(sample('usercard-1001.txt'), 'utf8')).trim();
@@ -77,32 +80,94 @@ const { createServer } = require('node:http');
     assert.ok(await page.locator('#card-code-help').isHidden());
     assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight));
     for (const text of [demo, oldFormat]) {
+      await page.emulateMedia({ reducedMotion: text === demo ? 'no-preference' : 'reduce' });
       await field.focus();
       await page.keyboard.insertText(text);
       await page.locator('#console').waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.id), 'console-title');
       if (text === demo) {
+        await entry.waitFor();
+        assert.equal(await entry.evaluate(el => getComputedStyle(el).pointerEvents), 'none');
+        assert.equal(await page.locator('#call-status').innerText(), 'Ready', 'worker connects during the reveal');
         await page.evaluate(() => window.finishFileRead('invalid stale card'));
         assert.equal(await page.locator('#onboarding-status').textContent(), '');
+        await entry.waitFor({ state: 'hidden' });
+      } else {
+        assert.ok(await entry.isHidden(), 'reduced motion opens directly');
       }
       assert.match(await page.locator('#operator-extension').innerText(), /1001/);
       await page.locator('#lock-profile-button').click();
       await field.waitFor();
+      assert.ok(await installButton.isHidden());
     }
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(code => {
+      const data = new DataTransfer();
+      data.items.add(new File([code], 'usercard.txt'));
+      document.querySelector('#card-drop-zone').dispatchEvent(new DragEvent('drop', { dataTransfer: data }));
+    }, demo);
+    await entry.waitFor();
+    await page.locator('#lock-profile-button').click();
+    await field.waitFor();
+    assert.ok(await entry.isHidden(), 'Change card dismisses a running transition');
+
+    const secret = Buffer.alloc(16, 1);
+    const iv = Buffer.alloc(12, 2);
+    const cipher = require('node:crypto').createCipheriv('aes-128-gcm', secret, iv);
+    cipher.setAAD(Buffer.from('i2phone/trial/v1/'));
+    const sealedTrial = Buffer.concat([iv, cipher.update(demo), cipher.final(), cipher.getAuthTag()]);
+    await page.route('https://trial.invalid/trial/*', route => route.fulfill({
+      contentType: 'application/octet-stream', body: sealedTrial, headers: { 'Access-Control-Allow-Origin': '*' },
+    }));
+    await field.fill('T1-trial.invalid:' + secret.toString('base64url'));
+    await entry.waitFor();
+    await page.locator('#lock-profile-button').click();
+    await field.waitFor();
     await page.locator('#card-file').setInputFiles(sample('usercard-1002.txt'));
+    await entry.waitFor();
     await page.locator('#console').waitFor();
     assert.match(await page.locator('#operator-extension').innerText(), /1002/);
     await page.waitForFunction(() => document.querySelector('#call-status').textContent === 'Ready');
     const privacyNote = page.locator('.security-note');
     assert.ok(await privacyNote.isVisible());
     assert.match(await privacyNote.innerText(), /100% local browser client/);
+    assert.ok(await installButton.isVisible());
     const progress = page.getByRole('progressbar', { name: 'I2P connection' });
     assert.equal(await progress.getAttribute('aria-valuenow'), '100');
     assert.match(await progress.innerText(), /Connected via I2P/);
+    const smsNotice = page.getByText('UNDER CONSTRUCTION', { exact: true });
+    assert.ok(await smsNotice.isHidden());
+    await page.locator('#tab-sms').click();
+    assert.ok(await smsNotice.isVisible());
+    await page.evaluate(() => window.testPhoneWorker.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'sms-result', accepted: true },
+    })));
+    assert.equal(await page.locator('#sms-status').innerText(), 'Request accepted. Delivery unconfirmed.');
+    await page.locator('#tab-dialpad').click();
+    assert.ok(await smsNotice.isHidden());
+    const shell = page.locator('#softphone-shell');
+    const closedHeight = (await shell.boundingBox()).height;
+    const drawer = shell.locator('.tech-details');
+    await drawer.locator('summary').click();
+    assert.ok((await shell.boundingBox()).height > closedHeight);
+    await drawer.locator('summary').click();
+    const panel = page.getByRole('region', { name: 'Softphone', exact: true });
+    const transport = mode => page.evaluate(mode => window.testPhoneWorker.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'transport', mode, label: 'test' },
+    })), mode);
+    await transport('connecting');
+    assert.equal(await panel.evaluate(el => getComputedStyle(el).filter), 'grayscale(1)');
+    assert.equal(await progress.evaluate(el => getComputedStyle(el).filter), 'none');
+    await transport('live');
+    assert.equal(await panel.evaluate(el => getComputedStyle(el).filter), 'none');
     for (const [width, height] of [[320, 640], [360, 720], [390, 844]]) {
       await page.setViewportSize({ width, height });
       const readyHeight = await page.evaluate(() => document.documentElement.scrollHeight);
       assert.ok(readyHeight <= height, `Ready handset is ${readyHeight}px tall at ${width}x${height}`);
     }
+    await installButton.click();
+    assert.equal(await page.evaluate(() => window.installRequests), 1);
+    assert.ok(await installButton.isHidden());
     for (const width of [320, 390, 768]) {
       await page.setViewportSize({ width, height: 820 });
       const layout = await page.evaluate(() => {
@@ -119,7 +184,7 @@ const { createServer } = require('node:http');
     await page.locator('#pick-contact').click();
     await page.locator('#contact-numbers').selectOption('+12025550102');
     assert.equal(await page.locator('#target-number').inputValue(), '+1 (202) 555 0102');
-    await page.locator('.caller-settings summary').click();
+    assert.ok(await page.locator('#verified-caller-id').isVisible());
     await page.locator('#add-caller').click();
     await page.locator('#new-caller').fill('+1 (202) 555-0199');
     await page.locator('#new-caller-form button').click();
@@ -170,6 +235,8 @@ const { createServer } = require('node:http');
     await page.locator('#hangup-button').click();
     await page.reload();
     await page.locator('#tab-audio').click();
+    assert.ok(await entry.isHidden());
+    assert.equal(await page.evaluate(() => window.testCardReveals), 0, 'restoring a saved card skips the reveal');
     assert.equal(await page.locator('#voice-setting').inputValue(), 'natural');
     await page.evaluate(() => {
       const detail = 'private-endpoint.invalid';
@@ -185,6 +252,11 @@ const { createServer } = require('node:http');
         }
       }
     });
+    await page.evaluate(() => window.testPhoneWorker.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'transport', mode: 'loopback', label: 'Offline preview', reason: 'Offline preview card' },
+    })));
+    assert.match(await page.locator('#status-detail').innerText(), /Change card/);
+    assert.ok(await page.locator('#reconnect-button').isHidden());
     await page.evaluate(() => window.testPhoneWorker.dispatchEvent(new MessageEvent('message', {
       data: { type: 'transport', mode: 'expired', label: 'Trial finished' },
     })));

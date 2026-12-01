@@ -93,6 +93,8 @@ nginx serves both files under the same domain with CORS `*` and `no-store`. The 
 
 `i2phone-server` sanitizes `verified_caller_id` from the `INVITE` and passes it to FreeSWITCH as `X-Verified-Caller-ID` plus `effective_caller_id_number` and `outbound_caller_id_number`.
 
+When issuing or refreshing cards, the PBX deployment reads the configured `effective_caller_id_number` from the outbound dialplan. Set `PBX_DEFAULT_CALLER_ID` to override it with a number authorized by the SIP provider. Existing cards keep their authentication keys. Distribute the replacement regular card or reimport the existing trial invitation to pick up the new default.
+
 Install the outbound dialplan from `server/deploy/configure_pbx.py` or create `/usr/local/freeswitch/conf/dialplan/default/01_outbound_provider.xml` with this behavior:
 
 1. Read `${sip_h_X-Verified-Caller-ID}`.
@@ -125,12 +127,14 @@ Import a provisioned card and verify the deployed client and gateway together. T
 
 - `https://<domain>/snapshot.tar.gz.json` returns a `sha256` equal to the SHA-256 of `https://<domain>/snapshot.tar.gz`, with a recent `issued`.
 - The derived server `.b32.i2p` matches the server log output.
-- The router mode under **connection details** changes from **Starting I2P** to **Emissary (WebAssembly)**. A cold start can take minutes. **Offline preview** means no router started and nothing was sent.
+- The router mode under **connection details** changes from **Starting I2P** to **Emissary (WebAssembly)**. A cold start can take minutes. **Offline preview** on a regular card means live registration is unavailable. Check whether the handset identifies an offline demo and use the exact file distributed to the caller for the echo probe.
 - All 16 lanes authenticate with `AUTH_OK`.
 - The lane matrix shows increasing packet counters during a call.
 - The provider receives the verified Caller ID in the SIP `INVITE`.
 
 Two scripted checks exist, and neither runs in CI. `python3 server/tests/live_smoke.py <card> --tcp <ip:port>` opens 16 lanes through a local i2pd client tunnel that you set up to the gateway's `.b32.i2p` address and dials only the built-in echo. `node scripts/test-i2p-echo.cjs <site-url> <card-file>` opens the card in a fresh Chromium profile (it needs `playwright-core` and Chrome, `CHROME_BIN` or `/usr/bin/google-chrome`), waits up to nine minutes for the live transport with 16 lanes, dials the echo test, and exits non-zero on failure.
+
+If a PSTN call fails, compare the inbound call record with the outbound FreeSWITCH SIP leg for the same attempt. A provider-leg `403` with `CALL_REJECTED` identifies a refusal on that leg. The provider's response detail or outbound call record is needed to distinguish Caller ID restrictions from destination policy. The inbound leg can show `NORMAL_CLEARING` after the outbound refusal.
 
 ## 6. Operational checks
 
@@ -197,9 +201,4 @@ Back up the ledger. If the importer reports a malformed record, it leaves
 the file in the spool for inspection and subsequent retry. The call UUID
 prevents a duplicate charge.
 
-The handset's SMS tab submits single outgoing messages through the registered
-gateway to [Textbelt](https://textbelt.com/). It always uses the public free key.
-Textbelt advertises one free text per day. Availability depends on destination
-and quota. An accepted submission is not a delivery receipt. Textbelt receives
-the destination and message in plaintext over HTTPS. The gateway needs outbound
-HTTPS access to textbelt.com. No Android device or SMS credentials are required.
+The SMS tab displays **UNDER CONSTRUCTION**. Each submission goes to the registered gateway. The handset shows provider acceptance separately from delivery, which the current gateway does not track. The wire protocol allows the gateway to choose its provider. The shipped adapter uses Textbelt's public free key and needs outbound HTTPS access to textbelt.com. The selected provider receives the recipient's number and message. Quota and destination coverage affect availability.

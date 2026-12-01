@@ -84,13 +84,17 @@ Insert your virtual phone card (`usercard.txt`) or enter card code. A card conta
 
 ### Console layout
 
-The console follows the plain layout of a desktop softphone such as Zoiper 5: the number field and dialpad, the call, hangup, and mute buttons, the call status line, and the required **Your verified phone number*** field. Everything a caller does not need while dialing (the card's server tunnel pool and length, router mode, transport mode, the 16-lane matrix, and the jitter counters) is collapsed under **connection details** and can be opened for diagnostics.
+After a successful file import or paste, **Card accepted** appears with a checkmark and slides up to reveal the handset. Connection setup starts immediately. Restoring a saved card or enabling reduced motion skips the animation.
+
+The light handset stacks the number field, expanded Caller ID selector, keypad and call controls on small screens. Wider screens place the keypad beside the number field. During I2P setup the controls fade to grey while the progress strip shows the current operation and percentage. Opening **Connection details** expands the handset to show the router, tunnel settings, 16 lanes and jitter counters.
+
+After a card opens, browsers that offer web app installation show **Install web app** in the handset toolbar. Chromium uses its native install prompt when available. On iOS the button explains how to add the handset to the Home Screen from the Share menu.
 
 The card parser verifies `server_b32` when present and rejects non-canonical card codes, so a modified destination cannot silently reroute your calls.
 
 ## Your verified phone number
 
-The softphone console contains the required field **Your verified phone number*** (`#verified-caller-id`). It is pre-filled from `default_verified_caller_id` in the card (for example `+15550100000`), is saved into the encrypted profile whenever changed, and is mandatory before dialing.
+The required **Your verified phone number** selector opens with the Caller ID supplied by the card. Choosing or adding a number saves it in the encrypted device profile for subsequent visits. Operators issuing replacement cards can distribute a new default. Use **Change card** and import the replacement to open it on an existing device.
 
 Every outbound `INVITE` includes the exact field value as `verified_caller_id`:
 
@@ -162,8 +166,7 @@ The console renders these values in a 16-cell matrix. Under **connection details
 
 Before an outgoing call, the handset asks whether to mask the microphone. Remembering either choice stores a device-local preference. Audio settings can restore the prompt. Masked calls use a separate Rust/WebAssembly eight-band noise vocoder on the AudioWorklet thread at 8 kHz. The microphone feeds the outgoing encoder and the local recording through that processor. Speaker playback stays independent. A failed mask initialization blocks the call before microphone capture. Rhythm, vocabulary and accent can still identify a speaker.
 
-
-The browser creates an `AudioContext` at 8000 Hz and loads the `i2phone-audio` processor. Capture converts each 160-sample Float32 block into a μ-law byte frame and posts it to the worker. Playback pulls decoded μ-law bytes from a bounded queue and writes Float32 samples to the output channel. Microphone access is requested only when a call starts; demo mode can run with silence.
+The browser opens its AudioContext at the device rate. The audio worklet converts microphone input to 8 kHz and emits one 160-sample G.711 audio frame every 20 ms. Live playout takes ordered PCM frames from the engine. On startup or after the speaker queue runs dry, the worklet collects three frames before resuming. A partial batch waits up to 60 ms for the rest. The worklet resamples the audio for the speaker and keeps up to 32 frames to absorb bursts. Ringback audio from the network and answered calls share this queue.
 
 ## Transport and offline preview
 
@@ -171,9 +174,9 @@ Opening the page with a saved card starts the router automatically. On first use
 
 Through the router the worker opens one I2P Streaming connection per lane to the Destination on the card (`server_b32`), sends the Ed25519-signed `AUTH` frame produced by `SoftphoneEngine.auth_frame(lane)`, and passes each `AUTH_OK` to `accept_auth_ok`. When all 16 lanes are authenticated it sends `REGISTER` on lane 0 and reports **live 16-lane I2P streaming** once the gateway answers `REGISTERED`. `INVITE` (with `verified_caller_id`), `DTMF`, and `BYE` then travel on lane 0, and `0x02` audio frames are striped over the lane streams and reordered by the engine's jitter buffer. The router exchanges one length-prefixed frame per read and write; the adapter restores the prefix so the client reassembles the same I2PHONE/1 byte stream per lane.
 
-A lane stream that fails before `AUTH_OK` is closed and reopened with backoff (three attempts, 250 ms doubling) before the transport gives up. A dead lane is always closed before its replacement opens, so the transport never holds more than 16 streams at the router. `RINGING` with `early_media: true` starts playout immediately so ringback and announcements are audible; the microphone path and the DTMF pad open on `ANSWER`, which keeps the running jitter buffer.
+A lane stream that fails before `AUTH_OK` is closed and reopened with backoff (three attempts, 250 ms doubling) before the transport gives up. A dead lane is always closed before its replacement opens, so the transport never holds more than 16 streams at the router. `RINGING` with `early_media: true` starts feeding the playout queue for ringback and announcements; the microphone path and the DTMF pad open on `ANSWER`, which keeps the running jitter buffer.
 
-If the WebAssembly core or the router package is missing, the router cannot start (the demo card's `.invalid` endpoints, a snapshot that fails its digest, an origin the bridge does not allow, an untrusted certificate, or no allowlisted peer reachable), a lane stream cannot be opened, the gateway rejects a lane, or registration does not complete in time, the worker reports **loopback fallback** with the reason and keeps the console usable as an offline preview (router mode **Offline preview**). The preview runs entirely in the browser and sends nothing. There is no fallback to a direct or WebSocket path, and a card the router refuses is final: the automatic reconnect does not retry it. Temporary connection failures retry with backoff, including a first startup while the network is offline.
+A missing router package, rejected snapshot, unavailable peer or incomplete registration can leave a regular card in **Offline preview**. Calls in that mode run locally. Trial cards require a live registration to dial. Temporary failures retry with backoff, while a rejected credential stops automatic retries. The bundled demo has reserved `.invalid` endpoints. When it opens, the handset directs the user to **Change card** to import a live credential.
 
 `ui/wasm-loader.js` tries the generated `wasm-pack` module (`wasm-pkg/i2phone_wasm.js`) first. If the package is missing or initialization fails, it imports the pure-JavaScript shim that `ui/build.mjs` always writes into `dist/wasm-pkg/`. The shim replaces only the softphone core for card derivation and the offline preview; it contains no router and cannot place a call. This keeps offline preview, unit tests, and Pages deployments functional even before the Rust package is built.
 

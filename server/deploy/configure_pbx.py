@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from xml.parsers import expat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from cardgen import generate, provision, private_write, server_b32
+from cardgen import generate, number, provision, private_write, server_b32
 from bootstrap import snapshot, snapshot_targets
 from trial import TRIAL_EXTENSIONS, publish_invite
 
@@ -204,6 +204,27 @@ OUTBOUND_EXPR = r'^(?:\+|00|0)?([1-9]\d{6,19})$'
 VERIFIED_CALLER_EXPR = r'^\+?([0-9]{1,20})$'
 
 
+def card_caller_id(xml_text, override=None):
+    """Use the operator override or the literal caller ID of the provider route."""
+    value = (override or '').strip()
+    if not value:
+        tree = ET.fromstring(xml_text)
+        route = tree.find("./extension[@name='i2phone_default_caller']")
+        if route is None:
+            route = tree.find("./extension[@name='outbound_provider']")
+        if route is None:
+            raise ValueError('missing provider route for default caller ID')
+        actions = route.findall("./condition[@field='destination_number']/action[@application='set']")
+        values = {action.get('data').split('=', 1)[1].strip() for action in actions
+                  if action.get('data', '').startswith('effective_caller_id_number=')}
+        if len(values) != 1:
+            raise ValueError('set PBX_DEFAULT_CALLER_ID or configure one outbound provider caller ID')
+        value = values.pop()
+    if re.fullmatch(r'(?:00)?49[1-9][0-9]{5,12}', value):
+        return '+' + value.removeprefix('00')
+    return number(value)
+
+
 def update_outbound_dialplan(xml_text, ip, default_cid_digits, units_per_minute=None):
     """Ensure 01_outbound_provider.xml routes international and trunk-prefixed calls via provider."""
     tree = ET.fromstring(xml_text)
@@ -312,8 +333,6 @@ def deploy():
         raise SystemExit('missing required environment variable PBX_IP')
     import ipaddress
     ipaddress.IPv4Address(ip)
-    default_cid = os.environ.get('PBX_DEFAULT_CALLER_ID', '+15550100000').strip()
-    default_cid_digits = default_cid.lstrip('+')
     conf_gid = grp.getgrnam('i2phone').gr_gid
     cards = ETC / 'cards'
     cards.mkdir(exist_ok=True, mode=0o700)
@@ -350,14 +369,16 @@ def deploy():
         domain = esl.api('global_getvar domain')
         if not re.fullmatch(r'[\w.-]+', domain):
             raise ValueError('invalid FreeSWITCH domain')
+        dialplan = FS / 'dialplan/default/01_outbound_provider.xml'
+        old = dialplan.read_text()
+        default_cid = card_caller_id(old, os.environ.get('PBX_DEFAULT_CALLER_ID'))
+        default_cid_digits = default_cid.lstrip('+')
         for ext in ('1001', *TRIAL_EXTENSIONS):
             card = generate(ext, dest, f'wss://{endpoint}/stream', token.read_text().strip(),
                             f'https://{endpoint}/snapshot.tar.gz', digest, caller_id=default_cid)
             configure_operator(registry, cards, card, tls_domain)
         os.chown(registry, 0, conf_gid)
         registry.chmod(0o640)
-        dialplan = FS / 'dialplan/default/01_outbound_provider.xml'
-        old = dialplan.read_text()
         needs_backup = ET.fromstring(old).find("./extension[@name='i2phone_verified_caller']") is None
         new, changed = update_outbound_dialplan(old, ip, default_cid_digits,
                                                 os.environ.get("I2PHONE_UNITS_PER_MINUTE"))

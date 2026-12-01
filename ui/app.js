@@ -46,7 +46,6 @@ const publicErrors = new Set([
   'DTMF tones are available after the call is answered',
   'Select a single contact file under 1 MB.',
   'Enter an international number starting with +.', 'Enter a message of up to 160 characters.',
-  "Textbelt's free quota is exhausted.", 'Out of quota',
   'SMS status unknown. Check with the recipient before resending.',
 ]);
 function publicErrorText(message, fallback) {
@@ -145,8 +144,12 @@ function startWorker(card) {
         renderTelemetry(message);
         break;
       case 'sms-result':
-        if (ui.smsStatus) ui.smsStatus.textContent = message.accepted ? 'SMS accepted.' :
-          publicErrorText(message.detail, 'SMS could not be sent.');
+        if (ui.smsStatus) {
+          if (message.accepted) ui.smsStatus.textContent = 'Request accepted. Delivery unconfirmed.';
+          else if (["Textbelt's free quota is exhausted.", 'Out of quota'].includes(message.detail)) {
+            ui.smsStatus.textContent = 'SMS quota exhausted.';
+          } else ui.smsStatus.textContent = publicErrorText(message.detail, 'SMS could not be sent.');
+        }
         if (ui.smsSend) ui.smsSend.disabled = false;
         if (message.accepted && ui.smsBody?.value === state.pendingSmsBody) ui.smsBody.value = '';
         state.pendingSmsBody = null;
@@ -163,9 +166,7 @@ function startWorker(card) {
         updateProgress(message);
         renderTransport(message);
         if (message.mode === 'connecting') {
-          const progress = Number.isInteger(message.ready) && message.ready > 0
-            ? `Connecting (${message.ready}/${message.total ?? LANE_COUNT})...` : 'Connecting...';
-          setCompactStatus(progress);
+          setCompactStatus('Connecting');
           setStatusDetail('');
         } else if (message.mode === 'live') {
           if (!state.callId) setCompactStatus('Ready');
@@ -176,7 +177,8 @@ function startWorker(card) {
         } else if (message.mode === 'loopback' || message.mode === 'offline') {
           if (!state.callId) setCompactStatus(message.reconnecting ? 'Reconnecting...' : 'Offline', 'error');
           setStatusDetail(
-            message.reconnecting ? 'Reconnecting to I2P.' : 'I2P connection unavailable.',
+            message.reason === 'Offline preview card' ? 'Demo card. Choose Change card and open a live phone card.'
+              : message.reconnecting ? 'Reconnecting to I2P.' : 'I2P connection unavailable.',
             'error',
           );
         }
@@ -251,7 +253,7 @@ function renderTransport(message) {
   ui.transportMode.textContent = label;
   ui.transportMode.dataset.mode = message.mode;
   ui.routerMode.textContent = { live: 'Emissary (WebAssembly)', connecting: 'Starting I2P', loopback: 'Offline preview', offline: 'Disconnected', expired: 'Disconnected' }[message.mode];
-  if (ui.reconnectButton) ui.reconnectButton.hidden = !['offline', 'loopback'].includes(message.mode);
+  if (ui.reconnectButton) ui.reconnectButton.hidden = message.reason === 'Offline preview card' || !['offline', 'loopback'].includes(message.mode);
   syncCallControls();
 }
 
@@ -294,45 +296,6 @@ async function verifyCardWithCore(text, card) {
   }
 }
 
-// Detaches the handset into a Document Picture-in-Picture window, which the
-// browser keeps above every other window. Only the DOM moves: the worker, the
-// audio graph and every event listener stay with this page.
-let popoutWindow = null;
-
-async function togglePopout() {
-  if (popoutWindow) {
-    popoutWindow.close();
-    return;
-  }
-  try {
-    const pip = await globalThis.documentPictureInPicture.requestWindow({ width: 420, height: 780 });
-    popoutWindow = pip;
-    pip.document.documentElement.lang = 'en';
-    pip.document.title = document.title;
-    for (const sheet of document.querySelectorAll('link[rel="stylesheet"]')) {
-      const link = pip.document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = sheet.href;
-      pip.document.head.append(link);
-    }
-    pip.document.body.classList.add('popout');
-    pip.document.body.append(ui.softphoneShell);
-    ui.popoutButton.textContent = ui.popoutButton.title = 'Dock';
-    ui.popoutButton.setAttribute('aria-label', 'Dock');
-    ui.popoutNote.hidden = false;
-    pip.addEventListener('pagehide', () => {
-      outgoingVoice.cancel();
-      popoutWindow = null;
-      ui.popoutNote.hidden = true;
-      ui.popoutNote.after(ui.softphoneShell);
-      ui.popoutButton.textContent = ui.popoutButton.title = 'Pop out';
-      ui.popoutButton.setAttribute('aria-label', 'Pop out');
-    });
-  } catch (error) {
-    setStatusDetail('Floating window unavailable.', 'error');
-  }
-}
-
 // sessionGen is the generation the caller already claimed for this card; when
 // it is omitted a new one is started here. originCardEpoch is the origin-wide
 // epoch under which this tab may keep saving the card.
@@ -347,6 +310,7 @@ function showConsole(card, profileName, { savedCallerId = null, savedCallerIds =
   setStatus(ui.onboardingStatus, '');
   ui.console.hidden = false;
   document.body.classList.add('phone-open');
+  ui.verifiedCallerId.closest('details').open = true;
   const numbers = new Set();
   for (const value of [card.defaultVerifiedCallerId, savedCallerId, ...(Array.isArray(savedCallerIds) ? savedCallerIds : [])]) {
     try { numbers.add(validateVerifiedCallerId(value)); } catch { /* Skip invalid legacy entries. */ }
@@ -390,6 +354,19 @@ function showConsole(card, profileName, { savedCallerId = null, savedCallerIds =
   void loadRouter();
   try { preloadAudioWorklet(ensureAudioContext())?.catch(() => {}); } catch { /* gesture/audio may be unavailable */ }
   startWorker(card);
+}
+
+function confirmCardEntry(generation) {
+  element('console-title').focus({ preventScroll: true });
+  if (!window.matchMedia('(prefers-reduced-motion: no-preference)').matches) return;
+  const entry = element('card-entry');
+  entry.hidden = false;
+  const [reveal] = entry.getAnimations();
+  const hide = () => {
+    if (state.sessionGen === generation) entry.hidden = true;
+  };
+  if (reveal) reveal.finished.then(hide, hide);
+  else hide();
 }
 
 async function saveCurrentVerifiedCallerId() {
@@ -441,6 +418,7 @@ async function openCard(source) {
     );
     if (state.sessionGen !== myGen) return;
     showConsole(card, profileName, { saved, sessionGen: myGen, originCardEpoch: cardEpoch });
+    confirmCardEntry(myGen);
   } catch (error) {
     if (state.sessionGen !== myGen) return;
     setStatus(ui.onboardingStatus, publicErrorText(error.message, 'This card could not be opened. Check the file or paste the full code.'), 'error');
@@ -778,10 +756,6 @@ function wireEvents() {
     state.audioNode?.port.postMessage({ type: 'mute', muted });
   });
   ui.recordButton?.addEventListener('click', toggleCallRecording);
-  if (ui.popoutButton && globalThis.documentPictureInPicture) {
-    ui.popoutButton.hidden = false;
-    ui.popoutButton.addEventListener('click', togglePopout);
-  }
   ui.reconnectButton?.addEventListener('click', () => {
     state.worker?.postMessage({ type: 'reconnect' });
   });
@@ -853,8 +827,8 @@ function wireEvents() {
     state.worker = null;
     Object.assign(state, { card: null, profileName: '', originCardEpoch: null, earlyMedia: false, answered: false, recordingRequested: false });
     renderRecentCalls();
-    popoutWindow?.close();
     ui.console.hidden = true;
+    element('card-entry').hidden = true;
     ui.onboarding.hidden = false;
     document.body.classList.remove('phone-open');
     ui.cardCode.value = '';
@@ -908,7 +882,7 @@ function wireInstallButton() {
     } else {
       element('install-steps').textContent = 'Open the Share menu, choose Add to Home Screen, then tap Add.';
     }
-    guide.showModal();
+    if (state.card) guide.showModal();
   });
   refresh();
 }

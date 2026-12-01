@@ -331,3 +331,36 @@ def test_update_outbound_dialplan_routes_international_and_trunk_numbers():
         assert m is not None and m[1] == "4930263000", dialled
     for local in ("9196", "1001", "5000"):
         assert re.fullmatch(expr, local) is None, local
+
+
+def test_card_caller_id_follows_provider_defaults_and_refreshes_existing_cards(tmp_path):
+    pbx = load_configure_pbx()
+    def route(name, value):
+        return (f'<extension name="{name}"><condition field="destination_number">'
+                f'<action application="set" data="effective_caller_id_number={value}"/>'
+                '</condition></extension>')
+
+    de = '493023125000'
+    original = route('outbound_provider', de)
+    upgraded = route('i2phone_default_caller', '00' + de) + route('i2phone_verified_caller', '$1')
+    for routes in (original, upgraded + route('outbound_provider', '12025550100')):
+        xml = '<include>' + routes + '</include>'
+        assert pbx.card_caller_id(xml) == '+' + de
+        assert pbx.card_caller_id(xml, ' +12025550100 ') == '+12025550100'
+    for non_german in ('+12025550100', '12025550100', '0301234'):
+        assert pbx.card_caller_id('<include>' + route('outbound_provider', non_german) + '</include>') == non_german
+    assert pbx.card_caller_id('<include/>', de) == '+' + de
+    for routes in ('', route('unrelated', de), route('outbound_provider', '$1'),
+                   route('outbound_provider', de).replace('</condition>', '<action application="set" '
+                         'data="effective_caller_id_number=12025550100"/></condition>')):
+        with pytest.raises(ValueError):
+            pbx.card_caller_id('<include>' + routes + '</include>')
+
+    path = tmp_path / 'usercard-1001.txt'
+    reg = tmp_path / 'authorized-cards.json'
+    old = cardgen.provision(reg, path, credential('1001'), 'i2phone-1001', sealed=True)
+    authorization = reg.read_bytes()
+    cid = pbx.card_caller_id('<include>' + upgraded + '</include>')
+    pbx.provision_sealed(reg, tmp_path, '1001', dict(credential('1001'), default_verified_caller_id=cid), 'i2phone-1001')
+    assert cardgen.parse_card(path.read_text()) == dict(old, default_verified_caller_id=cid)
+    assert reg.read_bytes() == authorization

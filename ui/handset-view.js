@@ -5,9 +5,6 @@ export const element = (id) => document.getElementById(id);
 export const ui = {
   onboarding: element('onboarding'),
   console: element('console'),
-  softphoneShell: element('softphone-shell'),
-  popoutButton: element('popout-button'),
-  popoutNote: element('popout-note'),
   cardFile: element('card-file'),
   cardCode: element('card-code'),
   dropZone: element('card-drop-zone'),

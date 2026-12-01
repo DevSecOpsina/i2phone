@@ -15,18 +15,19 @@ The authoritative wire-level reference is [protocol/spec.md](../protocol/spec.md
 
 Next-generation open-source softphone powered by an I2P router that runs inside your browser and 16 parallel I2P streams. Runs 100% locally in your browser.
 
-`i2phone` pairs an English-only browser softphone with a self-hosted FreeSWITCH gateway reachable only through I2P. The browser opens your sealed virtual phone card without any password, keeps it encrypted under a device-only key, derives the server `.b32.i2p` destination deterministically, authenticates all 16 I2P lanes with Ed25519, and strips G.711 audio frames across those lanes. Outbound calls carry your verified Caller ID all the way to the SIP provider.
+`i2phone` pairs an English-only browser softphone with a self-hosted FreeSWITCH gateway reachable only through I2P. The browser opens your sealed virtual phone card without any password, keeps it encrypted under a device-only key, derives the server `.b32.i2p` destination deterministically, authenticates all 16 I2P lanes with Ed25519, and stripes G.711 audio frames across those lanes. Outbound calls carry your verified Caller ID all the way to the SIP provider.
 
-The 16 lanes are 16 application streams to the card's I2P address (port `0`), not 16 tunnels; the tunnel pool belongs to the router. A WebSocket bridge carries only the router's NTCP2 bytes to allowlisted public NTCP2 peers. If the router is missing or cannot start, the handset opens as a local offline preview; there is no direct fallback. A saved card connects on page load. The progress strip reaches 100% when the gateway confirms registration.
+The 16 lanes are 16 application streams to the card's I2P address (port `0`), not 16 tunnels; the tunnel pool belongs to the router. A WebSocket bridge carries only the router's NTCP2 bytes to allowlisted public NTCP2 peers. If the router cannot start, regular cards offer a local offline preview and trial cards wait for registration. A saved card connects on page load. The progress strip reaches 100% when the gateway confirms registration.
 
 ## Features
 
 - Virtual phone card onboarding from encrypted `usercard.txt` (`I2PHONE-CARD-V2`), drag and drop, or pasted card text (including a single `I2CARD2-...` or legacy `I2CARD1-...` code).
 - Password-free: the card file or its code is all a user needs. Operator cards are sealed `I2PHONE-CARD-V2` envelopes (`mode=0x00`) that keep the gateway address and every credential out of plaintext.
 - The opened card is kept as AES-256-GCM ciphertext in OPFS under a non-extractable WebCrypto key held in IndexedDB (`i2phone-keystore`); nothing about it is written to `localStorage`. Recent calls are kept per card and removed with it.
+- A responsive handset with an expanded Caller ID selector and a connection progress strip. **Connection details** opens the diagnostics inside the handset. Supported browsers offer **Install web app** after a card opens.
 - Offline shell with a content-hashed cache: a reload after an update always runs the new build.
 - Deterministic `.b32.i2p` server derivation from the card destination (SHA-256, lowercase Base32, no padding).
-- Live transport: a browser-hosted Rust/WASM I2P router (Emissary) opens 16 I2P Streaming lanes to the card Destination, port `0`, driven by the Rust `SoftphoneEngine`. No WebSocket carries call data. The only WebSocket is the router's NTCP2 link through the bridge. Without the router the handset opens an offline preview that sends nothing, and there is no direct fallback.
+- Live transport: a browser-hosted Rust/WASM I2P router (Emissary) opens 16 I2P Streaming lanes to the card Destination, port `0`, driven by the Rust `SoftphoneEngine`. No WebSocket carries call data. The only WebSocket is the router's NTCP2 link through the bridge. Ordinary cards support local preview calls while the live transport is unavailable.
 - Signed bootstrap renewal: the gateway republishes a signed snapshot digest, so a card's pinned digest can be superseded without issuing a new card.
 - 16 parallel I2P streams with authenticated handshakes on lanes `0..15`, per-lane packet striping counters, RTT, and jitter buffer health telemetry. The count is application streams, not tunnels.
 - Real WebAudio capture at 8 kHz mono, G.711 μ-law encoding into 160-byte 20 ms frames, and reorder-buffered playback.

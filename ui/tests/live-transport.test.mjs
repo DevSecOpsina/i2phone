@@ -775,45 +775,6 @@ test('a lane that fails to open is retried and a superseded connect is discarded
   assert.equal(second.networks[0].closed, true);
 });
 
-test('playback ring holds 32 frames and drops whole oldest frames on overflow', async () => {
-  let Processor = null;
-  globalThis.AudioWorkletProcessor = class {
-    constructor() {
-      this.port = {};
-    }
-  };
-  globalThis.registerProcessor = (name, implementation) => {
-    assert.equal(name, 'i2phone-audio');
-    Processor = implementation;
-  };
-  try {
-    await import('../audio-worklet.js');
-  } finally {
-    delete globalThis.AudioWorkletProcessor;
-    delete globalThis.registerProcessor;
-  }
-  const node = new Processor({});
-  const render = () => {
-    const output = new Float32Array(128);
-    node.process([], [[output]]);
-    return output;
-  };
-  // Start playing frame 0, then overflow: frames 0..7 go, including the partial one.
-  const pcm = (value) => new Float32Array(160).fill(value);
-  node.port.onmessage({ data: { type: 'playback', frames: [pcm(0), pcm(1)] } });
-  assert.ok(render().every((sample) => sample === 0));
-  node.port.onmessage({ data: { type: 'playback', frames: Array.from({ length: 38 }, (_, i) => pcm(i + 2)) } });
-  assert.equal(node.playback.length, 32);
-  assert.equal(node.droppedFrames, 8);
-  const heard = [];
-  for (let i = 0; i < 40; i += 1) heard.push(...render());
-  assert.deepEqual(heard.slice(0, 160 * 32), Array.from({ length: 160 * 32 }, (_, i) => 8 + Math.floor(i / 160)));
-  assert.ok(heard.slice(160 * 32).every((sample) => sample === 0));
-  // Loopback frames arrive as mu-law bytes.
-  node.port.onmessage({ data: { type: 'playback', frames: [Array(160).fill(0x80)] } });
-  assert.ok(render()[0] > 0.97);
-});
-
 test('idle lanes send no phone PINGs and live drop triggers auto and manual reconnect', async (t) => {
   const wasm = await loadWasm(t);
   if (!wasm) return;
@@ -924,52 +885,6 @@ test('trailing audio from a retired call never poisons the jitter sequence of th
   gateway.deliver(2, audioWire(2, 2, 0x93));
   await until(() => playedFrames().length >= beforeCount + 3, 'second call audio plays from seq 0');
   assert.deepEqual(playedFrames().slice(beforeCount).map((s) => s[0]), [0x91, 0x92, 0x93].map(muLawToFloat));
-});
-
-test('audio processor resamples between native 48 kHz and 8 kHz for stereo output and capture', async () => {
-  let Processor = null;
-  globalThis.AudioWorkletProcessor = class {
-    constructor() {
-      this.port = { messages: [], postMessage(msg) { this.messages.push(msg); } };
-    }
-  };
-  globalThis.registerProcessor = (_name, implementation) => {
-    Processor = implementation;
-  };
-  try {
-    await import(`../audio-worklet.js?native=${Date.now()}`);
-  } finally {
-    delete globalThis.AudioWorkletProcessor;
-    delete globalThis.registerProcessor;
-  }
-  const node = new Processor({ processorOptions: { sampleRate: 48000 } });
-  const frame8k = new Float32Array(160);
-  for (let i = 0; i < 160; i += 1) frame8k[i] = 0.4 * Math.sin((2 * Math.PI * 440 * i) / 8000);
-  node.port.onmessage({ data: { type: 'playback', frames: [frame8k] } });
-
-  let leftSum = 0;
-  let stereoEqual = true;
-  for (let q = 0; q < 9; q += 1) {
-    const left = new Float32Array(128);
-    const right = new Float32Array(128);
-    node.process([], [[left, right]]);
-    for (let i = 0; i < 128; i += 1) {
-      leftSum += Math.abs(left[i]);
-      if (left[i] !== right[i]) stereoEqual = false;
-    }
-  }
-  assert.ok(leftSum > 50, '48 kHz resampled stereo playback is non-zero');
-  assert.equal(stereoEqual, true, 'both stereo channels receive identical signal');
-
-  // Capture 960 samples @ 48 kHz -> 160 samples @ 8 kHz -> 1 encoded audio message.
-  for (let i = 0; i < 960; i += 128) {
-    const chunk = new Float32Array(128);
-    for (let j = 0; j < 128; j += 1) chunk[j] = 0.25 * Math.sin((2 * Math.PI * 440 * (i + j)) / 48000);
-    node.process([[chunk]], [[]]);
-  }
-  const audioMsgs = node.port.messages.filter((m) => m.type === 'audio');
-  assert.equal(audioMsgs.length, 1);
-  assert.equal(audioMsgs[0].payload.length, 160);
 });
 
 test('free SMS travels on the registered control lane and reports a provider refusal', async (t) => {

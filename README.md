@@ -12,9 +12,9 @@ WebAssembly) with a fresh, memory-only I2P identity on every start. The
 softphone opens 16 application streams to your card's I2P address through that
 router. A small WebSocket bridge only carries the router's encrypted NTCP2
 bytes to allowlisted public I2P peers; there is no direct path to the gateway.
-If the router is missing or cannot start, the handset opens as a local offline
-preview. A saved card connects on page load. The handset shows setup progress
-until all 16 lines register. Idle lines send no periodic phone messages.
+Regular cards offer a local preview while offline. Trial calls require a live
+connection. A saved card connects on page load. The handset shows progress
+until the gateway confirms registration. Idle lines send no periodic phone messages.
 
 Got questions? Open the code and read it. Start with [docs/](docs/README.md).
 

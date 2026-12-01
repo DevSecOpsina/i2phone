@@ -23,7 +23,6 @@
         <p class="security-note">100% local browser client. No signaling data leaves your device except through your own I2P tunnels.</p>
         <p class="lead">Next-generation open-source softphone powered by cutting-edge I2P garlic routing and 16-lane parallel tunnel streaming. Runs 100% locally in your browser.</p>
       </div>
-      <button id="install-app" type="button" class="button install-app" hidden>Install</button>
     </div>
   </header>
   <dialog id="install-guide" aria-labelledby="install-title">
@@ -58,7 +57,12 @@
     </section>
 
     <section id="console" class="console" aria-labelledby="console-title" hidden>
-      <p id="popout-note" class="status-line" hidden>The phone is in a floating window. Close that window to bring it back here.</p>
+      <div id="card-entry" aria-hidden="true" hidden>
+        <span class="card-entry-icon">
+          <svg viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m7 16 6 6 12-13"/></svg>
+        </span>
+        <strong>Card accepted</strong>
+      </div>
       <div id="softphone-shell" class="softphone-shell">
         <dialog id="voice-choice" aria-labelledby="voice-choice-title" aria-describedby="voice-choice-help">
           <form method="dialog">
@@ -74,12 +78,12 @@
         </dialog>
         <div class="console-heading zoiper-bar" aria-labelledby="console-title">
           <span id="status-led" class="status-led" data-state="connecting" aria-hidden="true"></span>
-          <h2 id="console-title" class="visually-hidden">Phone</h2>
+          <h2 id="console-title" class="visually-hidden" tabindex="-1">Phone</h2>
           <span id="operator-extension" class="operator-badge">Ext 1001</span>
           <p id="call-status" class="status-badge" role="status" aria-live="polite">Connecting...</p>
           <div class="console-actions">
+            <button id="install-app" type="button" class="button install-app" title="Add i2phone from your browser and open it as a standalone app" hidden>Install web app</button>
             <button type="button" id="reconnect-button" aria-label="Reconnect" title="Reconnect" class="button button-secondary button-compact" hidden>Reconnect</button>
-            <button type="button" id="popout-button" aria-label="Pop out" title="Pop out" class="button button-secondary button-compact" hidden>Pop out</button>
             <button type="button" id="lock-profile-button" aria-label="Change card" title="Change card" class="button button-ghost button-compact">Change card</button>
           </div>
         </div>
@@ -133,7 +137,7 @@
                 <select id="contact-numbers" aria-label="Choose a contact number" hidden></select>
                 <p class="field-help" id="target-help">During a call, the keys send tones.</p>
 
-                <details class="caller-settings">
+                <details class="caller-settings" open>
                   <summary>Caller ID <span class="mono" id="caller-id-summary"></span></summary>
                   <div class="field caller-field">
                     <label for="verified-caller-id">Your verified phone number*</label>
@@ -177,13 +181,14 @@
 
           <div id="panel-sms" role="tabpanel" aria-labelledby="tab-sms" hidden>
             <form id="sms-form" class="panel-body">
+              <p class="sms-construction"><strong>UNDER CONSTRUCTION</strong> SMS delivery is still being tested.</p>
               <label class="field">Mobile number
                 <input id="sms-phone" type="tel" placeholder="+15550100000" required pattern="\+[1-9][0-9]{1,14}">
               </label>
               <label class="field">SMS message
                 <textarea id="sms-body" required maxlength="160" rows="3"></textarea>
               </label>
-              <p class="field-help">Textbelt receives the number and message. Its free quota is shared by this gateway.</p>
+              <p class="field-help">The SMS provider receives the recipient's number and message.</p>
               <button id="sms-send" class="button button-secondary" disabled>Send free SMS</button>
               <p id="sms-status" role="status" aria-live="polite"></p>
             </form>
@@ -245,45 +250,45 @@
             </div>
           </div>
         </section>
+
+        <details class="tech-details">
+          <summary>Connection details</summary>
+          <div class="tech-grid">
+            <section class="panel" aria-labelledby="identity-title">
+              <h3 id="identity-title">Card and identity</h3>
+              <dl class="identity-facts">
+                <dt>Card identifier</dt>
+                <dd id="card-id">-</dd>
+                <dt>Vault status</dt>
+                <dd id="vault-status">Unlocked</dd>
+              </dl>
+            </section>
+
+            <section class="panel" aria-labelledby="server-title">
+              <h3 id="server-title">Connection</h3>
+              <dl class="identity-facts">
+                <dt>Server tunnel pool (card)</dt>
+                <dd id="tunnel-pool">16 in / 16 out</dd>
+                <dt>Server tunnel length (card)</dt>
+                <dd id="tunnel-length">1 hop</dd>
+                <dt>Router mode</dt>
+                <dd id="router-mode">Loading</dd>
+                <dt>Transport</dt>
+                <dd id="transport-mode">Connecting</dd>
+              </dl>
+            </section>
+
+            <section class="panel lane-panel" aria-labelledby="lanes-title">
+              <div class="panel-heading">
+                <h3 id="lanes-title">16-Lane I2P Parallel Stream Matrix</h3>
+                <p id="lane-summary" class="field-help">16 lanes ready - 0 frames striped</p>
+              </div>
+              <div id="lane-matrix" class="lane-matrix" aria-label="Sixteen I2P stream lanes"></div>
+              <p id="jitter-status" class="status-line" aria-live="polite">Jitter buffer: idle.</p>
+            </section>
+          </div>
+        </details>
       </div>
-
-      <details class="tech-details">
-        <summary>Connection details</summary>
-        <div class="tech-grid">
-          <section class="panel" aria-labelledby="identity-title">
-            <h3 id="identity-title">Card and identity</h3>
-            <dl class="identity-facts">
-              <dt>Card identifier</dt>
-              <dd id="card-id">-</dd>
-              <dt>Vault status</dt>
-              <dd id="vault-status">Unlocked</dd>
-            </dl>
-          </section>
-
-          <section class="panel" aria-labelledby="server-title">
-            <h3 id="server-title">Connection</h3>
-            <dl class="identity-facts">
-              <dt>Server tunnel pool (card)</dt>
-              <dd id="tunnel-pool">16 in / 16 out</dd>
-              <dt>Server tunnel length (card)</dt>
-              <dd id="tunnel-length">1 hop</dd>
-              <dt>Router mode</dt>
-              <dd id="router-mode">Loading</dd>
-              <dt>Transport</dt>
-              <dd id="transport-mode">Connecting</dd>
-            </dl>
-          </section>
-
-          <section class="panel lane-panel" aria-labelledby="lanes-title">
-            <div class="panel-heading">
-              <h3 id="lanes-title">16-Lane I2P Parallel Stream Matrix</h3>
-              <p id="lane-summary" class="field-help">16 lanes ready - 0 frames striped</p>
-            </div>
-            <div id="lane-matrix" class="lane-matrix" aria-label="Sixteen I2P stream lanes"></div>
-            <p id="jitter-status" class="status-line" aria-live="polite">Jitter buffer: idle.</p>
-          </section>
-        </div>
-      </details>
     </section>
   </main>
 

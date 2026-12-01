@@ -89,4 +89,6 @@ tar -tzf i2phone-server-bundle.tar.gz
 
 Deploy the PWA archive to any static host with a secure context. OPFS, WebAudio, and service workers require HTTPS or localhost.
 
+The Pages build also runs the handset in Chromium. It checks small-screen fit, install availability after card import, the visible Caller ID selector, expanding connection details, and SMS submission wording using a simulated gateway. The audio tests feed bursty frames to the worklet at 8, 44.1 and 48 kHz.
+
 For a real echo call, set `NODE_PATH` to the directory containing `playwright-core` and run `node scripts/test-i2p-echo.cjs <site-url> <provisioned-card-file>` with Chrome installed. The probe requires 16 live lanes, a playback frame from extension 9196, and a clean hangup.

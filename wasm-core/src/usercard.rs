@@ -208,13 +208,17 @@ impl UserCard {
             }
             return Ok(self);
         }
-        endpoint(&self.forwarder_url, "wss")?;
         endpoint(&self.snapshot_url, "https")?;
-        if BASE64_URL_SAFE_NO_PAD
-            .decode(&self.forwarder_capability)
-            .map_or(true, |token| token.len() != 32)
-        {
-            return Err("invalid forwarder capability".into());
+        // A card without a forwarder is a Direct Sockets (raw) card: the
+        // browser opens NTCP2 TCP itself, so there is no bridge to validate.
+        if !self.forwarder_url.is_empty() {
+            endpoint(&self.forwarder_url, "wss")?;
+            if BASE64_URL_SAFE_NO_PAD
+                .decode(&self.forwarder_capability)
+                .map_or(true, |token| token.len() != 32)
+            {
+                return Err("invalid forwarder capability".into());
+            }
         }
         self.snapshot_sha256.make_ascii_lowercase();
         if self.snapshot_sha256.len() != 64

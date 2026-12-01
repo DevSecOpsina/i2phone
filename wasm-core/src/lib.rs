@@ -108,11 +108,23 @@ impl VaultSession {
     /// Contains a bearer capability. Keep this result inside the router worker.
     pub fn network_config_json(&self) -> String {
         let c = &self.inner.profile.card;
-        serde_json::json!({"server_b32": c.server_b32, "forwarder_url":c.forwarder_url,
-            "capability":c.forwarder_capability, "snapshot_url":c.snapshot_url,
-            "snapshot_sha256":c.snapshot_sha256, "i2p_lanes":c.i2p_lanes, "i2p_tunnel_length":c.i2p_tunnel_length,
-            "i2p_inbound_quantity":c.i2p_inbound_quantity, "i2p_outbound_quantity":c.i2p_outbound_quantity,
-            "i2p_window_size":c.i2p_window_size}).to_string()
+        let mut config = serde_json::Map::new();
+        config.insert("server_b32".into(), c.server_b32.clone().into());
+        config.insert("snapshot_url".into(), c.snapshot_url.clone().into());
+        config.insert("snapshot_sha256".into(), c.snapshot_sha256.clone().into());
+        if c.forwarder_url.is_empty() {
+            config.insert("transport".into(), "raw".into());
+        } else {
+            config.insert("forwarder_url".into(), c.forwarder_url.clone().into());
+            config.insert("capability".into(), c.forwarder_capability.clone().into());
+            config.insert("transport".into(), "wss".into());
+        }
+        config.insert("i2p_lanes".into(), c.i2p_lanes.into());
+        config.insert("i2p_tunnel_length".into(), c.i2p_tunnel_length.into());
+        config.insert("i2p_inbound_quantity".into(), c.i2p_inbound_quantity.into());
+        config.insert("i2p_outbound_quantity".into(), c.i2p_outbound_quantity.into());
+        config.insert("i2p_window_size".into(), c.i2p_window_size.into());
+        serde_json::Value::Object(config).to_string()
     }
 
     pub fn record_call(

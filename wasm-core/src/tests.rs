@@ -96,6 +96,19 @@ fn malformed_credentials_card_fields_and_disagreeing_claims_fail_closed() {
 }
 
 #[test]
+fn raw_card_without_forwarder_parses_and_emits_direct_sockets_config() {
+    let mut fields = fixture();
+    let obj = fields.as_object_mut().unwrap();
+    obj.remove("forwarder_url");
+    obj.remove("forwarder_capability");
+    let session = VaultSession::create_profile(&code(&fields), "profile-pass", None).unwrap();
+    let config: Value = serde_json::from_str(&session.network_config_json()).unwrap();
+    assert_eq!(config["transport"], "raw");
+    assert!(config.get("forwarder_url").is_none());
+    assert!(config.get("capability").is_none());
+}
+
+#[test]
 fn caller_id_and_history_are_persisted_only_inside_authenticated_slots() {
     let mut session =
         VaultSession::create_profile(&code(&fixture()), "profile-pass", None).unwrap();

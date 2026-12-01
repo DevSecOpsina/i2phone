@@ -1,0 +1,22 @@
+uri,publication,listed_location,pages_chromium_result_2026-12-01,source
+wss://asia.deinfra.org/yws,operator browser default,Singapore,mesh verified in Chromium,https://github.com/cleverfox/yggdrasil-lite/blob/383c9b67cc53685f3bc228697ce0609be136a8e8/examples/wasm-chat/www/app.js#L9
+wss://ygg.cleverfox.org/yws,operator browser default,unspecified,ERR_CERT_DATE_INVALID,https://github.com/cleverfox/yggdrasil-lite/blob/383c9b67cc53685f3bc228697ce0609be136a8e8/examples/wasm/www/index.html#L41
+wss://ru.servers.sayori.dev,operator site,"Irkutsk, Russia",ERR_SSL_PROTOCOL_ERROR,https://sayori.dev/
+wss://nx01.flokli.de:443/ygg,published client configuration,unspecified,HTTP 403,https://github.com/arianvp/nixos-stuff/blob/66f2ad76efd11742b982189b8901e7bb5973abe0/modules/yggdrasil.nix#L22
+wss://home.flokli.io:6443,workshop configuration (2025),unspecified,ERR_SSL_VERSION_OR_CIPHER_MISMATCH,https://github.com/OtaNix-ry/otanix-2025-03-05/blob/1bbf658407286161ecc2e32a8eec3084b6e6ed0c/vms/yggi/configuration.nix#L16
+wss://ygg-evn-1.wgos.org:443,official directory,Armenia,HTTP 403,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/armenia.md
+wss://ygg.fi.mvault.ru.net:443,official directory,Finland,ERR_NAME_NOT_RESOLVED,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/finland.md
+wss://assets.route172.de:443/api/request/media?key=00000000000da547036a01860a9e3a0476a525415801ec34f4e5b59fd6055b88,official directory,Russia,timeout,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/russia.md
+wss://ygg.mvault.ru.net:443,official directory,Russia,ERR_NAME_NOT_RESOLVED,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/russia.md
+wss://donotclickthis.link:443/api/v2/socket,official directory,Russia,HTTP 403,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/russia.md
+wss://ygg.ch.mvault.ru.net:443,official directory,Switzerland,ERR_NAME_NOT_RESOLVED,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/switzerland.md
+wss://leo.node.3dt.net:9005,official directory,United States,ERR_CONNECTION_REFUSED,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/north-america/united-states.md
+wss://ygg.being.pet/ygg,upstream browser example,unspecified,timeout,https://github.com/asciimoth/ygg/blob/91c5c2029c01fb68b86702628d65e45226a5ee22/web/index.html
+wss://neo.node.3dt.net:9005,removed as dead,United States,archived,https://github.com/yggdrasil-network/public-peers/commit/e969caa9ee9c6d93c7d1319abb9e0c2f2cbf4612
+wss://ygg5.mk16.de:1341?key=0000009611ae5391dc0aceea9f3fa6a0dc1279f4306059339e84bfb8b74d2f9b,operator withdrew WSS claim,Hong Kong,withdrawn,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ygg7.mk16.de:1341?key=000000086278b5f3ba1eb63acb5b7f6e406f04ce83990dee9c07f49011e375ae,operator withdrew WSS claim,Austria,withdrawn,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ygg6.mk16.de:1341?key=0000005e5ced06fd4d465bc651c5deb6d70cbe82d36efb68c0450268eaaa5384,operator withdrew WSS claim,France,withdrawn,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://p2p-router.de:1341?key=0000000087ee9949eeab56bd430ee8f324cad55abf3993ed9b9be63ce693e18a,operator withdrew WSS claim,Germany,withdrawn,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ygg2.mk16.de:1341?key=000000d80a2d7b3126ea65c8c08fc751088c491a5cdd47eff11c86fa1e4644ae,operator withdrew WSS claim,Germany,withdrawn,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ygg3.mk16.de:1341?key=000003acdaf2a60e8de2f63c3e63b7e911d02380934f09ee5c83acb758f470c1,operator withdrew WSS claim,Canada,withdrawn,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ygg4.mk16.de:1341?key=000000573433e11f23768b078bcdc10b42712a7b131d6d04b82042ffc0c97df0,operator withdrew WSS claim,United States,withdrawn,https://github.com/yggdrasil-network/public-peers/pull/661/files

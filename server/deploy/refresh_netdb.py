@@ -65,4 +65,6 @@ if __name__ == '__main__':
     parser.add_argument('--public', type=Path, default=Path('/opt/i2phone/public'))
     parser.add_argument('--targets', type=Path, default=Path('/etc/i2phone/ntcp2-targets'))
     args = parser.parse_args()
+    if Path("/etc/i2phone/receive-only").is_file():
+        parser.exit(message="Public bootstrap is disabled on this receive-only host.\n")
     print(refresh(args.router, args.public, args.targets), 'signed peers published')

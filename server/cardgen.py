@@ -276,16 +276,19 @@ def card_text(card, pin=None, sealed=False):
     return encrypt_code(card, pin=pin, sealed=sealed) + "\n"
 
 
-def generate(extension, destination, forwarder_url, capability, snapshot_url, snapshot_sha256,
+def generate(extension, destination, forwarder_url=None, capability=None, snapshot_url=None, snapshot_sha256=None,
              caller_id=DEFAULT_CID, sip_password=None):
+    bootstrap = dict(zip(BOOTSTRAP_FIELDS, (forwarder_url, capability, snapshot_url, snapshot_sha256)))
+    if all(value is None for value in bootstrap.values()):
+        bootstrap = {"bootstrap_mode": "public"}
+    elif any(value is None for value in bootstrap.values()):
+        raise ValueError("incomplete card bootstrap")
     seed = secrets.token_hex(32)
     return validate(dict(format="I2PHONE-CARD-V1", card_id="card-" + extension,
                          operator_extension=extension, default_verified_caller_id=caller_id,
                          server_dest_pubkey_b64=destination, server_b32=server_b32(destination),
                          client_ed25519_seed_hex=seed, client_ed25519_pubkey_hex=public_key(seed),
-                         sip_password=sip_password or secrets.token_urlsafe(24), **CONFIG,
-                         forwarder_url=forwarder_url, forwarder_capability=capability,
-                         snapshot_url=snapshot_url, snapshot_sha256=snapshot_sha256))
+                         sip_password=sip_password or secrets.token_urlsafe(24), **CONFIG, **bootstrap))
 
 
 def private_write(path, content):
@@ -317,7 +320,13 @@ def provision(registry, output, card, sip_user=None, pin=None, sealed=False, tri
             if any(existing[k] != card[k] for k in ("operator_extension", "server_b32")):
                 raise ValueError("existing card belongs to another extension or destination")
             merged = dict(existing)
-            for key in ("forwarder_url", "forwarder_capability", "snapshot_url", "snapshot_sha256", "default_verified_caller_id"):
+            # Preserve historical issuer files when the host stops supplying bootstrap.
+            refresh = ["default_verified_caller_id"]
+            if "bootstrap_mode" not in card:
+                refresh.extend(BOOTSTRAP_FIELDS)
+                if merged.pop("bootstrap_mode", None) is not None:
+                    updated = True
+            for key in refresh:
                 if merged.get(key) != card.get(key):
                     merged[key] = card[key]
                     updated = True

@@ -1,4 +1,5 @@
 [Unit]
+ConditionPathExists=!/etc/i2phone/receive-only
 Description=Refresh i2phone browser bootstrap peers every six hours
 
 [Timer]

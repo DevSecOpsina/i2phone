@@ -19,6 +19,4 @@ PY
 dnf -qy install "$work/i2pd.rpm"
 install -d -o i2pd -g i2pd -m 700 /opt/i2phone/router
 ln -sfn /usr/share/i2pd/certificates /opt/i2phone/router/certificates
-install -m 644 deploy/i2phone-i2pd.service /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now i2phone-i2pd
+bash deploy/configure_router_service.sh

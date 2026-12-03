@@ -7,7 +7,9 @@ Wants=network-online.target
 User=i2pd
 Group=i2pd
 WorkingDirectory=/opt/i2phone/router
-ExecStart=/usr/bin/i2pd --datadir=/opt/i2phone/router --conf=/opt/i2phone/deploy/i2pd.conf --tunconf=/opt/i2phone/deploy/tunnels.conf
+Environment=I2PHONE_NTCP2_OPTION=
+EnvironmentFile=-/etc/i2phone/i2pd-receive-only.env
+ExecStart=/usr/bin/i2pd --datadir=/opt/i2phone/router --conf=/opt/i2phone/deploy/i2pd.conf --tunconf=/opt/i2phone/deploy/tunnels.conf $I2PHONE_NTCP2_OPTION
 Restart=on-failure
 RestartSec=4
 UMask=0077

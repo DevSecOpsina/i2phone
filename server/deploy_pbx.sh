@@ -17,17 +17,23 @@ caller_id=${PBX_DEFAULT_CALLER_ID:-}
 base=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$base")
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o LogLevel=ERROR)
-target=x86_64-unknown-linux-musl
-rustup target add "$target"
-cargo build --locked --release --target "$target" --manifest-path "$repo/forwarder/Cargo.toml"
-artifact="$repo/forwarder/target/$target/release/i2phone-forwarder"
+# The host role belongs to /etc and survives replacement of the application tree.
+role=$(ssh "${ssh_opts[@]}" "$host" 'if test -f /etc/i2phone/receive-only; then echo receiver; else echo full; fi')
+if [[ "$role" == full ]]; then
+    target=x86_64-unknown-linux-musl
+    rustup target add "$target"
+    cargo build --locked --release --target "$target" --manifest-path "$repo/forwarder/Cargo.toml"
+    artifact="$repo/forwarder/target/$target/release/i2phone-forwarder"
+fi
 ssh "${ssh_opts[@]}" "$host" 'install -d -m 755 /opt/i2phone/deploy'
 tar -C "$base" --exclude='__pycache__' -cf - cardgen.py trial.py i2phone_server.py sip_bridge.py free_sms.py billing.py deploy |
     ssh "${ssh_opts[@]}" "$host" 'umask 022; tar --no-same-owner --no-same-permissions -xf - -C /opt/i2phone; cd /opt/i2phone && chown -R root:root deploy *.py && chmod -R go-w deploy *.py'
-local_hash=$(sha256sum "$artifact" | cut -d' ' -f1)
-remote_hash=$(ssh "${ssh_opts[@]}" "$host" 'if test -f /opt/i2phone/i2phone-forwarder; then sha256sum /opt/i2phone/i2phone-forwarder | cut -d" " -f1; fi')
-if [[ "$local_hash" != "$remote_hash" ]]; then
-    scp -q "${ssh_opts[@]}" "$artifact" "$host:/opt/i2phone/i2phone-forwarder.new"
+if [[ "$role" == full ]]; then
+    local_hash=$(sha256sum "$artifact" | cut -d' ' -f1)
+    remote_hash=$(ssh "${ssh_opts[@]}" "$host" 'if test -f /opt/i2phone/i2phone-forwarder; then sha256sum /opt/i2phone/i2phone-forwarder | cut -d" " -f1; fi')
+    if [[ "$local_hash" != "$remote_hash" ]]; then
+        scp -q "${ssh_opts[@]}" "$artifact" "$host:/opt/i2phone/i2phone-forwarder.new"
+    fi
 fi
 remote_env="PBX_IP=$(printf '%q' "$pbx_ip") PBX_DOMAIN=$(printf '%q' "$pbx_domain")"
 if [[ -n "${I2PHONE_UNITS_PER_MINUTE:-}" ]]; then

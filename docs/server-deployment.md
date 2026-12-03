@@ -31,13 +31,26 @@ python3 -m pip install -r server/requirements.txt
 cargo build --release --manifest-path forwarder/Cargo.toml
 ```
 
-`server/deploy_pbx.sh <ssh-host> <pbx-ip> [pbx-domain]` builds the bridge, copies the server files to the host, and runs `server/deploy/install.sh`, which runs the steps below in order. Review the generated configuration before relying on the services. The scripts read `PBX_IP` and optionally `PBX_DOMAIN`. Do not run `configure_pbx.py` or `bootstrap.py` with `--help`: neither parses arguments, and `configure_pbx.py` starts the full deployment whatever it is given. Read `server/deploy/install.sh`, `configure_pbx.py`, and `configure_nginx.py` instead. The snapshot publisher does have a help text:
+`server/deploy_pbx.sh <ssh-host> <pbx-ip> [pbx-domain]` builds the bridge, copies the server files to the host, and runs `server/deploy/install.sh`, which applies the host role described below. Review the generated configuration before relying on the services. The scripts read `PBX_IP` and optionally `PBX_DOMAIN`. Do not run `configure_pbx.py` or `bootstrap.py` with `--help`: neither parses arguments, and `configure_pbx.py` starts the full deployment whatever it is given. Read `server/deploy/install.sh`, `configure_pbx.py`, and `configure_nginx.py` instead. The snapshot publisher does have a help text:
 
 ```sh
 python3 server/deploy/refresh_netdb.py --help
 ```
 
 The repository also contains example systemd units, an I2P tunnel configuration, a certbot/nginx TLS setup, and port rules under `server/deploy/`. `configure_nginx.py` provisions nginx with Let's Encrypt ACME certificates via `certbot` bound to an IP-encoded hostname `<ip-dashes>.sslip.io` on ports `80` and `443`, so browsers trust the WSS endpoint with no custom CA import. The gateway IP and domain are supplied at deploy time via `PBX_IP` / `PBX_DOMAIN` and exist on the client only encrypted inside `usercard.txt`.
+
+### Receive-only PBX
+
+For a host that receives i2phone calls through its I2P Destination, create the following marker as root before running the usual deployment. The marker lives outside the application tree and persists across subsequent deployments.
+
+```sh
+install -d -m 0750 /etc/i2phone
+install -o root -g root -m 0600 /dev/null /etc/i2phone/receive-only
+```
+
+The installer provisions the I2P receiver, gateway, and operator identities. It skips the forwarder build and disables the forwarder and local netDb publication. On an existing i2phone nginx vhost, it removes the managed `/stream`, snapshot and trial routes and preserves ACME and the default denial. A fresh receiver can run without nginx, a TLS certificate, or a local bootstrap archive. Browser clients obtain their peers and signed bootstrap data independently. Distribute the exported public-bootstrap cards. Updating an existing host preserves its operator credentials and previously issued cards.
+
+For receiver health, check `systemctl is-active i2phone-i2pd i2phone-server freeswitch` and confirm all 16 lanes register from a public-bootstrap handset. The bridge, snapshot renewal and HTTPS health checks later in this guide apply to full deployments. To restore that role, remove the marker as root and rerun `server/deploy_pbx.sh`.
 
 ## 2. Generate the server identity and operator card
 
@@ -60,6 +73,8 @@ Store private card material with restrictive file permissions. Copy the generate
 Calls arrive through the gateway's own i2pd, not through the bridge. `server/deploy/tunnels.conf` defines one `type = server` tunnel: it forwards streams that arrive on the card Destination with destination port `0` (`inport = 0`) to `127.0.0.1:15060`, where `i2phone-server` listens. It uses the Ed25519 Destination in `i2phone-destination.dat` (`signaturetype = 7`), 16 inbound and 16 outbound tunnels of 1 hop, and a streaming window of 256. Those values are the ones the card's `i2p_*` fields record. `server/deploy/i2pd.conf` sets the router port `27769`, disables IPv6, sets `notransit = true` so the gateway router does not relay transit traffic for others, uses 1-hop exploratory tunnels, and disables the HTTP, HTTP proxy, SOCKS proxy, SAM, UPnP, and address book services.
 
 The 16 lanes of a call are 16 streams to that one tunnel. They are unrelated to the tunnel counts above.
+
+On a receive-only host, the IPv4 firewall rejects new TCP connections to the router's public port. A browser cannot choose the PBX as its first NTCP2 peer. Existing router connections can drain while the Destination continues to receive streams through I2P. The router starts with `--ntcp2.published=false` to omit its public TCP address from its RouterInfo. Changing this role on a busy receiver applies the firewall immediately and updates the advertised address at the next router start. [i2pd transport settings](https://docs.i2pd.website/en/latest/user-guide/configuration/#ntcp2)
 
 ### Independent entry for public-bootstrap cards
 

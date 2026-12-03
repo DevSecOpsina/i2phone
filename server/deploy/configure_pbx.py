@@ -326,24 +326,14 @@ def configure_operator(registry, cards, card):
                  st.st_uid, st.st_gid, 0o640)
 
 
-def deploy():
-    ip = os.environ.get('PBX_IP', '').strip()
-    if not ip:
-        raise SystemExit('missing required environment variable PBX_IP')
-    import ipaddress
-    ipaddress.IPv4Address(ip)
-    conf_gid = grp.getgrnam('i2phone').gr_gid
-    cards = ETC / 'cards'
-    cards.mkdir(exist_ok=True, mode=0o700)
+def bridge_bootstrap(ip, conf_gid, router):
+    if (ETC / 'receive-only').is_file():
+        return {}
     token = ETC / 'forwarder-capability'
     if not token.exists():
         private_write(token, secrets.token_urlsafe(32) + '\n')
     os.chown(token, 0, conf_gid)
     token.chmod(0o640)
-    router = BASE / 'router'
-    raw = (router / 'i2phone-destination.dat').read_bytes()
-    public = raw[:387 + int.from_bytes(raw[385:387], 'big')]
-    dest = base64.b64encode(public).decode()
     archive = BASE / 'public/snapshot.tar.gz'
     try:
         targets = snapshot_targets(archive)
@@ -360,8 +350,26 @@ def deploy():
                     raise
                 time.sleep(3)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    tls_domain = os.environ.get('PBX_DOMAIN', ip.replace('.', '-') + '.sslip.io').strip()
-    endpoint = tls_domain
+    (ETC / 'ntcp2-targets').write_text('\n'.join(targets) + '\n')
+    endpoint = os.environ.get('PBX_DOMAIN', ip.replace('.', '-') + '.sslip.io').strip()
+    return dict(forwarder_url=f'wss://{endpoint}/stream', capability=token.read_text().strip(),
+                snapshot_url=f'https://{endpoint}/snapshot.tar.gz', snapshot_sha256=digest)
+
+
+def deploy():
+    ip = os.environ.get('PBX_IP', '').strip()
+    if not ip:
+        raise SystemExit('missing required environment variable PBX_IP')
+    import ipaddress
+    ipaddress.IPv4Address(ip)
+    conf_gid = grp.getgrnam('i2phone').gr_gid
+    cards = ETC / 'cards'
+    cards.mkdir(exist_ok=True, mode=0o700)
+    router = BASE / 'router'
+    raw = (router / 'i2phone-destination.dat').read_bytes()
+    public = raw[:387 + int.from_bytes(raw[385:387], 'big')]
+    dest = base64.b64encode(public).decode()
+    bootstrap = bridge_bootstrap(ip, conf_gid, router)
     registry = ETC / 'authorized-cards.json'
     with Console() as esl:
         provider(esl)
@@ -373,8 +381,7 @@ def deploy():
         default_cid = card_caller_id(old, os.environ.get('PBX_DEFAULT_CALLER_ID'))
         default_cid_digits = default_cid.lstrip('+')
         for ext in ('1001', *TRIAL_EXTENSIONS):
-            card = generate(ext, dest, f'wss://{endpoint}/stream', token.read_text().strip(),
-                            f'https://{endpoint}/snapshot.tar.gz', digest, caller_id=default_cid)
+            card = generate(ext, dest, caller_id=default_cid, **bootstrap)
             configure_operator(registry, cards, card)
         os.chown(registry, 0, conf_gid)
         registry.chmod(0o640)
@@ -403,8 +410,6 @@ def deploy():
                 raise RuntimeError(f'FreeSWITCH could not load the SIP user for {ext}')
         harden_logging(esl)
         print('FreeSWITCH provider', provider(esl), 'domain', domain)
-    # Only peer endpoints verified in the bootstrap snapshot are reachable.
-    (ETC / 'ntcp2-targets').write_text('\n'.join(targets) + '\n')
     (ETC / 'gateway.env').write_text(f'SERVER_B32={server_b32(dest)}\nSIP_HOST={ip}\nSIP_DOMAIN={domain}\n')
     print('Destination', server_b32(dest))
 

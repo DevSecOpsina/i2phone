@@ -1,4 +1,5 @@
 [Unit]
+ConditionPathExists=!/etc/i2phone/receive-only
 Description=i2phone WebSocket transport to allowlisted NTCP2 peers
 After=network.target i2phone-server.service
 

@@ -1,8 +1,10 @@
 """Configure nginx with Let's Encrypt TLS (via certbot) for the i2phone gateway."""
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
 NGINX_CONF = Path("/etc/nginx/conf.d/i2phone.conf")
 WEBROOT = Path("/var/www/certbot")
@@ -117,7 +119,46 @@ server {{
 """
 
 
+RECEIVE_ONLY = Path("/etc/i2phone/receive-only")
+
+
+def retire_public_routes() -> None:
+    if not NGINX_CONF.exists():
+        return
+    original = NGINX_CONF.read_text()
+    # Only remove the four location blocks emitted by render_https. Keep ACME,
+    # the default denial, and everything else in the host's existing vhost.
+    locations = re.compile(
+        r'^    location (?:= /(?:stream|snapshot\.tar\.gz(?:\.json)?)|~ "\^/trial/\(\[a-f0-9\]\{64\}\)\$")'
+        r' \{\n.*?^    \}\n', re.MULTILINE | re.DOTALL,
+    )
+    updated = locations.sub('', original)
+    if re.search(r'^\s*location[^\n]*(?:/stream|/snapshot\.tar\.gz|/trial/)', updated, re.MULTILINE):
+        raise ValueError("unrecognized public route in i2phone nginx configuration")
+    if updated == original:
+        return
+    # Replace the complete file only after staging it. Keep the previous inode
+    # until nginx accepts the configuration so a rejected reload can be retried.
+    with tempfile.TemporaryDirectory(dir=NGINX_CONF.parent) as temp:
+        saved, staged = Path(temp) / "previous", Path(temp) / "next"
+        os.link(NGINX_CONF, saved)
+        shutil.copy2(saved, staged)
+        staged.write_text(updated)
+        os.chown(staged, saved.stat().st_uid, saved.stat().st_gid)
+        staged.replace(NGINX_CONF)
+        try:
+            subprocess.run(["nginx", "-t"], check=True)
+            if subprocess.run(["systemctl", "is-active", "--quiet", "nginx"]).returncode == 0:
+                subprocess.run(["systemctl", "reload", "nginx"], check=True)
+        except BaseException:
+            saved.replace(NGINX_CONF)
+            raise
+
+
 def deploy() -> None:
+    if RECEIVE_ONLY.is_file():
+        retire_public_routes()
+        return
     ip = require_env("PBX_IP")
     domain = os.environ.get("PBX_DOMAIN", "").strip() or f"{ip.replace('.', '-')}.sslip.io"
     forwarder_port = int(os.environ.get("FORWARDER_PORT", "18767"))

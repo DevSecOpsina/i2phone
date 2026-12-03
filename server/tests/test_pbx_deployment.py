@@ -1,6 +1,7 @@
 import base64
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -130,7 +131,7 @@ def test_install_script_fails_on_a_broken_install_and_checks_every_unit_on_its_o
     assert script.splitlines()[1] == "set -euo pipefail"
     assert not re.search(r"(?m)^[^#\n]*\binstall\b[^\n]*(&&|\|\|)", script), "install exit status must not be masked"
     assert not re.search(r"is-active(?! --quiet \"\$unit\")", script), "units are verified one at a time"
-    assert script.index("systemctl reset-failed i2phone-forwarder") < script.index("systemctl restart") \
+    assert script.index("systemctl reset-failed i2phone-forwarder") < script.index("systemctl restart i2phone-server i2phone-forwarder") \
         < script.index("\nsleep 1\n") < script.index("for unit in")
 
     def run(block, stubs, cwd):
@@ -138,7 +139,7 @@ def test_install_script_fails_on_a_broken_install_and_checks_every_unit_on_its_o
                               cwd=cwd, capture_output=True, text=True)
 
     # The forwarder swap, exactly as written in the script.
-    swap = re.search(r"(?m)^if \[\[ -f i2phone-forwarder\.new \]\]; then\n(?:.*\n)*?fi\n", script)[0]
+    swap = re.search(r"(?m)^    if \[\[ -f i2phone-forwarder\.new \]\]; then\n(?:.*\n)*?    fi\n", script)[0]
     (tmp_path / "i2phone-forwarder.new").write_text("new")
     failed = run(swap, "install() { return 1; }", tmp_path)
     assert failed.returncode != 0 and "reached-the-end" not in failed.stdout
@@ -151,7 +152,10 @@ def test_install_script_fails_on_a_broken_install_and_checks_every_unit_on_its_o
     # The health check, exactly as written in the script.
     check = re.search(r"(?m)^for unit in .*; do\n(?:.*\n)*?done\n", script)[0]
     units = "freeswitch i2phone-i2pd i2phone-server i2phone-forwarder nginx"
-    assert f"for unit in {units}; do" in check
+    assert 'for unit in "${health_units[@]}"; do' in check
+    assert 'health_units=(freeswitch i2phone-i2pd i2phone-server)' in script
+    assert 'health_units+=(i2phone-forwarder nginx)' in script
+    check = f'health_units=({units})\n' + check
     for down in units.split():
         stub = f'systemctl() {{ [[ "$1 $2" == "is-active --quiet" && "$3" != "{down}" ]]; }}'
         result = run(check, stub, tmp_path)
@@ -364,3 +368,164 @@ def test_card_caller_id_follows_provider_defaults_and_refreshes_existing_cards(t
     pbx.provision_sealed(reg, tmp_path, '1001', dict(credential('1001'), default_verified_caller_id=cid), 'i2phone-1001')
     assert cardgen.parse_card(path.read_text()) == dict(old, default_verified_caller_id=cid)
     assert reg.read_bytes() == authorization
+
+
+def test_receive_only_cards_keep_credentials_across_both_host_roles(tmp_path, monkeypatch):
+    pbx = load_configure_pbx()
+    monkeypatch.setattr(pbx, 'ETC', tmp_path)
+    (tmp_path / 'receive-only').touch()
+    bootstrap = pbx.bridge_bootstrap('192.0.2.42', 0, tmp_path / 'absent-router')
+    assert bootstrap == {}
+    assert list(tmp_path.iterdir()) == [tmp_path / 'receive-only']
+
+    receiver = cardgen.generate('1001', DEST, **bootstrap)
+    legacy = credential('1001')
+    assert cardgen.public_bootstrap_card(receiver)['sip_password'] == 'gateway-managed'
+    assert receiver['bootstrap_mode'] == 'public'
+    assert all(field not in receiver for field in cardgen.BOOTSTRAP_FIELDS)
+    for index, first in enumerate([legacy, receiver]):
+        reg, card = tmp_path / f'reg-{index}', tmp_path / f'card-{index}'
+        cardgen.provision(reg, card, first, sealed=True, trial=True)
+        credentials = reg.read_bytes()
+        original = card.read_bytes()
+        assert cardgen.provision(reg, card, receiver, sealed=True, trial=True) == first
+        assert card.read_bytes() == original
+        restored = cardgen.provision(reg, card, legacy, sealed=True, trial=True)
+        assert all(restored[key] == first[key] for key in
+                   ('client_ed25519_seed_hex', 'sip_password', 'card_id', 'server_b32'))
+        assert 'bootstrap_mode' not in restored
+        assert restored['forwarder_url'] == legacy['forwarder_url']
+        assert reg.read_bytes() == credentials
+
+
+def test_receive_only_nginx_retires_only_phone_routes_and_preserves_the_previous_vhost_on_error(tmp_path, monkeypatch):
+    from server.deploy import configure_nginx as nginx
+
+    marker = tmp_path / 'receive-only'
+    marker.touch()
+    conf = tmp_path / 'i2phone.conf'
+    monkeypatch.setattr(nginx, 'RECEIVE_ONLY', marker)
+    monkeypatch.setattr(nginx, 'NGINX_CONF', conf)
+    calls = []
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(nginx.subprocess, 'run', run)
+    nginx.deploy()
+    assert calls == [] and not conf.exists()
+    custom = '    location /operator-health { return 204; }\n'
+    original = nginx.render_https('example.test', 18767, tmp_path / 'snapshot.tar.gz').replace(
+        '    location / {\n        return 404;', custom + '    location / {\n        return 404;')
+    conf.write_text(original)
+    def failed_test(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+    monkeypatch.setattr(nginx.subprocess, 'run', failed_test)
+    with pytest.raises(subprocess.CalledProcessError):
+        nginx.deploy()
+    assert conf.read_text() == original
+    monkeypatch.setattr(nginx.subprocess, 'run', run)
+    nginx.deploy()
+    updated = conf.read_text()
+    for route in ['/stream', '/snapshot.tar.gz', '/trial/']:
+        assert route not in updated
+    for line in ['return 404;', '/.well-known/acme-challenge/', custom, 'listen 443 ssl http2;']:
+        assert line in updated
+    assert calls == [['nginx', '-t'], ['systemctl', 'is-active', '--quiet', 'nginx'], ['systemctl', 'reload', 'nginx']]
+    calls.clear()
+    nginx.deploy()
+    assert calls == [] and conf.read_text() == updated
+
+
+@pytest.mark.parametrize('receive_only', [False, True])
+def test_installer_executes_only_the_services_for_the_host_role(tmp_path, receive_only):
+    deploy = Path(__file__).resolve().parents[1] / 'deploy'
+    app = tmp_path / 'app'
+    etc = tmp_path / 'config'
+    bin_dir = tmp_path / 'commands'
+    for path in [app / 'deploy', app / 'router', app / 'venv/bin', etc, bin_dir]:
+        path.mkdir(parents=True)
+    (app / 'deploy/router.sh').write_text('exit 0\n')
+    (app / 'router/i2phone-destination.dat').write_bytes(b'test')
+    if receive_only:
+        (etc / 'receive-only').touch()
+    commands = tmp_path / 'commands.log'
+    for exe in [*(bin_dir / name for name in ('getent', 'install', 'dnf', 'python3', 'systemctl', 'sleep', 'curl')),
+                app / 'venv/bin/python', app / 'venv/bin/pip']:
+        exe.write_text(f'#!/bin/sh\necho "{exe.name} $*" >> "{commands}"\n')
+        exe.chmod(0o755)
+    script = (deploy / 'install.sh').read_text().replace('/opt/i2phone', str(app)).replace('/etc/i2phone', str(etc))
+    subprocess.run(['bash', '-c', script], check=True, capture_output=True, env={
+        **os.environ, 'PBX_IP': '192.0.2.42', 'PATH': f'{bin_dir}:' + os.environ['PATH']})
+    calls = commands.read_text().splitlines()
+    assert 'systemctl is-active --quiet i2phone-server' in calls
+    assert 'python deploy/configure_pbx.py' in calls
+    assert calls.count('python deploy/configure_nginx.py') == 1
+    assert ('systemctl disable --now i2phone-netdb.timer i2phone-forwarder.service' in calls) == receive_only
+    assert ('systemctl start i2phone-netdb.service' in calls) != receive_only
+    assert ('systemctl enable --now i2phone-netdb.timer' in calls) != receive_only
+    assert ('systemctl is-active --quiet nginx' in calls) != receive_only
+    assert any('restart i2phone-server' in call for call in calls)
+    assert any(call.startswith('curl ') for call in calls) != receive_only
+    assert (etc / 'forwarder.env').exists() != receive_only
+    if receive_only:
+        assert not any(call.startswith(('systemctl enable', 'systemctl restart')) and
+                       any(service in call for service in ('forwarder', 'netdb', 'nginx')) for call in calls)
+        for unit in ['i2phone-forwarder.service', 'i2phone-netdb.service', 'i2phone-netdb.timer']:
+            assert 'ConditionPathExists=!/etc/i2phone/receive-only' in (deploy / unit).read_text()
+
+
+@pytest.mark.parametrize('receive_only', [False, True])
+def test_host_role_opens_its_own_ports_and_keeps_existing_web_rules(tmp_path, monkeypatch, receive_only):
+    script = (Path(__file__).resolve().parents[1] / 'deploy/open_ports.py').read_text()
+    config, marker = tmp_path / 'iptables', tmp_path / 'receive-only'
+    existing_http = '-A INPUT -d 192.0.2.42/32 -p tcp --dport 80 -j ACCEPT'
+    existing_admin = '-A INPUT -p tcp --dport 443 -s 198.51.100.0/24 -j ACCEPT'
+    old_8443 = '-A INPUT -d 192.0.2.42/32 -p tcp --dport 8443 -j ACCEPT'
+    deny_new = ('-A INPUT -d 192.0.2.42/32 -p tcp --dport 27769 -m conntrack --ctstate NEW '
+                '-m comment --comment i2phone-receive-only -j REJECT --reject-with tcp-reset')
+    config.write_text(f'*filter\n:INPUT ACCEPT [0:0]\n{existing_http}\n{existing_admin}\n{old_8443}\n{deny_new}\nCOMMIT\n')
+    if receive_only:
+        marker.touch()
+    calls = []
+    def run(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, int('-C' in args))
+    monkeypatch.setattr(subprocess, 'run', run)
+    monkeypatch.setenv('PBX_IP', '192.0.2.42')
+    script = script.replace('/etc/sysconfig/iptables', str(config)).replace('/etc/i2phone/receive-only', str(marker))
+    exec(compile(script, 'open_ports.py', 'exec'), {})
+    rules = config.read_text().splitlines()
+    assert existing_http in rules and existing_admin in rules
+    assert '-A INPUT -d 192.0.2.42/32 -p udp --dport 27769 -j ACCEPT' in rules
+    assert ('-A INPUT -d 192.0.2.42/32 -p tcp --dport 27769 -j ACCEPT' in rules) != receive_only
+    assert (old_8443 in rules) == receive_only
+    assert rules.count(deny_new) == int(receive_only)
+    if receive_only:
+        assert next(line for line in rules if line.startswith('-A ')) == deny_new
+    assert any('-I' in args and 'i2phone-receive-only' in args for args in calls) == receive_only
+    opened = [(args[args.index('-p') + 1], args[args.index('--dport') + 1]) for args in calls if '-A' in args]
+    expected = [('udp', '27769')] if receive_only else [('tcp', '80'), ('tcp', '443'), ('tcp', '27769'), ('udp', '27769')]
+    assert opened == expected
+
+
+@pytest.mark.parametrize('marker,running_unpublished,occupied,restarts', [
+    (True, False, True, False), (True, False, False, True),
+    (True, True, False, False), (False, False, False, False), (False, True, False, True),
+])
+def test_i2pd_role_transition_respects_existing_phone_streams(tmp_path, marker, running_unpublished, occupied, restarts):
+    deploy = Path(__file__).resolve().parents[1] / 'deploy'
+    config, units = tmp_path / 'etc', tmp_path / 'units'
+    config.mkdir()
+    units.mkdir()
+    if marker:
+        (config / 'receive-only').touch()
+    (tmp_path / 'deploy').symlink_to(deploy, target_is_directory=True)
+    (tmp_path / 'cmdline').write_bytes(b'i2pd\0' + (b'--ntcp2.published=false\0' if running_unpublished else b''))
+    stubs = 'systemctl() { echo "$*" >> calls; if [[ $1 == show ]]; then echo 1; fi; }\n'
+    stubs += 'ss() { echo established; }\n' if occupied else 'ss() { :; }\n'
+    script = (deploy / 'configure_router_service.sh').read_text()
+    script = script.replace('/opt/i2phone', str(tmp_path)).replace('/etc/i2phone', str(config))
+    script = script.replace('/etc/systemd/system', str(units)).replace('/proc/$pid/cmdline', str(tmp_path / 'cmdline'))
+    subprocess.run(['bash', '-c', stubs + script], check=True)
+    assert ((config / 'i2pd-receive-only.env').exists()) == marker
+    assert ('restart i2phone-i2pd' in (tmp_path / 'calls').read_text().splitlines()) == restarts

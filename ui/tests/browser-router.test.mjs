@@ -235,12 +235,13 @@ test('the router adapter boots through the module API, redacts the capability an
 
 test('router lanes: late streams are released, a fatal router error is remembered, close frees everything', async () => {
   const streams = [];
+  const slow = 'a'.repeat(52) + '.b32.i2p';
   const network = {
     close() {
       this.closed = true;
     },
     connect(address, port) {
-      if (address === 'slow.b32.i2p') {
+      if (address === slow) {
         return new Promise((done) => setTimeout(() => done(fakeStream()), 25)).then((stream) => {
           streams.push(stream);
           return stream;
@@ -253,7 +254,11 @@ test('router lanes: late streams are released, a fatal router error is remembere
   };
   const router = new BrowserI2PRouter(network, CARD.forwarderCapability);
 
-  await assert.rejects(router.connect('slow.b32.i2p', 0, 5), /timed out/);
+  for (const endpoint of ['192.0.2.1', 'pbx.example', 'wss://pbx.example', 'sip:1001@pbx.example']) {
+    await assert.rejects(router.connect(endpoint), /require an I2P destination/);
+  }
+  assert.equal(streams.length, 0);
+  await assert.rejects(router.connect(slow, 0, 5), /timed out/);
   await sleep(50);
   assert.deepEqual([streams[0].closed, streams[0].freed], [true, true]);
   assert.equal(router.failure, null, 'a connect timeout does not condemn the router');

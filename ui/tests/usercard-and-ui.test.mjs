@@ -125,7 +125,7 @@ test('handset uses a compact product header and locally hosted artwork', async (
   }
   assert.match(index, /`i2phone-wasm`[^\n]*wasm-core/);
   assert.match(index, /`i2phone-forwarder`[^\n]*forwarder/);
-  assert.match(html, /<meta name="color-scheme" content="dark">/);
+  assert.match(html, /<meta name="color-scheme" content="dark light">/);
   assert.match(css, /--bg: #080808;/);
   assert.match(css, /--ink: #f4f4f4;/);
   assert.doesNotMatch(css, /prefers-color-scheme/);

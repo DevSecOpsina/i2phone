@@ -14,6 +14,9 @@ export const TRANSPORT_LOOPBACK = 'loopback fallback';
 const MAX_FRAME_BYTES = 16 * 1024;
 // A lane with more than this queued is behind: audio goes to the other lanes.
 const MAX_LANE_BACKLOG = 16384;
+const STALLED_WRITE_MS = 120;
+const PROBE_SPACING_MS = 750;
+const PROBE_TIMEOUT_MS = 10_000;
 const OPEN_ATTEMPTS = 3;
 const RETRY_BASE_MS = 250;
 const RETRY_MAX_MS = 30_000;
@@ -24,6 +27,10 @@ const INITIAL_AUTH_TIMEOUT_MS = 20_000;
 // A stream connect can take up to LANE_CONNECT_TIMEOUT_MS, so one retry fits.
 const OPEN_TIMEOUT_MS = 2 * LANE_CONNECT_TIMEOUT_MS;
 const BIAS = 132;
+
+function writeStalled(slot, now) {
+  return slot.backlog > 0 && slot.lastWriteProgress !== null && now - slot.lastWriteProgress >= STALLED_WRITE_MS;
+}
 
 // wasm-bindgen reports Rust errors as plain strings.
 function engineCall(run) {
@@ -107,12 +114,19 @@ export class LiveTransport {
     this.retryTimers = new Set();
     this.authenticated = new Set();
     this.acceptingAudio = false;
+    this.nextProbeAt = 0;
+    this.probeLane = 0;
+    this.mirrorCursor = 0;
     this.established = false;
     this.closed = false;
   }
 
   setAcceptingAudio(enabled) {
     this.acceptingAudio = Boolean(enabled);
+    if (!enabled) {
+      this.nextProbeAt = 0;
+      for (const slot of this.lanes) if (slot) slot.probe = null;
+    }
   }
 
   get sessionId() {
@@ -163,7 +177,10 @@ export class LiveTransport {
   // explicit rejection by the gateway is final.
   openLane(laneId, attempt, fail, established) {
     if (this.closed) return;
-    const slot = { lane: null, reader: new FrameReader(), backlog: 0, closed: false, lost: null, deadline: null };
+    const slot = {
+      lane: null, reader: new FrameReader(), backlog: 0, lastWriteProgress: null, rttMs: null, probe: null,
+      closed: false, lost: null, deadline: null,
+    };
     this.lanes[laneId] = slot;
     let sentAt = 0;
     const current = () => !this.closed && this.lanes[laneId] === slot;
@@ -195,7 +212,7 @@ export class LiveTransport {
       try {
         for (const frame of slot.reader.push(bytes)) {
           if (!this.authenticated.has(laneId)) {
-            this.acceptAuth(laneId, frame, Date.now() - sentAt);
+            this.acceptAuth(laneId, frame, performance.now() - sentAt);
             if (slot.deadline) clearTimeout(slot.deadline);
             slot.deadline = null;
             if (this.established) this.onLaneRestored(laneId);
@@ -239,7 +256,7 @@ export class LiveTransport {
       }
       slot.lane = lane;
       try {
-        sentAt = Date.now();
+        sentAt = performance.now();
         if (!this.established) {
           slot.deadline = setTimeout(() => lost('lane authentication timed out'), this.initialAuthTimeoutMs);
         }
@@ -273,7 +290,8 @@ export class LiveTransport {
     }
     if (reply.type !== 'AUTH_OK') throw new Error(`gateway rejected lane ${laneId}: ${reply.reason ?? reply.type}`);
     engineCall(() => this.engine.accept_auth_ok(laneId, frame));
-    engineCall(() => this.engine.set_lane_rtt(laneId, Math.max(0, rttMs)));
+    this.lanes[laneId].rttMs = Math.max(0, Math.round(rttMs));
+    engineCall(() => this.engine.set_lane_rtt(laneId, this.lanes[laneId].rttMs));
     this.authenticated.add(laneId);
     if (!this.established) this.onProgress(this.authenticated.size, LANE_COUNT);
   }
@@ -287,8 +305,14 @@ export class LiveTransport {
       return null;
     }
     if (message?.type === 'PONG') {
-      if (typeof message.ts === 'number' && Number.isFinite(message.ts) && this.engine) {
-        engineCall(() => this.engine.set_lane_rtt(laneId, Math.max(0, Date.now() - message.ts)));
+      const slot = this.lanes[laneId];
+      if (slot?.probe && message.nonce === slot.probe.nonce) {
+        const elapsed = performance.now() - slot.probe.sentAt;
+        slot.probe = null;
+        if (elapsed <= PROBE_TIMEOUT_MS) {
+          slot.rttMs = Math.round(slot.rttMs * 0.5 + elapsed * 0.5);
+          engineCall(() => this.engine.set_lane_rtt(laneId, slot.rttMs));
+        }
       }
       return null;
     }
@@ -341,9 +365,11 @@ export class LiveTransport {
   write(laneId, slot, frame) {
     if (!slot?.lane || slot.closed) throw new Error(`lane ${laneId} is not connected`);
     const size = frame.length;
+    if (slot.backlog === 0) slot.lastWriteProgress = performance.now();
     slot.backlog += size;
     const settled = () => {
       slot.backlog -= size;
+      slot.lastWriteProgress = slot.backlog > 0 ? performance.now() : null;
     };
     let pending;
     try {
@@ -367,7 +393,7 @@ export class LiveTransport {
   }
 
   invite(callId, targetNumber, verifiedCallerId) {
-    this.acceptingAudio = false;
+    this.setAcceptingAudio(false);
     this.send(0, engineCall(() => this.engine.invite(callId, targetNumber, verifiedCallerId)));
   }
 
@@ -376,7 +402,7 @@ export class LiveTransport {
   }
 
   bye(callId) {
-    this.acceptingAudio = false;
+    this.setAcceptingAudio(false);
     this.send(0, engineCall(() => this.engine.bye(callId)));
   }
 
@@ -395,9 +421,46 @@ export class LiveTransport {
     return lanes.sort((a, b) => a - b);
   }
 
-  // Stripes one 20 ms G.711 mu-law frame onto the next writable lane and, with
-  // redundant lanes, mirrors it half the writable pool away. Returns null and
-  // consumes no sequence number when no lane can take the frame.
+  // Rotate one probe at a time during microphone transmission. No idle timer.
+  probeNextLane(writable, now) {
+    if (!this.acceptingAudio || !this.redundantLanes) return;
+    if (this.nextProbeAt === 0) this.nextProbeAt = now + PROBE_SPACING_MS;
+    if (now < this.nextProbeAt) return;
+    this.nextProbeAt = now + PROBE_SPACING_MS;
+    const id = writable.find((lane) => lane >= this.probeLane) ?? writable[0];
+    this.probeLane = (id + 1) % LANE_COUNT;
+    const slot = this.lanes[id];
+    if (writeStalled(slot, now) || (slot.probe && now - slot.probe.sentAt < PROBE_TIMEOUT_MS)) return;
+    const nonce = globalThis.crypto.getRandomValues(new Uint32Array(2)).join('-');
+    slot.probe = { nonce, sentAt: now };
+    try {
+      this.send(id, buildControlFrame({ type: 'PING', nonce }));
+    } catch (error) {
+      slot.probe = null;
+      slot.lost?.(error?.message || 'lane stream closed');
+    }
+  }
+
+  mirrorLane(primary, writable, now) {
+    const usual = writable[(writable.indexOf(primary) + Math.floor(writable.length / 2)) % writable.length];
+    const usualSlot = this.lanes[usual];
+    const healthy = writable.filter((id) => id !== primary && !writeStalled(this.lanes[id], now));
+    if (!healthy.length) return usual;
+    const measured = healthy.filter((id) => this.lanes[id].rttMs !== null);
+    const fastest = Math.min(...measured.map((id) => this.lanes[id].rttMs));
+    // Small timing differences during authentication are common across equivalent paths.
+    const clearlySlow = usualSlot.rttMs !== null && usualSlot.rttMs > fastest + Math.max(60, fastest / 2);
+    if (!writeStalled(usualSlot, now) && !clearlySlow) return usual;
+    const fast = measured.length
+      ? measured.filter((id) => this.lanes[id].rttMs <= fastest + Math.max(20, fastest / 4))
+      : healthy;
+    const chosen = fast.find((id) => id >= this.mirrorCursor) ?? fast[0];
+    this.mirrorCursor = (chosen + 1) % LANE_COUNT;
+    return chosen;
+  }
+
+  // Keep every writable lane in the primary rotation. Give the redundant copy
+  // a timely path when its usual lane is measurably slower or stalled.
   sendAudio(muLawPayload) {
     const payload = new Uint8Array(muLawPayload);
     if (payload.length !== FRAME_SAMPLES) return null;
@@ -406,6 +469,7 @@ export class LiveTransport {
       this.engine.skip_audio_frame();
       return null;
     }
+    const now = performance.now();
     let mask = 0;
     for (const laneId of writable) mask |= 1 << laneId;
     const samples = new Float32Array(FRAME_SAMPLES);
@@ -416,11 +480,12 @@ export class LiveTransport {
     this.send(laneId, frame);
     let secondaryLane = null;
     if (this.redundantLanes && writable.length >= 2) {
-      secondaryLane = writable[(writable.indexOf(laneId) + Math.floor(writable.length / 2)) % writable.length];
+      secondaryLane = this.mirrorLane(laneId, writable, now);
       const copy = frame.slice();
       copy[5] = secondaryLane;
       this.send(secondaryLane, copy);
     }
+    this.probeNextLane(writable, now);
     return { laneId, secondaryLane, seq: readU32be(frame, 6), frame };
   }
 

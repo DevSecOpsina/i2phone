@@ -19,6 +19,7 @@
     "index.html",
     "styles.css",
     "handset.css",
+    "theme.js",
     "app.js",
     "handset-view.js",
     "handset-audio.js",

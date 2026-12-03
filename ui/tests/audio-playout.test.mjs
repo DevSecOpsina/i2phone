@@ -26,6 +26,26 @@ function render(node, length = 128) {
   return output;
 }
 
+test('start and clear prime on two on-time packets; underflow restores the extra frame', () => {
+  const node = new Processor({});
+  const first = pcm(.25), second = pcm(.5);
+  for (let round = 0; round < 2; round++) {
+    deliver(node, [first]);
+    assert.ok(render(node, 160).every(sample => sample === 0));
+    deliver(node, [second]);
+    assert.deepEqual(render(node, 320), Float32Array.from([...first, ...second]));
+    assert.equal(render(node, 1)[0], 0);
+    deliver(node, [first, second]);
+    assert.ok(render(node, 160).every(sample => sample === 0));
+    deliver(node, [second]);
+    assert.deepEqual(render(node, 160), first);
+    node.port.onmessage({ data: { type: 'clear' } });
+  }
+  deliver(node, [first]);
+  assert.ok(render(node, 320).every(sample => sample === 0));
+  assert.deepEqual(render(node, 160), first, 'a single initial packet starts after 40 ms');
+});
+
 test('bursty startup plays every PCM sample continuously from the first audible quantum', () => {
   const node = new Processor({});
   const arrivals = new Map([[0, 1], [2, 1], [3, 2], [6, 3], [9, 2]]);

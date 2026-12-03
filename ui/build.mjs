@@ -24,6 +24,7 @@ const ROOT_FILES = [
   'index.html',
   'styles.css',
   'handset.css',
+  'theme.js',
   'app.js',
   'handset-view.js',
   'handset-audio.js',
@@ -213,11 +214,16 @@ self.addEventListener('fetch', (event) => {
 
 export async function build() {
   let publicConfig = null;
-  let autoDirect = false;
+  const autoDirect = process.env.I2PHONE_AUTO_DIRECT === '1';
+  if (autoDirect && !process.env.I2PHONE_PUBLIC_BOOTSTRAP_JSON) {
+    throw new Error('The public handset requires a public I2P bootstrap configuration');
+  }
   if (process.env.I2PHONE_PUBLIC_BOOTSTRAP_JSON) {
     const config = JSON.parse(process.env.I2PHONE_PUBLIC_BOOTSTRAP_JSON);
-    autoDirect = process.env.I2PHONE_AUTO_DIRECT === '1' && config?.transport === 'raw';
     if (autoDirect) {
+      if (config?.transport !== 'raw' || Object.hasOwn(config, 'forwarder_url')) {
+        throw new Error('The public handset requires independent public peers');
+      }
       validatePublicBootstrap(config);
       config.transport = 'ygg';
     }

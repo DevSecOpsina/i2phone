@@ -28,6 +28,8 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 // Router failures after which the whole router must be started again.
 const ROUTER_FATAL = /router stopped|network closed|profile locked/i;
 
+const PHONE_DESTINATION = /^[a-z2-7]{52}\.b32\.i2p$/;
+
 export class RouterConfigError extends Error {
   constructor(message) {
     super(message);
@@ -63,7 +65,7 @@ export function routerConfigFromCard(card) {
     throw new RouterConfigError('card snapshot_url requires HTTPS or loopback HTTP');
   }
   if (!SNAPSHOT_SHA256.test(card.snapshotSha256)) throw new RouterConfigError('card snapshot_sha256 must be 64 hex digits');
-  if (!/^[a-z2-7]{52}\.b32\.i2p$/.test(card.serverB32)) throw new RouterConfigError('card server_b32 is not a .b32.i2p address');
+  if (!PHONE_DESTINATION.test(card.serverB32)) throw new RouterConfigError('card server_b32 is not a .b32.i2p address');
   const config = { snapshot_url: card.snapshotUrl, snapshot_sha256: card.snapshotSha256.toLowerCase() };
   if (!card.forwarderUrl) return { ...config, transport: 'raw' };
 
@@ -296,6 +298,7 @@ export class BrowserI2PRouter {
   // One Streaming lane to address:port. A rejected or late connect holds no stream.
   async connect(address, port = STREAM_PORT, timeoutMs = LANE_CONNECT_TIMEOUT_MS) {
     if (this.closed) throw new Error('network closed');
+    if (typeof address !== 'string' || !PHONE_DESTINATION.test(address)) throw new RouterConfigError('Phone streams require an I2P destination');
     let stream;
     try {
       stream = await withTimeout(

@@ -376,6 +376,12 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
   await tick();
   assert.deepEqual(of('call-progress').map((entry) => entry.payload.state), ['ringing', 'answered']);
 
+  // This case exercises sixteen equally fast paths, independently of the time
+  // spent verifying their AUTH signatures on the test runner's CPU.
+  for (const [id, slot] of state.live.lanes.entries()) {
+    slot.rttMs = 40;
+    state.live.engine.set_lane_rtt(id, 40);
+  }
   const payload = new Uint8Array(160).fill(0x9c);
   for (let seq = 0; seq < 48; seq += 1) processMessage(state, { type: 'audio', payload }, emit);
   await tick();
@@ -593,6 +599,79 @@ test('payload normalization honors typed array offsets and resolves blobs', asyn
   assert.throws(() => payloadBytes('text frame'), /non-binary/);
 });
 
+test('slow lanes 2 and 10 keep carrying primary audio while fast mirrors reduce first-copy p95', async (t) => {
+  const call = await liveCall(t, { echo: false }, '9');
+  if (!call) return;
+  const live = call.state.live;
+  // This profile supplies fixed path RTTs. The mock's local echo has no network delay.
+  live.nextProbeAt = Infinity;
+  const delay = live.lanes.map((_, id) => [2, 10].includes(id) ? 300 : 20);
+  const payload = new Uint8Array(160).fill(0xff);
+  const p95 = (times) => times.sort((a, b) => a - b)[Math.ceil(times.length * 0.95) - 1];
+  async function simulate(rtts) {
+    const first = [];
+    const mirrors = new Set();
+    for (const [id, slot] of live.lanes.entries()) slot.rttMs = rtts[id];
+    for (let i = 0; i < 160; i += 1) {
+      const { laneId, secondaryLane } = live.sendAudio(payload);
+      assert.equal(laneId, i % 16);
+      assert.notEqual(secondaryLane, laneId);
+      first.push(Math.min(delay[laneId], delay[secondaryLane]));
+      if (delay[laneId] === 300) mirrors.add(secondaryLane);
+      await tick();
+    }
+    return { p95: p95(first), mirrors };
+  }
+  // The same fixed one-way delivery profile is used for both actual wire schedules.
+  // Unknown paths preserve the original mirror halfway round the pool.
+  const baseline = await simulate(Array(16).fill(null));
+  const adaptive = await simulate(delay.map((oneWay) => 2 * oneWay));
+  assert.equal(baseline.p95, 300);
+  assert.equal(adaptive.p95, 20);
+  assert.ok(adaptive.mirrors.size >= 8, 'healthy mirrors share the extra copies');
+
+  for (const slot of live.lanes) slot.rttMs = 40;
+  live.lanes[10].backlog = 175;
+  live.lanes[10].lastWriteProgress = performance.now() - 130;
+  assert.notEqual(live.mirrorLane(2, live.writableLanes(), performance.now()), 10);
+  live.lanes[10].backlog = 0;
+  assert.equal(live.mirrorLane(2, live.writableLanes(), performance.now()), 10);
+});
+
+test('live media probes one lane at a time and only accepts its pending nonce', async (t) => {
+  const call = await liveCall(t, { echo: false }, '8');
+  if (!call) return;
+  const { live } = call.state;
+  const writable = live.writableLanes();
+  const now = performance.now();
+  // Capture the probe without delivering an automatic mock PONG.
+  const sent = [];
+  live.send = (id, frame) => sent.push([id, parseControlFrame(frame)]);
+  live.nextProbeAt = now;
+  live.probeNextLane(writable, now);
+  live.probeNextLane(writable, now);
+  assert.equal(sent.length, 1);
+  const [id, ping] = sent[0];
+  assert.equal(ping.type, 'PING');
+  const reply = (lane, nonce) => live.control(lane, frame('\x01', { type: 'PONG', nonce }));
+  live.lanes[id].rttMs = 800;
+  reply(id, 'unrequested');
+  reply((id + 1) % 16, ping.nonce);
+  assert.equal(live.lanes[id].rttMs, 800);
+  reply(id, ping.nonce);
+  const measured = live.lanes[id].rttMs;
+  assert.ok(measured < 800);
+  reply(id, ping.nonce);
+  assert.equal(live.lanes[id].rttMs, measured);
+  live.probeNextLane(writable, now + 800);
+  assert.equal(sent.length, 2);
+  assert.notEqual(sent[1][0], id);
+  live.setAcceptingAudio(false);
+  live.probeNextLane(writable, now + 1600);
+  assert.equal(sent.length, 2);
+  assert.ok(live.lanes.every((slot) => !slot.probe));
+});
+
 test('audio is encoded only for writable lanes and mirrored half the writable pool away', async (t) => {
   const call = await liveCall(t, { echo: false }, 'f');
   if (!call) return;
@@ -602,7 +681,10 @@ test('audio is encoded only for writable lanes and mirrored half the writable po
   const sockets = state.live.lanes;
 
   // Every lane is backed up: nothing is encoded and no sequence number is used.
-  for (const socket of sockets) socket.backlog = 16385;
+  for (const socket of sockets) {
+    socket.rttMs = 40;
+    socket.backlog = 16385;
+  }
   for (let i = 0; i < 3; i += 1) processMessage(state, { type: 'audio', payload }, emit);
   assert.equal(gateway.audio.length, 0);
   assert.equal(laneTelemetry(state).totalFrames, 0);
@@ -1031,6 +1113,23 @@ test('trailing audio from a retired call never poisons the jitter sequence of th
   gateway.deliver(2, audioWire(2, 2, 0x93));
   await until(() => playedFrames().length >= beforeCount + 3, 'second call audio plays from seq 0');
   assert.deepEqual(playedFrames().slice(beforeCount).map((s) => s[0]), [0x91, 0x92, 0x93].map(muLawToFloat));
+});
+
+test('contiguous voice reaches the speaker on arrival and recovered bursts stay paced', async t => {
+  const call = await liveCall(t, { echo: false }, '9');
+  if (!call) return;
+  const { state, playedFrames } = call;
+  // Use the authenticated stream receive handler in a single worker turn.
+  const receive = seq => state.live.receive(seq % 16, audioWire(seq % 16, seq, 0x90));
+  receive(0);
+  assert.equal(playedFrames().length, 1);
+  receive(2);
+  assert.equal(playedFrames().length, 1);
+  receive(1);
+  assert.equal(playedFrames().length, 3);
+  for (let seq = 3; seq < 12; seq++) receive(seq);
+  assert.equal(playedFrames().length, 4);
+  await until(() => playedFrames().length === 12, 'paced catch-up');
 });
 
 test('free SMS travels on the registered control lane and reports a provider refusal', async (t) => {

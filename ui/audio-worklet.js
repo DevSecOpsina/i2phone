@@ -7,10 +7,10 @@ const TARGET_RATE = 8000;
 const FRAME_SAMPLES = 160;
 // 640 ms of playback: room for the burst released when a stalled lane recovers.
 const PLAYBACK_FRAMES = 32;
-// Keep two frames in reserve when the first of three starts playing.
-const PREBUFFER_FRAMES = 3;
-// A short talkspurt can end before it fills the prebuffer.
-const MAX_PREBUFFER_WAIT = PREBUFFER_FRAMES * FRAME_SAMPLES;
+const STARTUP_FRAMES = 2;
+const RECOVERY_FRAMES = 3;
+// A second packet more than half a frame late warrants another frame in reserve.
+const LATE_SECOND_PACKET = FRAME_SAMPLES + FRAME_SAMPLES / 2;
 
 function linearToMuLaw(sample) {
   let value = Math.max(-32768, Math.min(32767, Math.round(sample * 32767)));
@@ -74,7 +74,7 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
     // 128-sample render quantum.
     this.playback = [];
     this.playbackOffset = 0;
-    this.priming = true;
+    this.primingFrames = STARTUP_FRAMES;
     this.waitedSamples = 0;
     this.droppedFrames = 0;
     this.port.onmessage = (event) => {
@@ -83,7 +83,7 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
       if (message?.type === 'clear') {
         this.playback = [];
         this.playbackOffset = 0;
-        this.priming = true;
+        this.primingFrames = STARTUP_FRAMES;
         this.waitedSamples = 0;
         this.playPhase = 1;
         this.prevSample = 0;
@@ -104,6 +104,9 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
       for (let i = 0; i < frame.length; i += 1) samples[i] = muLawToLinear(frame[i]);
     }
     if (samples.length === 0) return;
+    if (this.primingFrames === STARTUP_FRAMES && this.playback.length === 1 && this.waitedSamples > LATE_SECOND_PACKET) {
+      this.primingFrames = RECOVERY_FRAMES;
+    }
     if (this.playback.length === PLAYBACK_FRAMES) {
       // Overflow drops the whole oldest frame, never a slice of one.
       this.playback.shift();
@@ -137,16 +140,17 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
   nextPlaybackSample() {
     const current = this.playback[0];
     if (current === undefined) {
-      this.priming = true;
+      if (!this.primingFrames) this.primingFrames = RECOVERY_FRAMES;
       this.waitedSamples = 0;
       return 0;
     }
-    if (this.priming) {
-      if (this.playback.length < PREBUFFER_FRAMES && this.waitedSamples < MAX_PREBUFFER_WAIT) {
+    if (this.primingFrames) {
+      // A short talkspurt can end before it fills the prebuffer.
+      if (this.playback.length < this.primingFrames && this.waitedSamples < this.primingFrames * FRAME_SAMPLES) {
         this.waitedSamples += 1;
         return 0;
       }
-      this.priming = false;
+      this.primingFrames = 0;
     }
     const sample = current[this.playbackOffset];
     this.playbackOffset += 1;

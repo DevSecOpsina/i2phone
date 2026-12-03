@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#080808">
+  <script src="./theme.js"></script>
   <meta name="description" content="Open your i2phone card and make calls from your browser.">
   <title>i2phone - Local I2P Browser Softphone</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23080808'/%3E%3Cpath d='M16 50 24 14h8l-8 36zM28 50l8-36h8l-8 36zM40 50l8-36h8l-8 36z' fill='%23e47719'/%3E%3C/svg%3E">
@@ -18,6 +19,10 @@
     <div class="header-inner">
       <div class="brand-mark" aria-hidden="true"></div>
       <h1>i2phone</h1>
+      <button type="button" id="theme-toggle" class="theme-toggle" role="switch" aria-checked="false" aria-label="Day theme" title="Switch to day theme">
+        <svg class="icon-sun" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.1A8.7 8.7 0 0 1 9.9 3.5a8.7 8.7 0 1 0 10.6 10.6Z"/></svg>
+      </button>
     </div>
   </header>
   <main id="main" class="page-shell">
@@ -187,7 +192,7 @@
                   <button type="button" id="call-button" class="button button-call" aria-label="Call" title="Call"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h4l2 5-3 2a15 15 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2C10 20 4 14 3 5a2 2 0 0 1 2-2Z"/></svg><span>Dial</span></button>
                   <button type="button" id="hangup-button" class="button button-hangup" disabled aria-label="Hang Up" title="Hang Up"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12q9-9 18 0v4l-5-1v-3a11 11 0 0 0-8 0v3l-5 1Z"/></svg></button>
                   <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false" aria-label="Mute" title="Mute"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4m-4 0h8"/><path class="mute-slash" d="m3 3 18 18"/></svg></button>
-                  <button type="button" id="record-button" class="button button-secondary" aria-pressed="false" aria-label="Record call" title="Record call" disabled><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="12" cy="12" r="6"/></svg></button>
+                  <button type="button" id="record-button" class="button button-secondary" aria-pressed="false" aria-label="Record call" title="Record call" disabled><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="12" cy="12" r="6"/></svg><span aria-hidden="true">Rec</span></button>
                 </div>
               </div>
             </div>

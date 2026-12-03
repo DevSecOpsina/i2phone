@@ -62,6 +62,7 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     earlyMedia: false,
     answered: false,
     playoutTimer: null,
+    playoutBudget: 0,
     reconnectTimer: null,
     reconnectAttempt: 0,
     connectGeneration: 0,
@@ -145,11 +146,12 @@ function stopLiveMedia(state) {
   state.playoutTimer = null;
 }
 
-// Paced hand-off to the audio thread. The engine jitter buffer must also be
-// polled when no frame arrives, so that holes expire.
+// Hand contiguous speech to the speaker on arrival. Share a burst allowance
+// with the timer so a recovered lane cannot flood the speaker queue.
 function playLiveAudio(state, emit) {
-  if (!state.live || !state.playoutTimer) return;
-  const frames = state.live.drainAudio(PLAYOUT_FRAMES_PER_TICK);
+  if (!state.live || !state.playoutTimer || state.playoutBudget === 0) return;
+  const frames = state.live.drainAudio(state.playoutBudget);
+  state.playoutBudget -= frames.length;
   if (frames.length > 0) emit('playback', { frames });
 }
 
@@ -158,7 +160,11 @@ function playLiveAudio(state, emit) {
 function startPlayout(state, emit) {
   state.live?.setAcceptingAudio(true);
   if (state.playoutTimer) return;
-  state.playoutTimer = setInterval(() => playLiveAudio(state, emit), PLAYOUT_TICK_MS);
+  state.playoutBudget = PLAYOUT_FRAMES_PER_TICK;
+  state.playoutTimer = setInterval(() => {
+    state.playoutBudget = PLAYOUT_FRAMES_PER_TICK;
+    playLiveAudio(state, emit);
+  }, PLAYOUT_TICK_MS);
   state.playoutTimer.unref?.();
 }
 
@@ -395,7 +401,7 @@ export async function connectLive(state, emit, message = {}) {
       openAttempts: state.deps.openAttempts,
       retryBaseMs: state.deps.retryBaseMs,
       onControl: (control) => current() && handleGatewayControl(state, emit, control),
-      onAudio: () => {},
+      onAudio: () => current() && playLiveAudio(state, emit),
       onProgress: (ready, total) => current() && emit('transport', {
         mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', phase: 'lines', ready, total,
       }),

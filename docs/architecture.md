@@ -86,7 +86,7 @@ Insert your virtual phone card (`usercard.txt`) or enter card code. A card conta
 
 After a successful file import or paste, **Card accepted** appears with a checkmark and slides up to reveal the handset. Connection setup starts immediately. Restoring a saved card or enabling reduced motion skips the animation.
 
-The light handset stacks the number field, expanded Caller ID selector, keypad and call controls on small screens. Wider screens place the keypad beside the number field. During I2P setup the controls fade to grey while the progress strip shows the current operation and percentage. Opening **Connection details** expands the handset to show the router, tunnel settings, 16 lanes and jitter counters.
+The header switches between day and night themes and remembers the choice on this device. The handset stacks the number field, expanded Caller ID selector, keypad and call controls on small screens. Wider screens place the keypad beside the number field. During I2P setup the controls fade to grey while the progress strip shows the current operation and percentage. Opening **Connection details** expands the handset to show the router, tunnel settings, 16 lanes and jitter counters.
 
 After a card opens, browsers that offer web app installation show **Install web app** in the handset toolbar. Chromium uses its native install prompt when available. On iOS the button explains how to add the handset to the Home Screen from the Share menu.
 
@@ -114,7 +114,7 @@ Every outbound `INVITE` includes the exact field value as `verified_caller_id`:
 
 ## 16-lane parallel I2P streaming
 
-A lane is one I2P Streaming connection from the browser router to the card's `server_b32`, destination port `0` (the gateway's server tunnel has `inport = 0`). The 16 lanes are 16 application streams over one router. They are not 16 tunnels: the router builds and sizes its own tunnel pool, and the card's `i2p_*` fields only describe the gateway's server tunnel (16 in, 16 out, 1 hop, window 256). Each session opens lanes `0..15` with an Ed25519-signed `AUTH` frame. Control messages use lane 0; audio frames are binary frames containing the lane id, sequence number, timestamp, codec id, and a 160-byte μ-law payload. Sequence `n` is striped to lane `n % 16` and, with `redundant_lanes`, mirrored on the lane half the pool away; the receiver reorders frames inside a 450 ms jitter window and plays each sequence once. The matrix in the console shows each lane's state, packet counter, byte counter, RTT, and jitter-buffer occupancy.
+A lane is one I2P Streaming connection from the browser router to the card's `server_b32`, destination port `0` (the gateway's server tunnel has `inport = 0`). The 16 lanes are 16 application streams over one router. They are not 16 tunnels: the router builds and sizes its own tunnel pool, and the card's `i2p_*` fields only describe the gateway's server tunnel (16 in, 16 out, 1 hop, window 256). Each session opens lanes `0..15` with an Ed25519-signed `AUTH` frame. Control messages use lane 0; audio frames are binary frames containing the lane id, sequence number, timestamp, codec id, and a 160-byte μ-law payload. Primary frames rotate over writable lanes. With redundancy enabled, the browser sends a second copy over another lane. The receiver plays each sequence once and waits up to 450 ms for a missing frame. The matrix in the console shows each lane's state, packet counter, byte counter, RTT, and jitter-buffer occupancy.
 
 ## Onboarding flow
 
@@ -147,7 +147,7 @@ The browser gate in `ui/call-controller.js` refuses to build an `INVITE` when **
 - A 20 ms frame contains 160 payload bytes.
 - Outbound sequence numbers increase from zero; lane assignment is `seq % active_lanes`.
 - The receiver reorders frames by sequence number inside a 450 ms window (64 frames in the browser, 128 at the gateway) before feeding the AudioWorklet playback ring, which holds 32 frames and drops whole oldest frames on overflow.
-- Live calls negotiate `redundant_lanes`: every frame is also sent on the writable lane half the pool away, so one stalled lane does not create a hole. A frame is encoded only when a lane is open and has at most 16 KiB queued.
+- Live calls negotiate `redundant_lanes`. The usual mirror is halfway around the writable pool. If that lane stalls or its measured RTT is substantially higher, the browser rotates the copy across faster available lanes. A frame is encoded only when a lane is open and has at most 16 KiB queued.
 
 ## 16-lane telemetry
 
@@ -155,7 +155,7 @@ The worker keeps one statistics record per lane:
 
 - `frames` and `bytes` striped through the lane.
 - `lastSeq`, the most recently assigned sequence number.
-- `rttMs`, the `AUTH` to `AUTH_OK` round trip of the lane in live mode, or simulated loopback timing.
+- `rttMs`, the initial authentication round trip updated by staggered probes during microphone transmission, or simulated loopback timing.
 - `jitterFill`, the occupancy of the reorder buffer (450 ms and 64 frames in live mode, 150 ms in the loopback preview).
 - In live mode the jitter line reports the engine counters unchanged: `reordered` (recovered out-of-order arrivals), `lost` (holes that playout skipped), and `dropped` (stale, conflicting, or overflowing frames). Redundant copies count as none of these.
 - `state`, one of `idle`, `healthy`, `busy`, or `degraded`.
@@ -166,7 +166,7 @@ The console renders these values in a 16-cell matrix. Under **connection details
 
 Before an outgoing call, the handset asks whether to mask the microphone. Remembering either choice stores a device-local preference. Audio settings can restore the prompt. Masked calls use a separate Rust/WebAssembly eight-band noise vocoder on the AudioWorklet thread at 8 kHz. The microphone feeds the outgoing encoder and the local recording through that processor. Speaker playback stays independent. A failed mask initialization blocks the call before microphone capture. Rhythm, vocabulary and accent can still identify a speaker.
 
-The browser opens its AudioContext at the device rate. The audio worklet converts microphone input to 8 kHz and emits one 160-sample G.711 audio frame every 20 ms. Live playout takes ordered PCM frames from the engine. On startup or after the speaker queue runs dry, the worklet collects three frames before resuming. A partial batch waits up to 60 ms for the rest. The worklet resamples the audio for the speaker and keeps up to 32 frames to absorb bursts. Ringback audio from the network and answered calls share this queue.
+The browser opens its AudioContext at the device rate. The audio worklet converts microphone input to 8 kHz and emits one 160-sample G.711 audio frame every 20 ms. Live playout takes ordered PCM frames from the engine. The worker sends contiguous frames to the speaker on arrival and releases bursts in batches of up to four frames per 20 ms. With regular arrivals, the worklet starts playback after two frames. It uses three after an underrun or an irregular start, and releases a partial batch after 40 to 60 ms. The worklet resamples the audio for the speaker and keeps up to 32 frames to absorb bursts. Ringback audio from the network and answered calls share this queue.
 
 ## Transport and offline preview
 

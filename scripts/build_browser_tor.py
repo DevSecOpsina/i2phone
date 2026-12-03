@@ -105,14 +105,15 @@ def validate_lock(source, upstream):
 
 def build_go(temp, archive, stage):
     src = temp / "go"
-    encap = src / "encapsulation"
-    encap.mkdir(parents=True)
+    shutil.copytree(SOURCE / "encapsulation", src / "encapsulation")
     for name in ["bridge.go", "go.mod", "go.sum"]:
         shutil.copyfile(SOURCE / name, src / name)
     with ZipFile(archive) as zipfile:
         base = f"{SNOWFLAKE}@{VERSION}/"
-        (encap / "encapsulation.go").write_bytes(zipfile.read(base + "common/encapsulation/encapsulation.go"))
-        (stage / "licenses/Snowflake-LICENSE").write_bytes(zipfile.read(base + "LICENSE"))
+        for name, upstream in [("encapsulation.go", "common/encapsulation/encapsulation.go"), ("LICENSE", "LICENSE")]:
+            if (src / "encapsulation" / name).read_bytes() != zipfile.read(base + upstream):
+                raise ValueError(f"vendored Snowflake {name} differs from the pinned archive")
+    shutil.copyfile(src / "encapsulation/LICENSE", stage / "licenses/Snowflake-LICENSE")
     env = dict(os.environ, GOWORK="off", GOTOOLCHAIN="local", GOOS="js", GOARCH="wasm", CGO_ENABLED="0")
     go_env = json.loads(output("go", "env", "-json", "GOROOT", "GOVERSION", cwd=src, env=env))
     if go_env["GOVERSION"] != "go1.26.8":

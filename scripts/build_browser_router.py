@@ -6,6 +6,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = "https://github.com/gluckdev/gipny-i2p.git"
 REVISION = "fafd5b9bcdfb0e3005752d975a786ad32e847be5"
+ROUTER_PATCHES = ("ygg-transport.patch", "phone-pool.patch", "phone-routing.patch", "sam-streams.patch")
 
 
 def main():
@@ -24,7 +25,7 @@ def main():
         # Emissary ClientIdentity and BrowserNetwork types are already imported.
         with (router / "src/network.rs").open("a") as network:
             network.write("\n" + (ROOT / "scripts/router/phone-network.rs").read_text())
-        for patch in ["ygg-transport.patch", "phone-pool.patch", "phone-routing.patch"]:
+        for patch in ROUTER_PATCHES:
             subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-i",
                             str(ROOT / "scripts/router" / patch)], cwd=router, check=True)
         subprocess.run(["wasm-pack", "build", "--target", "web", "--release",

@@ -23,10 +23,10 @@ export function connectionProgress(bar, label, value, routerOnly = false) {
       text = 'Phone engine did not respond · Reload to retry';
     } else if (phase === 'engine-error') {
       text = 'Phone engine failed to start · Reload to retry';
-    } else if (phase === 'start') {
+    } else if (phase === 'start' || phase === 'gateway-fallback') {
       completed.clear();
       lanes = 0;
-      text = 'Starting phone engine';
+      text = phase === 'gateway-fallback' ? 'Gateway streams unavailable · Trying Tor' : 'Starting phone engine';
     } else if (phase === 'router-module') {
       text = 'Loading I2P router';
     } else if (phase === 'bootstrap') {

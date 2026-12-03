@@ -1,0 +1,297 @@
+--- a/upstream/emissary/emissary-core/src/sam/protocol/streaming/mod.rs
++++ b/upstream/emissary/emissary-core/src/sam/protocol/streaming/mod.rs
+@@ -58,6 +58,9 @@
+
+ pub use listener::ListenerKind;
+
++#[cfg(test)]
++pub(crate) use packet::PacketBuilder as TestPacketBuilder;
++
+ #[cfg(not(feature = "fuzz"))]
+ use packet::Packet;
+ #[cfg(feature = "fuzz")]
+@@ -93,8 +96,8 @@
+     /// Inbound stream.
+     Inbound,
+
+-    /// Outbound stream.
+-    Outbound,
++    /// Outbound stream, identified by the locally chosen ID in its SYN.
++    Outbound(u32),
+ }
+
+ /// Events emitted by [`StreamManager`].
+@@ -116,6 +119,9 @@
+
+     /// Outbound stream rejected.
+     StreamRejected {
++        /// Locally chosen ID of the expired outbound handshake.
++        stream_id: u32,
++
+         /// ID of remote destination.
+         destination_id: DestinationId,
+     },
+@@ -608,13 +614,13 @@
+         // if socket kind is `Connect` this is an outbound stream
+         //
+         // accept/forward indicates an inbound stream
+-        match &socket {
+-            SocketKind::Connect { .. } =>
++        match &stream_kind {
++            StreamKind::Outbound { send_stream_id, .. } =>
+                 self.pending_events.push_back(StreamManagerEvent::StreamOpened {
+                     destination_id: destination_id.clone(),
+-                    direction: Direction::Outbound,
++                    direction: Direction::Outbound(*send_stream_id),
+                 }),
+-            SocketKind::Accept { .. } | SocketKind::Forwarded { .. } =>
++            StreamKind::Inbound { .. } | StreamKind::InboundPending { .. } =>
+                 self.pending_events.push_back(StreamManagerEvent::StreamOpened {
+                     destination_id: destination_id.clone(),
+                     direction: Direction::Inbound,
+@@ -1251,6 +1257,7 @@
+                         });
+
+                         return Poll::Ready(Some(StreamManagerEvent::StreamRejected {
++                            stream_id,
+                             destination_id,
+                         }));
+                     }
+@@ -2057,7 +2064,7 @@
+             .expect("no timeout")
+             .expect("to succeed")
+         {
+-            StreamManagerEvent::StreamRejected { destination_id } if destination_id == remote => {}
++            StreamManagerEvent::StreamRejected { destination_id, .. } if destination_id == remote => {}
+             _ => panic!("invalid event"),
+         }
+
+@@ -3195,7 +3202,7 @@
+             .expect("no timeout")
+             .expect("to succeed")
+         {
+-            StreamManagerEvent::StreamRejected { destination_id } if destination_id == remote => {}
++            StreamManagerEvent::StreamRejected { destination_id, .. } if destination_id == remote => {}
+             _ => panic!("invalid event"),
+         }
+
+--- a/upstream/emissary/emissary-core/src/sam/session.rs
++++ b/upstream/emissary/emissary-core/src/sam/session.rs
+@@ -372,6 +372,19 @@
+         }
+     }
+
++    /// A handshake completes independently of other requests to the same destination.
++    fn finish_outbound_handshake(&mut self, destination_id: &DestinationId, stream_id: u32) {
++        let Some(pending) = self.pending_outbound.get_mut(destination_id) else {
++            return;
++        };
++        pending.streams.retain(|state| {
++            !matches!(state, PendingSessionState::AwaitingSession { stream_id: pending_id } if *pending_id == stream_id)
++        });
++        if pending.streams.is_empty() && pending.datagrams.is_none() {
++            self.pending_outbound.remove(destination_id);
++        }
++    }
++
+     /// Handle `STREAM CONNECT`.
+     fn on_stream_connect(
+         &mut self,
+@@ -815,7 +828,7 @@
+                 R::spawn(async move {
+                     for mut socket in sockets {
+                         let _ = socket
+-                            .send_message_blocking(b"STREAM STATUS RESULT=CANT_REACH_PEER".to_vec())
++                            .send_message_blocking(b"STREAM STATUS RESULT=CANT_REACH_PEER\n".to_vec())
+                             .await;
+                     }
+                 });
+@@ -1288,13 +1301,13 @@
+                     direction,
+                 })) => match direction {
+                     Direction::Inbound => {}
+-                    Direction::Outbound => {
+-                        self.pending_outbound.remove(&destination_id);
++                    Direction::Outbound(stream_id) => {
++                        self.finish_outbound_handshake(&destination_id, stream_id);
+                     }
+                 },
+-                Poll::Ready(Some(StreamManagerEvent::StreamRejected { destination_id })) => {
++                Poll::Ready(Some(StreamManagerEvent::StreamRejected { destination_id, stream_id })) => {
+                     R::client_event("client_stream_syn_rejected", 1);
+-                    self.pending_outbound.remove(&destination_id);
++                    self.finish_outbound_handshake(&destination_id, stream_id);
+                     // A peer may have restarted on the same destination keys.
+                     // Query fresh leases instead of retrying its dead tunnels
+                     // until the old LeaseSet eventually expires.
+@@ -1535,6 +1548,170 @@
+         )
+     }
+
++    async fn loopback_socket() -> (Box<SamSocket<MockRuntime>>, net::TcpStream) {
++        let listener = net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let (driver, client) = tokio::join!(
++            MockTcpStream::connect(listener.local_addr().unwrap()),
++            listener.accept()
++        );
++        (Box::new(SamSocket::new(driver.unwrap())), client.unwrap().0)
++    }
++
++    async fn resolve_leases(
++        context: &mut TestSessionContext,
++        leases: LeaseSet2,
++        startup: &mut Vec<NetDbAction>,
++    ) {
++        // Startup actions own response channels needed by the live session.
++        while let Some(action) = context.netdb_rx.recv().await {
++            if let NetDbAction::QueryLeaseSet2 { tx, .. } = action {
++                assert!(tx.send(Ok(leases)).is_ok());
++                return;
++            } else {
++                startup.push(action);
++            }
++        }
++        panic!("no lease query");
++    }
++
++    async fn outbound_syn_id(session: &mut SamSession<MockRuntime>, peer: &DestinationId) -> u32 {
++        tokio::time::timeout(
++            Duration::from_secs(5),
++            core::future::poll_fn(|cx| {
++                assert!(Pin::new(&mut *session).poll(cx).is_pending());
++                let pending = session.pending_outbound.get(peer).and_then(|entry| {
++                    entry.streams.iter().find_map(|state| match state {
++                        PendingSessionState::AwaitingSession { stream_id } => Some(*stream_id),
++                        _ => None,
++                    })
++                });
++                pending.map_or(Poll::Pending, Poll::Ready)
++            }),
++        )
++        .await
++        .expect("SYN not created following lease lookup")
++    }
++
++    fn reply_to_syn(
++        session: &mut SamSession<MockRuntime>,
++        peer: &Destination,
++        key: &SigningPrivateKey,
++        id: u32,
++        remote_id: u32,
++    ) {
++        let packet = crate::sam::protocol::streaming::TestPacketBuilder::new(remote_id)
++            .with_send_stream_id(id)
++            .with_synchronize()
++            .with_from_included(peer)
++            .with_signature()
++            .build_and_sign(key);
++        session
++            .stream_manager
++            .on_packet(I2cpPayload {
++                src_port: 0,
++                dst_port: 0,
++                protocol: Protocol::Streaming,
++                payload: packet.to_vec(),
++            })
++            .unwrap();
++    }
++
++    async fn sam_status(session: &mut SamSession<MockRuntime>, client: net::TcpStream) -> String {
++        let mut response = String::new();
++        let mut reader = BufReader::new(client);
++        tokio::select! {
++            _ = &mut *session => panic!("SAM session closed"),
++            result = reader.read_line(&mut response) => { result.unwrap(); },
++            _ = tokio::time::sleep(Duration::from_secs(50)) => panic!("no SAM response"),
++        }
++        response
++    }
++
++    // Two ordinary STREAM CONNECT requests address the same destination. A
++    // lookup refresh starts while the first SYN is in flight. Settling that
++    // handshake must leave the second client's socket alive for its own reply.
++    async fn concurrent_connect_during_refresh(first_accepted: bool) {
++        let (mut session, mut context) = create_session().await;
++        let mut startup = Vec::new();
++        let (leases, signing_key) = LeaseSet2::random();
++        let peer = leases.header.destination.clone();
++        let id = peer.id();
++        let (first, first_client) = loopback_socket().await;
++        session.on_stream_connect(
++            first,
++            id.clone(),
++            HashMap::new(),
++            session.session_id.clone(),
++        );
++        resolve_leases(&mut context, leases.clone(), &mut startup).await;
++        let first_id = outbound_syn_id(&mut session, &id).await;
++
++        assert_eq!(
++            session.destination.refresh_lease_set(&id),
++            LeaseSetStatus::NotFound
++        );
++        let (second, second_client) = loopback_socket().await;
++        session.on_stream_connect(
++            second,
++            id.clone(),
++            HashMap::new(),
++            session.session_id.clone(),
++        );
++        assert_eq!(session.pending_outbound[&id].streams.len(), 2);
++
++        if first_accepted {
++            reply_to_syn(&mut session, &peer, &signing_key, first_id, 19);
++            assert_eq!(
++                sam_status(&mut session, first_client).await,
++                "STREAM STATUS RESULT=OK\n"
++            );
++        } else {
++            assert_eq!(
++                sam_status(&mut session, first_client).await,
++                "STREAM STATUS RESULT=CANT_REACH_PEER\n"
++            );
++        }
++
++        assert!(
++            matches!(second_client.try_read(&mut [0]), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
++            "first handshake closed the unrelated second socket"
++        );
++        resolve_leases(&mut context, leases, &mut startup).await;
++        let second_id = outbound_syn_id(&mut session, &id).await;
++        reply_to_syn(&mut session, &peer, &signing_key, second_id, 20);
++        assert_eq!(
++            sam_status(&mut session, second_client).await,
++            "STREAM STATUS RESULT=OK\n"
++        );
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn concurrent_connect_survives_sibling_syn_ack() {
++        concurrent_connect_during_refresh(true).await;
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn concurrent_connect_survives_sibling_syn_timeout() {
++        concurrent_connect_during_refresh(false).await;
++    }
++
++    #[tokio::test]
++    async fn concurrent_connect_lookup_failure_returns_a_complete_sam_status() {
++        let (mut session, _ctx) = create_session().await;
++        let peer = DestinationId::random();
++        let (socket, client) = loopback_socket().await;
++        session.on_stream_connect(
++            socket,
++            peer.clone(),
++            HashMap::new(),
++            session.session_id.clone(),
++        );
++        session.on_lease_set_not_found(peer, QueryError::Timeout);
++        let mut reply = String::new();
++        BufReader::new(client).read_line(&mut reply).await.unwrap();
++        assert_eq!(reply, "STREAM STATUS RESULT=CANT_REACH_PEER\n");
++    }
++
+     #[tokio::test]
+     async fn create_stream_sub_session() {
+         let (mut session, _ctx) = create_session().await;

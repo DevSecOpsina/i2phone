@@ -30,6 +30,8 @@ test('unresponsive and failed workers report fixed, non-sensitive errors', async
   worker.dispatchEvent(new Event('error'));
   assert.deepEqual(failures, ['engine-timeout', 'engine-error']);
   assert.ok(logs.some(line => line.includes('phase: bootstrap')));
+  send(worker, { type: 'transport', phase: 'gateway-fallback', reason: 'secret-address' });
+  assert.ok(logs.some(line => line.includes('gateway streams unavailable via Yggdrasil, trying Tor')));
   assert.ok(logs.every(line => !line.includes('secret-address')));
   stop();
 });
@@ -53,6 +55,10 @@ test('startup timeout and late worker response are visible without exposing work
   const label = { textContent: '' };
   const value = { textContent: '' };
   const render = connectionProgress(bar, label, value);
+  render({ mode: 'connecting', phase: 'lines', ready: 2, total: 16 });
+  render({ mode: 'connecting', phase: 'gateway-fallback' });
+  assert.equal(value.textContent, '0%');
+  assert.equal(label.textContent, 'Gateway streams unavailable · Trying Tor');
   render({ mode: 'offline', phase: 'engine-timeout', reason: 'secret-address' });
   assert.equal(label.textContent, 'Phone engine did not respond · Reload to retry');
   render({ mode: 'connecting', phase: 'router-module' });

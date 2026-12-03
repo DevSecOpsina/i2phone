@@ -31,6 +31,11 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 // Router failures after which the whole router must be started again.
 const ROUTER_FATAL = /router stopped|network closed|profile locked/i;
 const ROUTER_TIMEOUT = 'I2P router startup timed out';
+// Emissary distinguishes unreachable destinations from invalid keys, exhausted
+// stream permits, and a network explicitly closed by its owner.
+const STREAM_CONNECT_FAILURES = new Set(['connect deadline exceeded (90s)', 'connect failed: EssentialTaskClosed', 'connect failed: DialFailure']);
+const UNREACHABLE_SAM_STATUS = /^connect failed: Custom\("stream connect status: STREAM STATUS RESULT=(?:CANT_REACH_PEER|TIMEOUT|I2P_ERROR)"\)$/;
+export class I2PStreamUnavailable extends Error {}
 const startupDeadline = reason => reason === 'startup deadline exceeded (300s)' || reason === ROUTER_TIMEOUT;
 const YGG_ROUTE_FAILURES = new Set([
   YGG_WSS_REQUIRED, YGG_PEER_UNAVAILABLE, 'snapshot contains no verified Yggdrasil NTCP2 peer',
@@ -346,7 +351,7 @@ export class BrowserI2PRouter {
   // Boots the router and builds the application tunnels. Takes minutes on a
   // cold start; onBoot receives the router's {stage, state, detail} events.
   static async start({ module, card, publicBootstrap, fetcher, onBoot = () => {}, timeoutMs = ROUTER_START_TIMEOUT_MS,
-    signal, startCarrier = loadYggCarrier, torFallback = false, startTorClient = createTorClient }) {
+    signal, startCarrier = loadYggCarrier, torFallback = false, retryGatewayViaTor = false, startTorClient = createTorClient }) {
     const config = publicBootstrap ? await publicRouterConfig(publicBootstrap, fetcher,
       counts => onBoot({ stage: 'netdb', state: 'done', ...counts })) : routerConfigFromCard(card);
     if (!publicBootstrap) config.snapshot_sha256 = await renewedSnapshotDigest(card, fetcher);
@@ -364,6 +369,10 @@ export class BrowserI2PRouter {
     signal?.throwIfAborted();
     let transport = config.transport, link, network;
     const retryYgg = !!publicBootstrap && transport === 'ygg' && torFallback === true;
+    if (retryGatewayViaTor && retryYgg) {
+      transport = 'tor';
+      config.transport = 'raw';
+    }
     if (transport === 'ygg') {
       try {
         link = await openYggLink(publicBootstrap.ygg_peers, signal, startCarrier, onBoot);
@@ -410,15 +419,20 @@ export class BrowserI2PRouter {
     if (this.closed) throw new Error('network closed');
     if (typeof address !== 'string' || !PHONE_DESTINATION.test(address)) throw new RouterConfigError('Phone streams require an I2P destination');
     let stream;
+    const deadline = `I2P stream connect timed out after ${Math.round(timeoutMs / 1000)} s`;
     try {
       stream = await withTimeout(
         Promise.resolve(this.network.connect(address, port)),
         timeoutMs,
-        `I2P stream connect timed out after ${Math.round(timeoutMs / 1000)} s`,
+        deadline,
         releaseStream,
       );
     } catch (error) {
-      throw this.note(error);
+      const failure = this.note(error);
+      if (!this.closed && (failure.message === deadline || STREAM_CONNECT_FAILURES.has(failure.message) || UNREACHABLE_SAM_STATUS.test(failure.message))) {
+        throw new I2PStreamUnavailable(failure.message);
+      }
+      throw failure;
     }
     if (this.closed) {
       releaseStream(stream);
@@ -440,7 +454,7 @@ export class BrowserI2PRouter {
   }
 
   close() {
-    if (this.closed) return;
+    if (this.closed) return this.closing;
     this.closed = true;
     for (const lane of [...this.lanes]) lane.close();
     try {
@@ -453,6 +467,7 @@ export class BrowserI2PRouter {
     } catch {
       // Freed with its wrapper.
     }
-    Promise.resolve(this.closeLink?.()).catch(() => {});
+    this.closing = Promise.resolve(this.closeLink?.()).catch(() => {});
+    return this.closing;
   }
 }

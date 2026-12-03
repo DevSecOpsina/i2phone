@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigFromCard, routerConfigured, StreamLane } from '../browser-router.js';
+import { BrowserI2PRouter, I2PStreamUnavailable, loadBrowserRouterModule, routerConfigFromCard, routerConfigured, StreamLane } from '../browser-router.js';
 import { CARD } from './router-test-card.mjs';
 import { eligibleYggPeers, publicRouterConfig, validatePublicBootstrap, YGG_PEER_UNAVAILABLE } from '../router-bootstrap.js';
 
@@ -233,6 +233,27 @@ test('the router adapter boots through the module API, redacts the capability an
   await assert.rejects(BrowserI2PRouter.start({ card: { ...CARD, snapshotSha256: '' }, module: {} }), /no browser router endpoints/);
 });
 
+test('only unreachable stream destinations and connection deadlines qualify for an alternate route', async () => {
+  for (const [reason, unreachable] of [
+    ['connect failed: EssentialTaskClosed', true],
+    ['connect deadline exceeded (90s)', true],
+    ['connect failed: Custom("stream connect status: STREAM STATUS RESULT=CANT_REACH_PEER")', true],
+    ['connect failed: Custom("stream connect status: STREAM STATUS RESULT=I2P_ERROR")', true],
+    ['connect failed: Custom("stream connect status: STREAM STATUS RESULT=INVALID_KEY")', false],
+    ['connect failed: NotSupported', false],
+    ['concurrent stream limit reached (max 16)', false],
+    ['network closed', false],
+  ]) {
+    const router = new BrowserI2PRouter({ connect: async () => { throw reason; }, close() {} });
+    await assert.rejects(router.connect(CARD.serverB32), error => {
+      assert.equal(error instanceof I2PStreamUnavailable, unreachable, reason);
+      assert.equal(error.message, reason);
+      return true;
+    });
+    await router.close();
+  }
+});
+
 test('router lanes: late streams are released, a fatal router error is remembered, close frees everything', async () => {
   const streams = [];
   const slow = 'a'.repeat(52) + '.b32.i2p';
@@ -258,7 +279,7 @@ test('router lanes: late streams are released, a fatal router error is remembere
     await assert.rejects(router.connect(endpoint), /require an I2P destination/);
   }
   assert.equal(streams.length, 0);
-  await assert.rejects(router.connect(slow, 0, 5), /timed out/);
+  await assert.rejects(router.connect(slow, 0, 5), I2PStreamUnavailable);
   await sleep(50);
   assert.deepEqual([streams[0].closed, streams[0].freed], [true, true]);
   assert.equal(router.failure, null, 'a connect timeout does not condemn the router');

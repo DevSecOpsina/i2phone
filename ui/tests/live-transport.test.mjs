@@ -237,7 +237,7 @@ function createGateway(card, script = {}) {
       const index = gateway.connects.push({ address, port }) - 1;
       const recovery = index >= 16 ? gateway.script.recoverySteps?.shift() : undefined;
       if (recovery === 'reject') return Promise.reject('temporary reconnect failure');
-      if (recovery === 'hang') return new Promise(() => {});
+      if (recovery === 'hang' || gateway.script.hangConnect?.(index)) return new Promise(() => {});
       if (recovery === 'late') return new Promise(resolve => setTimeout(() => {
         const stream = new GatewayStream();
         gateway.active += 1;
@@ -248,12 +248,13 @@ function createGateway(card, script = {}) {
       gateway.active += 1;
       return new Promise((resolve, reject) => setImmediate(() => {
         // Scripted transient failure of the first connection of a lane.
-        if (gateway.script.connectFails || (index < 16 && gateway.script.failFirst.has(index))) {
+        if (gateway.script.connectFails || gateway.script.rejectConnect?.(index)
+            || (index < 16 && gateway.script.failFirst.has(index))) {
           gateway.active -= 1;
-          reject('connect failed: stream refused');
+          reject(gateway.script.connectError ?? 'connect failed: EssentialTaskClosed');
           return;
         }
-        const stream = new GatewayStream(recovery);
+        const stream = new GatewayStream(recovery ?? gateway.script.authMode);
         gateway.streams.push(stream);
         resolve(stream);
       }));
@@ -888,19 +889,28 @@ test('startup replaces only the lane with a missing AUTH reply', async t => {
   assert.equal(gateway.controls.filter(item => item.message.type === 'REGISTER').length, 1);
 });
 
+async function signedNetDb() {
+  const { privateKey, publicKey } = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const signingKey = Buffer.from(await crypto.subtle.exportKey('raw', publicKey)).toString('base64url');
+  async function manifest(sha256) {
+    const issued = Math.floor(Date.now() / 1000);
+    const payload = new TextEncoder().encode(`I2PHONE-NETDB-V1\n${issued}\n${sha256}\n`);
+    const signature = Buffer.from(await crypto.subtle.sign('Ed25519', privateKey, payload)).toString('base64url');
+    return { sha256, issued, signature };
+  }
+  return { signingKey, manifest };
+}
+
 test('page startup and registration share the public router and never fetch the private bootstrap', async t => {
   const wasm = await loadWasm(t);
   if (!wasm) return;
-  const { privateKey, publicKey } = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const { signingKey, manifest } = await signedNetDb();
   const config = {
     forwarder_url: 'wss://bridge.example/stream', snapshot_url: 'https://seeds.example/netdb',
-    snapshot_signing_key: Buffer.from(await crypto.subtle.exportKey('raw', publicKey)).toString('base64url'),
-    capability: Buffer.alloc(32, 4).toString('base64url'),
+    snapshot_signing_key: signingKey, capability: Buffer.alloc(32, 4).toString('base64url'),
   };
-  const sha256 = '28'.repeat(32);
-  const issued = Math.floor(Date.now() / 1000);
-  const signed = new TextEncoder().encode(`I2PHONE-NETDB-V1\n${issued}\n${sha256}\n`);
-  const signature = Buffer.from(await crypto.subtle.sign('Ed25519', privateKey, signed)).toString('base64url');
+  const first = await manifest('28'.repeat(32));
+  const sha256 = first.sha256;
   for (const openDuringStartup of [true, false]) {
     const gateway = createGateway(CARD);
     const urls = [];
@@ -911,7 +921,7 @@ test('page startup and registration share the public router and never fetch the 
         urls.push(url.href);
         assert.equal(options.redirect, 'error');
         await gate;
-        return new Response(JSON.stringify({ sha256, issued, signature }));
+        return new Response(JSON.stringify(first));
       },
     } });
     t.after(() => disconnectLive(state));
@@ -1151,4 +1161,220 @@ test('free SMS travels on the registered control lane and reports a provider ref
     type: 'SMS_SEND', phone: '+12025550123', body: 'Hello',
   } });
   assert.deepEqual(events.find(e => e.type === 'sms-result').payload, { accepted: false, detail: 'Out of quota' });
+});
+
+async function setupRouteFallback(t, wasm, {
+  initial = {}, transport = 'ygg', torFallback = true, torReady, initialAuthTimeoutMs, timeoutMs, connectTimeoutMs,
+} = {}) {
+  const { signingKey, manifest } = await signedNetDb();
+  const snapshots = await Promise.all(['61', '62'].map(byte => manifest(byte.repeat(32))));
+  const urls = [], torStarts = [];
+  const publicBootstrap = { transport, snapshot_url: 'https://seeds.example/netdb', snapshot_signing_key: signingKey };
+  if (transport === 'ygg') publicBootstrap.ygg_peers = ['wss://mesh.example/peer'];
+  const primary = createGateway(CARD, initial), reserve = createGateway(CARD);
+  let carrierClosed = false;
+  const state = createWorkerState(CARD, 'b'.repeat(32), { live: true, publicBootstrap, torFallback, deps: {
+    wasm, openAttempts: 2, retryBaseMs: 5, reconnectBaseMs: 60_000, reconnectMaxMs: 60_000,
+    initialAuthTimeoutMs, timeoutMs, connectTimeoutMs,
+    fetcher: async url => {
+      urls.push(url.href);
+      return new Response(JSON.stringify(snapshots[Math.min(urls.length - 1, 1)]));
+    },
+    startCarrier: async () => {
+      carrierClosed = false;
+      return { socket() {}, listen() {}, endpoint: '[200::1]:50001', close() { carrierClosed = true; } };
+    },
+    startTorClient: () => {
+      torStarts.push({ carrierClosed, openStreams: openStreams(primary).length, routerClosed: primary.networks[0].closed });
+      return { ready: torReady ? torReady() : Promise.resolve(), close() {} };
+    },
+    routerModule: {
+      start_phone_network(json, onEvent) {
+        const gateway = JSON.parse(json).transport === 'raw' && torStarts.length ? reserve : primary;
+        return gateway.routerModule.start_phone_network(json, onEvent);
+      },
+    },
+  } });
+  t.after(() => disconnectLive(state));
+  function connect(type = 'connect') {
+    processMessage(state, { type }, () => {});
+    return state.connecting;
+  }
+  return { state, primary, reserve, torStarts, urls, snapshots, connect };
+}
+
+test('failed initial Ygg streams retry over Tor with a freshly verified snapshot and register all 16 lanes', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const setup = await setupRouteFallback(t, wasm, { initial: { rejectConnect: index => index >= 2 } });
+  const { state, primary, reserve, torStarts, urls, snapshots } = setup;
+  assert.equal(await setup.connect(), true);
+  assert.equal(primary.auths.length, 2);
+  assert.ok(primary.connects.length > 16, 'retry the missing streams on Ygg before switching');
+  assert.equal(primary.controls.length, 0);
+  assert.deepEqual(torStarts, [{ carrierClosed: true, openStreams: 0, routerClosed: true }]);
+  assert.deepEqual(urls, Array(2).fill('https://seeds.example/netdb.json'));
+  assert.equal(primary.configs[0].snapshot_sha256, snapshots[0].sha256);
+  assert.equal(reserve.configs[0].snapshot_sha256, snapshots[1].sha256);
+  assert.equal(reserve.configs[0].transport, 'raw');
+  assert.equal(state.router.networkTransport, 'tor');
+  assert.equal(laneTelemetry(state).activeLanes, 16);
+  assert.equal(new Set(reserve.auths.filter(auth => auth.valid).map(auth => auth.lane_id)).size, 16);
+  assert.deepEqual(reserve.controls.map(item => item.message.type), ['REGISTER']);
+  assert.equal(state.transport, 'live');
+});
+
+for (const [description, options] of [
+  ['AUTH refusal', { initial: { authMode: 'reject-auth' } }],
+  ['opened streams with no AUTH reply', { initial: { authMode: 'silent-auth' }, initialAuthTimeoutMs: 100 }],
+  ['unexpected router error', { initial: { connectFails: true, connectError: 'connect failed: NotSupported' } }],
+  ['REGISTER refusal', { initial: { registrationError: 'registration denied' } }],
+  ['Tor fallback disabled', { torFallback: false, initial: { connectFails: true } }],
+  ['public raw sockets', { transport: 'raw', initial: { connectFails: true } }],
+]) {
+  test(`initial gateway failure keeps the current route on ${description}`, async t => {
+    const wasm = await loadWasm(t);
+    if (!wasm) return;
+    const setup = await setupRouteFallback(t, wasm, options);
+    assert.equal(await setup.connect(), false);
+    assert.equal(setup.primary.starts, 1);
+    assert.equal(setup.urls.length, 1);
+    assert.deepEqual(setup.torStarts, []);
+    assert.equal(setup.reserve.starts, 0);
+    if (options.initial.authMode === 'silent-auth') {
+      assert.equal(new Set(setup.primary.auths.map(auth => auth.lane_id)).size, 16);
+    }
+    if (options.initial.authMode === 'reject-auth' || options.initial.registrationError) {
+      assert.ok(setup.primary.auths.length > 0);
+      assert.equal(setup.state.reconnectTimer, null);
+    }
+    if (options.initial.registrationError) {
+      assert.deepEqual(setup.primary.controls.map(item => item.message.type), ['REGISTER']);
+    }
+  });
+}
+
+test('an established call and subsequent reconnect keep their registered Ygg route', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const setup = await setupRouteFallback(t, wasm);
+  const { primary, state } = setup;
+  assert.equal(await setup.connect(), true);
+  const router = state.router;
+  processMessage(state, { type: 'invite', payload: buildInvite({
+    callId: 'route-guard', targetNumber: '049301234567', verifiedCallerId: '+15550100000',
+  }) }, () => {});
+  await until(() => state.callActive && state.answered, 'answered call');
+  primary.script.connectFails = true;
+  primary.drop(5);
+  await until(() => primary.connects.length >= 18, 'failed data-lane recovery during the call');
+  assert.equal(state.callActive, true);
+  assert.equal(state.router, router);
+  assert.equal(laneTelemetry(state).activeLanes, 15);
+  assert.deepEqual(setup.torStarts, []);
+  primary.drop(0);
+  await until(() => state.transport === 'offline', 'loss of registered control lane');
+  assert.equal(await setup.connect('reconnect'), false);
+  assert.equal(primary.starts, 1);
+  assert.deepEqual(setup.torStarts, []);
+  assert.equal(setup.reserve.starts, 0);
+});
+
+test('a failed Tor bootstrap allows the next connection attempt to start with Ygg again', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const setup = await setupRouteFallback(t, wasm, {
+    initial: { connectFails: true }, torReady: () => Promise.reject(new Error('bridge unavailable')),
+  });
+  assert.equal(await setup.connect(), false);
+  assert.equal(setup.torStarts.length, 1);
+  assert.equal(setup.reserve.starts, 0);
+  setup.primary.script.connectFails = false;
+  assert.equal(await setup.connect('reconnect'), true);
+  assert.deepEqual(setup.primary.configs.map(config => config.transport), ['ygg', 'ygg']);
+  assert.equal(setup.torStarts.length, 1);
+  assert.equal(setup.state.router.networkTransport, 'ygg');
+  assert.equal(laneTelemetry(setup.state).activeLanes, 16);
+});
+
+test('the overall opening deadline can replace Ygg when required I2P streams never resolve', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const setup = await setupRouteFallback(t, wasm, {
+    initial: { hangConnect: index => index >= 2 }, timeoutMs: 700, connectTimeoutMs: 1300,
+  });
+  assert.equal(await setup.connect(), true);
+  assert.equal(setup.primary.auths.length, 2);
+  assert.equal(setup.torStarts.length, 1);
+  assert.equal(setup.state.router.networkTransport, 'tor');
+  assert.equal(laneTelemetry(setup.state).activeLanes, 16);
+});
+
+test('disconnecting while the reserve route boots retires the attempt before any new gateway streams', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  let release;
+  const ready = new Promise(resolve => { release = resolve; });
+  const setup = await setupRouteFallback(t, wasm, {
+    initial: { connectFails: true }, torReady: () => ready,
+  });
+  const connecting = setup.connect();
+  await until(() => setup.torStarts.length === 1, 'reserve route bootstrap');
+  disconnectLive(setup.state);
+  release();
+  assert.equal(await connecting, false);
+  assert.equal(setup.primary.active, 0);
+  assert.equal(setup.reserve.connects.length, 0);
+  assert.equal(setup.state.router, null);
+  assert.equal(setup.state.live, null);
+});
+
+test('a bad signature on the refreshed snapshot stops the reserve route before Tor starts', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const setup = await setupRouteFallback(t, wasm, { initial: { connectFails: true } });
+  setup.snapshots[1].signature = setup.snapshots[0].signature;
+  assert.equal(await setup.connect(), false);
+  assert.equal(setup.urls.length, 2);
+  assert.deepEqual(setup.torStarts, []);
+  assert.equal(setup.reserve.starts, 0);
+  assert.equal(setup.state.live, null);
+});
+
+test('a pinned public snapshot keeps the same SHA-256 across Ygg and Tor registration', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const setup = await setupRouteFallback(t, wasm, { initial: { connectFails: true } });
+  const pin = 'ab'.repeat(32);
+  const { snapshot_signing_key: _signer, ...mesh } = setup.state.publicBootstrap;
+  setup.state.publicBootstrap = { ...mesh, snapshot_sha256: pin };
+  assert.equal(await setup.connect(), true);
+  assert.deepEqual(setup.urls, []);
+  assert.deepEqual(setup.primary.configs.map(config => config.snapshot_sha256), [pin]);
+  assert.deepEqual(setup.reserve.configs.map(config => config.snapshot_sha256), [pin]);
+  assert.equal(setup.state.router.networkTransport, 'tor');
+  assert.equal(new Set(setup.reserve.auths.filter(auth => auth.valid).map(auth => auth.lane_id)).size, 16);
+  assert.deepEqual(setup.reserve.controls.map(item => item.message.type), ['REGISTER']);
+  assert.equal(setup.state.transport, 'live');
+});
+
+test('a failed Tor gateway releases its router and the scheduled retry registers over Ygg', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const setup = await setupRouteFallback(t, wasm, { initial: { connectFails: true } });
+  setup.reserve.script.connectFails = true;
+  setup.state.deps.reconnectBaseMs = 30;
+  assert.equal(await setup.connect(), false);
+  assert.equal(setup.torStarts.length, 1);
+  assert.equal(setup.reserve.starts, 1);
+  assert.ok(setup.reserve.connects.length >= 16);
+  assert.equal(setup.reserve.networks[0].closed, true);
+  assert.ok(setup.state.reconnectTimer);
+  setup.primary.script.connectFails = false;
+  await until(() => setup.state.transport === 'live', 'scheduled registration over Ygg');
+  assert.deepEqual(setup.primary.configs.map(config => config.transport), ['ygg', 'ygg']);
+  assert.equal(setup.torStarts.length, 1);
+  assert.equal(setup.state.router.networkTransport, 'ygg');
+  assert.equal(laneTelemetry(setup.state).activeLanes, 16);
+  assert.deepEqual(setup.primary.controls.map(item => item.message.type), ['REGISTER']);
 });

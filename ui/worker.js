@@ -22,7 +22,7 @@ import * as deployment from './public-bootstrap.js';
 import { useLocalPeerSockets, usesLocalPeerSockets } from './local-peer-sockets.js';
 import { createRawSocket } from './raw-socket.js';
 import { cardBootstrapError, WASM_UNAVAILABLE, YGG_WSS_REQUIRED, isStartupReason } from './router-bootstrap.js';
-import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigured } from './browser-router.js';
+import { BrowserI2PRouter, I2PStreamUnavailable, loadBrowserRouterModule, routerConfigured } from './browser-router.js';
 import { LiveTransport, TRANSPORT_LIVE, TRANSPORT_LOOPBACK } from './live-transport.js';
 import { loadWasmRouter } from './wasm-loader.js';
 
@@ -55,6 +55,7 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     lastYggPeerCount: 0,
     lastYggRetryAt: -Infinity,
     live: null,
+    hasRegistered: false,
     // Short trial invitations use this placeholder instead of a SIP credential.
     // It suppresses preview dialing before the gateway confirms the plan.
     trial: card?.sipPassword === 'gateway-managed',
@@ -293,14 +294,14 @@ function routerModule(core) {
   return preparedModule;
 }
 
-function ensureRouter(state, wasm, emit) {
+function ensureRouter(state, wasm, emit, retryGatewayViaTor = false) {
   if (state.router && !state.router.closed && !state.router.failure) return Promise.resolve(state.router);
   state.router?.close();
   state.router = null;
   if (state.routerStarting) return state.routerStarting;
   const controller = state.publicBootstrap?.transport === 'ygg' ? new AbortController() : null;
   state.routerAbort = controller;
-  state.bootTransport = state.publicBootstrap?.transport;
+  state.bootTransport = retryGatewayViaTor ? 'tor' : state.publicBootstrap?.transport;
   const card = state.card;
   const generation = state.connectGeneration;
   emit('transport', { mode: 'connecting', label: 'loading I2P router', phase: 'router-module' });
@@ -315,6 +316,8 @@ function ensureRouter(state, wasm, emit) {
       card,
       publicBootstrap: state.publicBootstrap,
       torFallback: state.torFallback && state.publicBootstrap?.transport === 'ygg',
+      retryGatewayViaTor,
+      startTorClient: state.deps.startTorClient,
       fetcher: state.deps.fetcher,
       startCarrier: state.deps.startCarrier,
       signal: controller?.signal,
@@ -369,17 +372,16 @@ function prepareRouter(state, emit) {
   });
 }
 
-// Boots the browser I2P router, then opens the 16 Streaming lanes through it.
-// There is no other path to the gateway: any failure degrades to the loopback
-// preview, which sends nothing.
-export async function connectLive(state, emit, message = {}) {
+// Registration requires 16 I2P Streaming lanes through the same router.
+export async function connectLive(state, emit, message = {}, retryGatewayViaTor = false) {
   clearReconnectTimer(state);
   // A later connect or disconnect supersedes this attempt while it is pending.
   state.connectGeneration += 1;
   state.transport = 'connecting';
   const generation = state.connectGeneration;
   const current = () => generation === state.connectGeneration;
-  emit('transport', { mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', phase: 'start', ready: 0, total: state.lanes });
+  emit('transport', { mode: 'connecting', label: 'connecting to the 16-lane I2P gateway',
+    phase: retryGatewayViaTor ? 'gateway-fallback' : 'start', ready: 0, total: state.lanes });
   if (!canCompileWasm()) {
     connectionFailed(state, emit, WASM_UNAVAILABLE, message);
     return false;
@@ -393,7 +395,7 @@ export async function connectLive(state, emit, message = {}) {
       wasm = router.module;
     }
     if (!current()) return false;
-    const router = state.deps.router ?? await ensureRouter(state, wasm, emit);
+    const router = state.deps.router ?? await ensureRouter(state, wasm, emit, retryGatewayViaTor);
     if (!current()) return false;
     emit('transport', { mode: 'connecting', label: 'opening I2P streams to the gateway', phase: 'lines', ready: 0, total: state.lanes });
     transport = new LiveTransport({
@@ -424,6 +426,19 @@ export async function connectLive(state, emit, message = {}) {
   } catch (error) {
     transport?.close();
     if (!current()) return false;
+    const previous = transport?.router;
+    if (error instanceof I2PStreamUnavailable && !state.hasRegistered && !state.callActive
+        && state.torFallback === true && state.publicBootstrap?.transport === 'ygg' && globalThis.location?.protocol !== 'isolated-app:'
+        && previous === state.router && ['ygg', 'tor'].includes(previous?.networkTransport)) {
+      state.router = null;
+      state.routerAbort?.abort();
+      state.routerAbort = null;
+      await previous.close();
+      if (!current()) return false;
+      // Give Ygg one immediate alternative. If Tor also cannot reach the
+      // gateway, the scheduled retry starts from the deployment's default.
+      if (previous.networkTransport === 'ygg' && !retryGatewayViaTor) return connectLive(state, emit, message, true);
+    }
     connectionFailed(state, emit, error.message, message);
     // A refused card or signature is final; everything else may heal.
     if (!error.permanent && !/rejected lane|refused registration/i.test(error.message)) {
@@ -438,6 +453,7 @@ export async function connectLive(state, emit, message = {}) {
   state.reconnectAttempt = 0;
   clearReconnectTimer(state);
   state.live = transport;
+  state.hasRegistered = true;
   state.trial = transport.trial === true;
   state.transport = 'live';
   state.loopback = false;

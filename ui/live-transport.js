@@ -5,7 +5,7 @@
 // only bridges the router's NTCP2 traffic.
 
 import { readU32be, utf8Decode } from './encoding.js';
-import { LANE_CONNECT_TIMEOUT_MS, STREAM_PORT } from './browser-router.js';
+import { I2PStreamUnavailable, LANE_CONNECT_TIMEOUT_MS, STREAM_PORT } from './browser-router.js';
 import { buildControlFrame, FRAME_KIND_AUDIO, FRAME_KIND_CONTROL, FRAME_SAMPLES, LANE_COUNT } from './protocol.js';
 
 export const TRANSPORT_LIVE = 'live 16-lane I2P streaming';
@@ -113,6 +113,9 @@ export class LiveTransport {
     this.lanes = [];
     this.retryTimers = new Set();
     this.authenticated = new Set();
+    // A global deadline can expire while a required dial is still pending.
+    // A lane that reached AUTH has already proved its stream could open.
+    this.unopenedStreams = new Set(Array.from({ length: LANE_COUNT }, (_, id) => id));
     this.acceptingAudio = false;
     this.nextProbeAt = 0;
     this.probeLane = 0;
@@ -159,9 +162,10 @@ export class LiveTransport {
         if (this.established || this.closed) return;
         clearTimeout(timer);
         this.close();
-        reject(new Error(reason));
+        reject(reason instanceof Error ? reason : new Error(reason));
       };
-      const timer = setTimeout(() => fail('gateway connection timed out'), this.timeoutMs);
+      const timer = setTimeout(() => fail(this.unopenedStreams.size
+        ? new I2PStreamUnavailable('gateway connection timed out') : 'gateway connection timed out'), this.timeoutMs);
       this.engine = this.createEngine();
       const established = () => {
         clearTimeout(timer);
@@ -184,7 +188,7 @@ export class LiveTransport {
     this.lanes[laneId] = slot;
     let sentAt = 0;
     const current = () => !this.closed && this.lanes[laneId] === slot;
-    const lost = (reason) => {
+    const lost = (reason, streamUnavailable = false) => {
       if (!current() || slot.closed) return;
       if (this.established) {
         if (this.authenticated.has(laneId)) {
@@ -196,7 +200,7 @@ export class LiveTransport {
           this.scheduleLaneRetry(laneId, attempt + 1);
         }
       } else if (this.authenticated.has(laneId) || attempt >= this.openAttempts) {
-        fail(reason);
+        fail(streamUnavailable && this.unopenedStreams.has(laneId) ? new I2PStreamUnavailable(reason) : reason);
       } else {
         this.releaseSlot(slot);
         this.lanes[laneId] = null;
@@ -255,6 +259,7 @@ export class LiveTransport {
         return;
       }
       slot.lane = lane;
+      this.unopenedStreams.delete(laneId);
       try {
         sentAt = performance.now();
         if (!this.established) {
@@ -266,7 +271,12 @@ export class LiveTransport {
         return;
       }
       pump();
-    }, (error) => lost(`I2P stream to the gateway failed: ${error?.message ?? error}`));
+    }, (error) => {
+      const unavailable = error instanceof I2PStreamUnavailable;
+      // A capacity/configuration/owner error makes the route diagnosis ambiguous.
+      if (!unavailable) this.unopenedStreams.clear();
+      lost(`I2P stream to the gateway failed: ${error?.message ?? error}`, unavailable);
+    });
   }
 
   releaseSlot(slot) {

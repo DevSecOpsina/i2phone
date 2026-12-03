@@ -48,7 +48,8 @@ export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, lo
       if (Number.isSafeInteger(routers) && routers >= 0 && Number.isSafeInteger(wss) && wss >= 0 && wss <= routers) {
         log(`I2P directory: ${routers} verified routers, ${wss} advertising WSS`);
       }
-    } else if (phases.has(data.phase)) log(`phase: ${data.phase}`);
+    } else if (data.phase === 'gateway-fallback') log('gateway streams unavailable via Yggdrasil, trying Tor');
+    else if (phases.has(data.phase)) log(`phase: ${data.phase}`);
     else if (stages.has(data.boot?.stage) && ['start', 'active', 'done', 'failed'].includes(data.boot?.state)) {
       log(`router: ${data.boot.stage} ${data.boot.state}`);
     } else if (modes.has(data.mode)) {

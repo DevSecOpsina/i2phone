@@ -33,7 +33,8 @@ def test_public_snapshot_signs_digest_and_rejects_wrong_key(tmp_path, monkeypatc
     key, seed, public = fixture_key()
     payload = b'public snapshot fixture'
 
-    def snapshot(_router, output):
+    def snapshot(_router, output, *, inventory):
+        inventory.update({i: (1700000000, i == 0) for i in range(18)})
         output.mkdir(parents=True, exist_ok=True)
         (output / 'snapshot.tar.gz').write_bytes(payload)
         return 16
@@ -45,6 +46,10 @@ def test_public_snapshot_signs_digest_and_rejects_wrong_key(tmp_path, monkeypatc
     manifest = json.loads((output / 'snapshot.tar.gz.json').read_bytes())
     assert manifest['issued'] == 1700000000
     assert manifest['sha256'] == hashlib.sha256(payload).hexdigest()
+    info = manifest['inventory']
+    assert (info['routers'], info['wss']) == (18, 1)
+    key.public_key().verify(base64.urlsafe_b64decode(info['signature'] + '=='),
+                            f"I2PHONE-NETDB-INVENTORY-V1\n1700000000\n{manifest['sha256']}\n18\n1\n".encode())
     signature = base64.urlsafe_b64decode(manifest['signature'] + '==')
     key.public_key().verify(signature, f"I2PHONE-NETDB-V1\n{manifest['issued']}\n{manifest['sha256']}\n".encode())
     with pytest.raises(ValueError, match='signer does not match'):
@@ -55,7 +60,7 @@ def test_public_snapshot_signs_digest_and_rejects_wrong_key(tmp_path, monkeypatc
 def test_public_snapshot_rejects_oversized_archive(tmp_path, monkeypatch):
     publisher = load_publisher(monkeypatch)
     _, seed, public = fixture_key()
-    def oversized(_router, output):
+    def oversized(_router, output, *, inventory):
         output.mkdir(parents=True, exist_ok=True)
         (output / 'snapshot.tar.gz').write_bytes(b'x' * (4 * 1024 * 1024 + 1))
         return 16

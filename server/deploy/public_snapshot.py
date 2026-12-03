@@ -19,13 +19,20 @@ def publish(router, output, seed, expected_public_key):
     public_key = signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
     if base64.urlsafe_b64encode(public_key).decode().rstrip('=') != expected_public_key:
         raise ValueError('snapshot signer does not match the public bootstrap configuration')
-    count = snapshot(router, output)
+    inventory = {}
+    count = snapshot(router, output, inventory=inventory)
     archive = output / 'snapshot.tar.gz'
     if archive.stat().st_size > 4 * 1024 * 1024:
         raise ValueError('snapshot exceeds the browser router download limit')
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    manifest = signed_manifest(signer, digest, int(time.time()))
-    (output / 'snapshot.tar.gz.json').write_bytes(manifest)
+    issued = int(time.time())
+    manifest = json.loads(signed_manifest(signer, digest, issued))
+    routers = len(inventory)
+    wss = sum(has_wss for _, has_wss in inventory.values())
+    payload = f'I2PHONE-NETDB-INVENTORY-V1\n{issued}\n{digest}\n{routers}\n{wss}\n'.encode()
+    signature = base64.urlsafe_b64encode(signer.sign(payload)).decode().rstrip('=')
+    manifest['inventory'] = dict(routers=routers, wss=wss, signature=signature)
+    (output / 'snapshot.tar.gz.json').write_text(json.dumps(manifest))
     return count
 
 

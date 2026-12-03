@@ -13,7 +13,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
-def records(raw, *, include_ygg=False):
+def records(raw, *, include_ygg=False, inventory=None):
     if len(raw) > 16384 or raw[384:385] != b'\x05' or raw[387:389] != b'\x00\x07':
         return
     size = 387 + int.from_bytes(raw[385:387], 'big')
@@ -29,10 +29,16 @@ def records(raw, *, include_ygg=False):
         return source.read(length).decode("ascii")
 
     endpoints = []
+    has_wss = False
     for _ in range(count):
         stream.read(9)
         style = string(stream)
-        options = io.BytesIO(stream.read(int.from_bytes(stream.read(2), 'big')))
+        length, = struct.unpack('!H', stream.read(2))
+        encoded = stream.read(length)
+        if len(encoded) != length:
+            raise ValueError('truncated RouterAddress')
+        has_wss |= style.upper() == 'WSS'
+        options = io.BytesIO(encoded)
         if style != 'NTCP2':
             continue
         params = {}
@@ -49,24 +55,26 @@ def records(raw, *, include_ygg=False):
                 endpoints.append(f'{host}:{port}')
             elif include_ygg and host.version == 6 and host in ipaddress.ip_network('200::/7') and 16384 <= port <= 65535 and port not in {27017,31000,32000}:
                 endpoints.append(f'[{host}]:{port}')
+    key = base64.b64encode(hashlib.sha256(identity).digest(), altchars=b'-~').decode()
+    if inventory is not None and (key not in inventory or published > inventory[key][0]):
+        inventory[key] = (published, has_wss)
     if endpoints:
-        key = base64.b64encode(hashlib.sha256(identity).digest(), altchars=b'-~').decode()
         return key, endpoints
 
 
-def snapshot(router, output):
+def snapshot(router, output, *, inventory=None):
     data = {}
     candidates = list((router / 'netDb').glob('r*/routerInfo-*.dat'))
     random.SystemRandom().shuffle(candidates)
     for path in [router / 'router.info', *candidates]:
         try:
             raw = path.read_bytes()
-            found = records(raw, include_ygg=True)
-            if found:
+            found = records(raw, include_ygg=True, inventory=inventory)
+            if found and (len(data) < 2048 or found[0] in data):
                 data[found[0]] = raw, found[1]
         except (OSError, IndexError, ValueError, InvalidSignature, struct.error):
             continue
-        if len(data) >= 2048:
+        if inventory is None and len(data) >= 2048:
             break
     # This archive also feeds IPv4 clients and the forwarder's allowlist.
     ipv4_routers = sum(any(not address.startswith('[') for address in endpoints)

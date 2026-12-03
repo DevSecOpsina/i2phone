@@ -17,7 +17,7 @@ def bootstrap():
     return module
 
 
-def ri(host, port=20000, age=0, key=0):
+def ri(host, port=20000, age=0, key=0, style="NTCP2"):
     signer = Ed25519PrivateKey.from_private_bytes(bytes([key]) * 32)
     identity = bytearray(391)
     identity[352:384] = signer.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -27,7 +27,7 @@ def ri(host, port=20000, age=0, key=0):
         return bytes([len(raw)]) + raw
     options = b''.join(string(k) + b'=' + string(v) + b';' for k, v in
                        [('host', host), ('port', str(port)), ('s', 'key'), ('i', 'iv')])
-    address = bytes(9) + string('NTCP2') + struct.pack('!H', len(options)) + options
+    address = bytes(9) + string(style) + struct.pack('!H', len(options)) + options
     body = bytes(identity) + struct.pack('!QB', int((time.time() - age) * 1000), 1) + address
     return body + signer.sign(body)
 
@@ -72,3 +72,17 @@ def test_mesh_records_preserve_ipv4_bootstrap_minimum(tmp_path):
     with pytest.raises(ValueError, match='15/16'):
         mod.snapshot(tmp_path / 'router', output)
     assert (output / 'snapshot.tar.gz').read_bytes() == b'previous archive'
+
+
+def test_inventory_includes_verified_websocket_only_routers_and_deduplicates():
+    mod = bootstrap()
+    from cryptography.exceptions import InvalidSignature
+    inv = {}
+    for style, age in [('wss', 60), ('NTCP2', 120)]:
+        mod.records(ri('8.8.8.8', age=age, style=style), inventory=inv)
+    mod.records(ri('8.8.8.8', key=1, age=37 * 3600, style='WSS'), inventory=inv)
+    forged = bytearray(ri('8.8.8.8', key=2, style='WSS'))
+    forged[-1] ^= 1
+    with pytest.raises(InvalidSignature):
+        mod.records(bytes(forged), inventory=inv)
+    assert [wss for _, wss in inv.values()] == [True]

@@ -17,6 +17,7 @@ export function startupNotice(config, directSocketsAvailable) {
 export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, logger = console } = {}) {
   let awaiting = true;
   let lastPeerCount;
+  let lastMeshI2pLinks;
   const log = (event) => logger.info(`[i2phone startup] ${event}`);
   log('waiting for phone engine');
   const timer = setTimeout(() => {
@@ -27,9 +28,14 @@ export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, lo
   }, timeoutMs);
   const message = ({ data }) => {
     if (!active()) return;
+    if (data?.type === 'peer-retry') log('retrying direct Yggdrasil peers');
     if (data?.type === 'peer-count' && Number.isSafeInteger(data.count) && data.count >= 0 && data.count !== lastPeerCount) {
       lastPeerCount = data.count;
       log(data.transport === 'raw' ? `active direct I2P links: ${data.count}` : `direct Yggdrasil peers up: ${data.count}`);
+    }
+    if (data?.type === 'peer-count' && Number.isSafeInteger(data.i2pLinks) && data.i2pLinks >= 0 && data.i2pLinks !== lastMeshI2pLinks) {
+      lastMeshI2pLinks = data.i2pLinks;
+      log(`I2P links over Yggdrasil: ${data.i2pLinks}`);
     }
     if (data?.type !== 'transport') return;
     awaiting = false;

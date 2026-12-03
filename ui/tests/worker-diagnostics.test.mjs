@@ -104,3 +104,38 @@ test('raw direct links use the live NTCP2 gauge and clear when the router closes
   assert.deepEqual(counts.map(event => event.count), [0, 8, 0]);
   assert.ok(counts.every(event => event.transport === 'raw'));
 });
+
+test('loss of the last mesh peer or resuming offline wakes peering with a cooldown', async t => {
+  const { createWorkerState, processMessage } = await import('../worker.js');
+  const state = createWorkerState(null, undefined, { publicBootstrap: { transport: 'ygg' } });
+  state.router = { closed: false };
+  let count = 0;
+  let retries = 0;
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  globalThis.i2phoneYggPeerCount = async () => count;
+  globalThis.i2phoneYggRetryPeers = async () => { retries++; return true; };
+  t.after(() => {
+    delete globalThis.i2phoneYggPeerCount;
+    delete globalThis.i2phoneYggRetryPeers;
+  });
+  const events = [];
+  const poll = retryIfOffline => processMessage(state, { type: 'peer-count', retryIfOffline }, type => events.push(type));
+  await poll(false);
+  count = 1;
+  await poll(true);
+  assert.equal(retries, 0);
+  count = 0;
+  await poll(false);
+  await poll(true);
+  assert.equal(retries, 1);
+  now += 15000;
+  await poll(false);
+  assert.equal(retries, 1);
+  await poll(true);
+  assert.equal(retries, 2);
+  state.router.closed = true;
+  now += 15000;
+  await poll(true);
+  assert.equal(events.filter(type => type === 'peer-retry').length, 2);
+});

@@ -143,7 +143,7 @@ test('first screen has no passwords or profiles and the softphone keeps a clean 
   for (const id of ['card-pin', 'vault-passphrase', 'profile-select', 'unlock-profile-button', 'export-vault-button']) {
     assert.doesNotMatch(html, new RegExp(`id="${id}"`), id);
   }
-  assert.match(html, /placeholder="Card code or full card text"/);
+  assert.match(html, /<textarea id="card-code"[^>]*placeholder="Paste your card code"/);
   assert.match(html, /autocorrect="off" autocapitalize="none" spellcheck="false"/);
   assert.doesNotMatch(html, /id="import-card-button"/);
   assert.doesNotMatch(html, /id="demo-card-button"|Try demo card/i);

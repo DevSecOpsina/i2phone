@@ -1,0 +1,277 @@
+--- a/upstream/emissary/emissary-core/src/sam/mod.rs
++++ b/upstream/emissary/emissary-core/src/sam/mod.rs
+@@ -172,7 +172,14 @@
+                 SessionKind::Stream, options, receiver, datagram_tx, Box::pin(future), self.netdb.clone(),
+                 None, self.events.clone(), self.profiles.clone(), None,
+             ).run().await?;
+-            R::spawn(async move { SamSession::new(context).await; drop(datagram_rx); });
++            R::spawn(async move {
++                let mut session = SamSession::new(context);
++                if quantity.is_some() {
++                    session.spread_streams_across_tunnels();
++                }
++                session.await;
++                drop(datagram_rx);
++            });
+             let ready = read_line::<R>(&mut control).await?;
+             if !ready.starts_with(b"SESSION STATUS RESULT=OK ") { return Err(Error::NotSupported); }
+             Ok(ClientSession { destination: identity.destination().clone(), session_id, sender, _control: control })
+--- a/upstream/emissary/emissary-core/src/sam/session.rs
++++ b/upstream/emissary/emissary-core/src/sam/session.rs
+@@ -155,6 +155,10 @@
+ }
+
+ impl<R: Runtime> SamSession<R> {
++    pub(super) fn spread_streams_across_tunnels(&mut self) {
++        self.destination.spread_streams_across_tunnels();
++    }
++
+     /// Create new [`SamSession`].
+     pub fn new(context: SamSessionContext<R>) -> Self {
+         let SamSessionContext {
+--- a/upstream/emissary/emissary-core/src/destination/mod.rs
++++ b/upstream/emissary/emissary-core/src/destination/mod.rs
+@@ -796,6 +796,10 @@
+         self.tunnel_pool_handle.shutdown();
+     }
+
++    pub(crate) fn spread_streams_across_tunnels(&mut self) {
++        self.routing_path_manager.spread_streams_across_tunnels();
++    }
++
+     /// Get [`RoutingPathHandle`].
+     pub fn routing_path_handle(&mut self, destination_id: DestinationId) -> RoutingPathHandle<R> {
+         self.routing_path_manager.handle(destination_id)
+--- a/upstream/emissary/emissary-core/src/destination/routing_path.rs
++++ b/upstream/emissary/emissary-core/src/destination/routing_path.rs
+@@ -28,7 +28,11 @@
+ use rand::Rng;
+ use thingbuf::mpsc;
+
+-use alloc::{vec, vec::Vec};
++use alloc::{collections::VecDeque, sync::Arc, vec, vec::Vec};
++#[cfg(feature = "std")]
++use parking_lot::RwLock;
++#[cfg(feature = "no_std")]
++use spin::rwlock::RwLock;
+ use core::{
+     fmt,
+     future::Future,
+@@ -80,6 +84,7 @@
+             Vec<(TunnelId, Duration)>,
+             HashSet<TunnelId>,
+             Vec<(TunnelId, Duration)>,
++            Option<OutboundOrder>,
+         )>,
+     },
+
+@@ -204,6 +209,10 @@
+     }
+ }
+
++// Shared among the phone destination's stream handles. Contains just this pool's
++// healthy outbound IDs, with unused and least-recently selected IDs at the front.
++type OutboundOrder = Arc<RwLock<VecDeque<TunnelId>>>;
++
+ /// Routing path manager.
+ pub struct RoutingPathManager<R> {
+     /// RX channel for receiving commands.
+@@ -225,6 +234,8 @@
+
+     /// Outbound tunnels.
+     outbound_tunnels: HashSet<TunnelId>,
++
++    outbound_order: Option<OutboundOrder>,
+
+     /// Pending lease set queries.
+     pending_queries: HashMap<DestinationId, Vec<oneshot::Sender<Result<(), QueryError>>>>,
+@@ -251,10 +262,17 @@
+             expiring_outbound_tunnels: Vec::new(),
+             inbound_tunnels: HashMap::new(),
+             outbound_tunnels: outbound_tunnels.into_iter().collect(),
++            outbound_order: None,
+             pending_queries: HashMap::new(),
+             subscribers: HashMap::new(),
+             _runtime: Default::default(),
+         }
++    }
++
++    pub(super) fn spread_streams_across_tunnels(&mut self) {
++        self.outbound_order = Some(Arc::new(RwLock::new(
++            self.outbound_tunnels.iter().copied().collect(),
++        )));
+     }
+
+     /// Acquire [`RoutingPathHandle`].
+@@ -281,6 +299,7 @@
+             inbound_tunnels,
+             self.outbound_tunnels.clone(),
+             self.expiring_outbound_tunnels.clone(),
++            self.outbound_order.clone(),
+         )
+     }
+
+@@ -308,7 +327,11 @@
+             ?tunnel_id,
+             "outbound tunnel built",
+         );
+-        self.outbound_tunnels.insert(tunnel_id);
++        if self.outbound_tunnels.insert(tunnel_id) {
++            if let Some(order) = &self.outbound_order {
++                order.write().push_front(tunnel_id);
++            }
++        }
+
+         self.subscribers.values_mut().for_each(|subscribers| {
+             subscribers.retain(|tx| {
+@@ -334,6 +357,9 @@
+
+         self.expiring_outbound_tunnels.push((tunnel_id, expires));
+         self.outbound_tunnels.remove(&tunnel_id);
++        if let Some(order) = &self.outbound_order {
++            order.write().retain(|id| *id != tunnel_id);
++        }
+
+         self.subscribers.values_mut().for_each(|subscribers| {
+             subscribers.retain(|tx| {
+@@ -356,6 +382,10 @@
+             "outbound tunnel expired",
+         );
+         self.expiring_outbound_tunnels.retain(|(tunnel, _)| tunnel != &tunnel_id);
++        if let Some(order) = &self.outbound_order {
++            self.outbound_tunnels.remove(&tunnel_id);
++            order.write().retain(|id| *id != tunnel_id);
++        }
+
+         self.subscribers.values_mut().for_each(|subscribers| {
+             subscribers.retain(|tx| {
+@@ -505,6 +535,7 @@
+                         inbound_tunnels,
+                         self.outbound_tunnels.clone(),
+                         self.expiring_outbound_tunnels.clone(),
++                        self.outbound_order.clone(),
+                     )) {
+                         tracing::debug!(
+                             target: LOG_TARGET,
+@@ -576,7 +607,7 @@
+             .ok()?;
+
+         rx.await.ok().map(
+-            |(rx, cmd_tx, inbound_tunnels, outbound_tunnels, expiring_outbound_tunnels)| {
++            |(rx, cmd_tx, inbound_tunnels, outbound_tunnels, expiring_outbound_tunnels, order)| {
+                 RoutingPathHandle::<R>::new(
+                     destination_id,
+                     rx,
+@@ -584,6 +615,7 @@
+                     inbound_tunnels,
+                     outbound_tunnels,
+                     expiring_outbound_tunnels,
++                    order,
+                 )
+             },
+         )
+@@ -691,6 +723,8 @@
+     /// Lease set query status.
+     lease_set_query_status: LeaseSetQueryStatus,
+
++    outbound_order: Option<OutboundOrder>,
++
+     /// Selected routing path, if any.
+     routing_path: Option<RoutingPath>,
+
+@@ -707,6 +741,7 @@
+         inbound_tunnels: Vec<(TunnelId, Duration)>,
+         outbound_tunnels: HashSet<TunnelId>,
+         expiring_outbound_tunnels: Vec<(TunnelId, Duration)>,
++        outbound_order: Option<OutboundOrder>,
+     ) -> Self {
+         let tunnels = inbound_tunnels
+             .into_iter()
+@@ -734,6 +769,7 @@
+             lease_set_query_status: LeaseSetQueryStatus::Inactive {
+                 num_retries: 0usize,
+             },
++            outbound_order,
+             routing_path: None,
+             tunnels,
+         }
+@@ -788,6 +824,14 @@
+         );
+
+         if !available.is_empty() {
++            if let Some(order) = &self.outbound_order {
++                let mut order = order.write();
++                if let Some(index) = order.iter().position(|id| available.contains(id)) {
++                    let tunnel = order.remove(index)?;
++                    order.push_back(tunnel);
++                    return Some(tunnel);
++                }
++            }
+             return Some(available[(R::rng().next_u32() as usize) % available.len()]);
+         }
+
+@@ -900,8 +944,13 @@
+     /// tunnels are found, start an expiration timer for the inbound tunnel so a new routing path is
+     /// created before the tunnel expires, create and return the new routing path.
+     fn make_routing_path(&mut self) -> Option<RoutingPath> {
+-        let outbound = self.select_outbound_tunnel()?;
+-        let (inbound, expires) = self.select_inbound_tunnel()?;
++        let (outbound, (inbound, expires)) = if self.outbound_order.is_some() {
++            // Reserve a turn only once this stream can actually use the outbound tunnel.
++            let inbound = self.select_inbound_tunnel()?;
++            (self.select_outbound_tunnel()?, inbound)
++        } else {
++            (self.select_outbound_tunnel()?, self.select_inbound_tunnel()?)
++        };
+
+         // `select_inbond_tunnel()` has ensured the tunnel doesn't expire in the next 30 seconds
+         self.inbound_expiration_timer = Some(R::timer(
+@@ -1205,6 +1254,48 @@
+     use futures::StreamExt;
+
+     #[tokio::test(start_paused = true)]
++    async fn phone_streams_spread_over_each_healthy_outbound_tunnel_before_reuse() {
++        let remote = DestinationId::from([1; 32]);
++        let outbound: Vec<_> = (1..=16).map(TunnelId::from).collect();
++        let mut manager =
++            RoutingPathManager::<MockRuntime>::new(DestinationId::from([0; 32]), outbound.clone());
++        manager.spread_streams_across_tunnels();
++        let lease = Lease {
++            router_id: RouterId::from([3; 32]),
++            tunnel_id: TunnelId::from(50),
++            expires: MockRuntime::time_since_epoch() + Duration::from_secs(600),
++        };
++        manager.register_leases(&remote, Ok(vec![lease]));
++        let mut assigned = Vec::new();
++        for _ in 0..16 {
++            // Streaming connections use pending handles bound to the remote Destination.
++            let pending = manager.pending_handle();
++            let mut handle = tokio::select! {
++                handle = pending.bind::<MockRuntime>(remote.clone()) => handle.unwrap(),
++                _ = manager.next() => panic!("unexpected lease set request"),
++            };
++            let path = handle.routing_path().unwrap();
++            assert_eq!(handle.routing_path().unwrap().outbound, path.outbound);
++            assigned.push(path.outbound);
++        }
++        assert_eq!(assigned.iter().collect::<HashSet<_>>().len(), outbound.len());
++        // A different stream waiting for remote leases cannot consume a healthy turn.
++        assert!(manager.handle(DestinationId::from([2; 32])).routing_path().is_none());
++        assert_eq!(
++            manager.handle(remote.clone()).routing_path().unwrap().outbound,
++            assigned[0],
++        );
++        let mut waiting = manager.handle(remote.clone());
++        let fresh = TunnelId::from(99);
++        manager.register_outbound_tunnel_built(fresh);
++        assert!((&mut waiting).now_or_never().is_none());
++        assert_eq!(waiting.routing_path().unwrap().outbound, fresh);
++        manager.register_outbound_tunnel_expiring(assigned[1]);
++        manager.register_outbound_tunnel_expired(assigned[2]);
++        assert_eq!(manager.handle(remote).routing_path().unwrap().outbound, assigned[3]);
++    }
++
++    #[tokio::test(start_paused = true)]
+     async fn new_lease_set_retires_superseded_routes() {
+         let remote = DestinationId::random();
+         let outbound = TunnelId::random();

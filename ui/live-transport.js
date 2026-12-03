@@ -17,6 +17,9 @@ const MAX_LANE_BACKLOG = 16384;
 const OPEN_ATTEMPTS = 3;
 const RETRY_BASE_MS = 250;
 const RETRY_MAX_MS = 30_000;
+// The gateway expires an unregistered session 90 s after its first AUTH.
+// Leave time to replace a stream that accepts a write but never answers.
+const INITIAL_AUTH_TIMEOUT_MS = 20_000;
 // All 16 streams connect at once over a router that already has its tunnels.
 // A stream connect can take up to LANE_CONNECT_TIMEOUT_MS, so one retry fits.
 const OPEN_TIMEOUT_MS = 2 * LANE_CONNECT_TIMEOUT_MS;
@@ -77,7 +80,7 @@ export class FrameReader {
 export class LiveTransport {
   constructor({
     card, wasm, router, port = STREAM_PORT, connectTimeoutMs = LANE_CONNECT_TIMEOUT_MS, timeoutMs = OPEN_TIMEOUT_MS,
-    openAttempts = OPEN_ATTEMPTS, retryBaseMs = RETRY_BASE_MS, redundantLanes = true,
+    openAttempts = OPEN_ATTEMPTS, retryBaseMs = RETRY_BASE_MS, initialAuthTimeoutMs = INITIAL_AUTH_TIMEOUT_MS, redundantLanes = true,
     onControl, onAudio, onProgress, onLaneClosed, onLaneRestored, onClosed,
   }) {
     if (!card?.serverB32 || !card?.cardCode) throw new Error('Card has no I2P destination');
@@ -87,6 +90,7 @@ export class LiveTransport {
     this.router = router;
     this.port = port;
     this.connectTimeoutMs = connectTimeoutMs;
+    this.initialAuthTimeoutMs = initialAuthTimeoutMs;
     this.timeoutMs = timeoutMs;
     this.openAttempts = Math.max(1, openAttempts);
     this.retryBaseMs = retryBaseMs;
@@ -236,6 +240,9 @@ export class LiveTransport {
       slot.lane = lane;
       try {
         sentAt = Date.now();
+        if (!this.established) {
+          slot.deadline = setTimeout(() => lost('lane authentication timed out'), this.initialAuthTimeoutMs);
+        }
         this.write(laneId, slot, engineCall(() => this.engine.auth_frame(laneId)));
       } catch (error) {
         lost(error.message);

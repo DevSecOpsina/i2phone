@@ -60,7 +60,9 @@ Run `node scripts/test-ygg-peers.cjs` with Playwright Core and Chromium to repea
 
 The signed snapshot inspected on December 1, 2026 contained four RouterInfos with Yggdrasil NTCP2 addresses out of 70. [Snapshot used for inspection](https://github.com/DevSecOpsina/i2phone/blob/546e01d4872eb03abbcbec69b03c6777481ca7d6/snapshot.tar.gz)
 
-In the installed IWA, the native NTCP2 router targets eight inbound and eight outbound exploratory tunnels. The display reads its current NTCP2 connection gauge. Multiple tunnels can share a router. In a browser tab the display counts active remote Yggdrasil identities, and each phone uses its own worker's count.
+Each handset reports its own active connections. The installed IWA displays accepted NTCP2 connections. A regular tab can show both counts, for example `1 Yggdrasil peer · 4 I2P links` when four NTCP2 connections run over one WebSocket neighbor. After the last neighbor disconnects, the handset displays `Reconnecting` and asks Yggdrasil to retry. Returning to a visible tab or regaining connectivity can also wake a pending reconnect. The startup log records these requests.
+
+The IWA uses eight inbound and eight outbound exploratory tunnels for router traffic. The phone destination sizes its call tunnel pool from the eligible routers in its verified bootstrap snapshot, targeting three to 16 tunnels per direction. The 16 phone streams authenticate concurrently. New routes use each healthy local outbound tunnel before reusing one. Tunnels may share a next hop. Each initial stream retries individually if its gateway authentication response times out.
 
 ## Local verification
 

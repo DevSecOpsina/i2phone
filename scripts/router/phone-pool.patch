@@ -1,0 +1,128 @@
+--- a/upstream/emissary/emissary-core/src/sam/mod.rs
++++ b/upstream/emissary/emissary-core/src/sam/mod.rs
+@@ -149,9 +149,20 @@
+         }
+
+         pub async fn create(&self, identity: &ClientIdentity) -> crate::Result<ClientSession<R>> {
++            self.create_with_tunnel_quantity(identity, None).await
++        }
++
++        /// Use the embedded destination's own inbound and outbound tunnel pool.
++        pub async fn create_with_tunnel_quantity(&self, identity: &ClientIdentity, quantity: Option<usize>) -> crate::Result<ClientSession<R>> {
+             let (mut control, driver_control) = R::memory_stream_pair().ok_or(Error::NotSupported)?;
+             let session_id: Arc<str> = Arc::from(base64_encode(identity.destination().id().to_vec()));
+-            let config = TunnelPoolConfig { name: Str::from(Arc::clone(&session_id)), num_inbound_hops: Self::INBOUND_HOPS, num_outbound_hops: Self::OUTBOUND_HOPS, ..TunnelPoolConfig::default() };
++            let mut config = TunnelPoolConfig { name: Str::from(Arc::clone(&session_id)), num_inbound_hops: Self::INBOUND_HOPS, num_outbound_hops: Self::OUTBOUND_HOPS, ..TunnelPoolConfig::default() };
++            if let Some(quantity) = quantity {
++                // SAM and LeaseSet2 permit at most sixteen inbound leases.
++                if !(1..=16).contains(&quantity) { return Err(Error::NotSupported); }
++                config.num_inbound = quantity;
++                config.num_outbound = quantity;
++            }
+             let future = self.tunnels.create_tunnel_pool(config).map_err(|_| Error::EssentialTaskClosed)?;
+             let (sender, receiver) = with_recycle(32, SamSessionCommandRecycle::default());
+             let (datagram_tx, datagram_rx) = channel(1);
+--- a/src/network.rs
++++ b/src/network.rs
+@@ -447,6 +447,15 @@
+         identity: ClientIdentity,
+         config_json: &str,
+         on_event: js_sys::Function,
++    ) -> Result<BrowserNetwork, JsValue> {
++        Self::start_with_pool(identity, config_json, on_event, false).await
++    }
++
++    async fn start_with_pool(
++        identity: ClientIdentity,
++        config_json: &str,
++        on_event: js_sys::Function,
++        phone: bool,
+     ) -> Result<BrowserNetwork, JsValue> {
+         let config = validate_config(config_json).map_err(|e| JsValue::from_str(&e))?;
+
+@@ -499,6 +508,11 @@
+                 "active",
+                 "Verifying peer signatures and initializing router",
+             );
++            let quantity = if phone {
++                phone_tunnel_quantity(&config.transport, snapshot.routers.len())
++            } else {
++                None
++            };
+             let mut router_config = client_config(snapshot.routers, ygg);
+             if config.transport == "raw" {
+                 if let Some(pool) = &mut router_config.exploratory {
+@@ -547,7 +561,7 @@
+                 "active",
+                 "Building outbound paths",
+             );
+-            let creating = client_handle.create(&identity);
++            let creating = client_handle.create_with_tunnel_quantity(&identity, quantity);
+             futures::pin_mut!(creating);
+             let mut previous = None;
+             let mut handshake_reported = false;
+--- a/upstream/emissary/emissary-core/src/sam/session.rs
++++ b/upstream/emissary/emissary-core/src/sam/session.rs
+@@ -22,7 +22,7 @@
+     error::QueryError,
+     events::EventHandle,
+     i2cp::{I2cpPayload, I2cpPayloadBuilder},
+-    primitives::{Destination as Dest, DestinationId, LeaseSet2, LeaseSet2Header, Mapping},
++    primitives::{Destination as Dest, DestinationId, Lease, LeaseSet2, LeaseSet2Header, Mapping},
+     protocol::Protocol,
+     runtime::{AddressBook, JoinSet, Runtime},
+     sam::{
+@@ -63,6 +63,16 @@
+
+ /// Logging target for the file.
+ const LOG_TARGET: &str = "emissary::sam::session";
++
++// Expiring tunnels and their replacements can briefly overlap. The destination
++// can keep using them locally, while a signed LeaseSet2 can contain at most 16.
++fn advertised_leases(mut leases: Vec<Lease>) -> Vec<Lease> {
++    if leases.len() > 16 {
++        leases.sort_unstable_by_key(|lease| core::cmp::Reverse(lease.expires));
++        leases.truncate(16);
++    }
++    leases
++}
+
+ /// Active SAMv3 session.
+ pub struct SamSession<R: Runtime> {
+@@ -207,7 +217,7 @@
+                         published: R::time_since_epoch().as_secs() as u32,
+                     },
+                     public_keys: public_key_context.public_keys(),
+-                    leases: inbound.values().cloned().collect(),
++                    leases: advertised_leases(inbound.values().cloned().collect()),
+                 }
+                 .serialize(&signing_key),
+             );
+@@ -1348,7 +1358,7 @@
+                                 published: R::time_since_epoch().as_secs() as u32,
+                             },
+                             public_keys: self.public_key_context.public_keys(),
+-                            leases,
++                            leases: advertised_leases(leases),
+                         }
+                         .serialize(&self.signing_key),
+                     );
+@@ -1416,6 +1426,18 @@
+
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn rollover_advertises_sixteen_longest_lived_leases() {
++        let leases = (0..18u32).map(|i| crate::primitives::Lease {
++            router_id: crate::primitives::RouterId::random(),
++            tunnel_id: crate::primitives::TunnelId::from(i),
++            expires: core::time::Duration::from_secs(i as u64),
++        }).collect();
++        let advertised = super::advertised_leases(leases);
++        assert_eq!(advertised.len(), 16);
++        assert!(advertised.iter().all(|lease| lease.expires.as_secs() >= 2));
++    }
++
+     use super::*;
+     use crate::{
+         crypto::SigningPrivateKey,

@@ -153,6 +153,16 @@ func phonePeerCount(_ []js.Value) (js.Value, error) {
 	return js.ValueOf(len(keys)), nil
 }
 
+func phoneRetryPeers(_ []js.Value) (js.Value, error) {
+	phoneMu.Lock()
+	defer phoneMu.Unlock()
+	if phoneCurrent == nil {
+		return js.ValueOf(false), nil
+	}
+	phoneCurrent.node.core.RetryPeersNow()
+	return js.ValueOf(true), nil
+}
+
 // Listen only inside VTun on this node's ephemeral cryptographic Ygg address.
 // No host network bind or persistent listener is created.
 func phoneListen(_ []js.Value) (js.Value, error) {
@@ -415,6 +425,7 @@ func registerPhoneAPI() {
 	phoneBind("i2phoneYggStart", phoneStart)
 	phoneBind("i2phoneYggReady", phoneReady)
 	phoneBind("i2phoneYggPeerCount", phonePeerCount)
+	phoneBind("i2phoneYggRetryPeers", phoneRetryPeers)
 	phoneBind("i2phoneYggListen", phoneListen)
 	phoneBind("i2phoneYggAccept", phoneAccept)
 	phoneBind("i2phoneYggUnlisten", phoneUnlisten)

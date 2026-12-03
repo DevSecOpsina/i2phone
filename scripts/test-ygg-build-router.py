@@ -35,7 +35,8 @@ def main():
             subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(ROOT / 'scripts/router' / patch)], cwd=router, check=True)
         with (router / 'src/network.rs').open('a') as network:
             network.write('\n' + (ROOT / 'scripts/router/phone-network.rs').read_text())
-        subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(ROOT / 'scripts/router/ygg-transport.patch')], cwd=router, check=True)
+        for patch in ('ygg-transport.patch', 'phone-pool.patch', 'phone-routing.patch'):
+            subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(ROOT / 'scripts/router' / patch)], cwd=router, check=True)
 
         network = router / 'src/network.rs'
         old = '            let ntcp2_baseline = crate::metrics::metrics_snapshot().counter("ntcp2_handshake_success_count");'

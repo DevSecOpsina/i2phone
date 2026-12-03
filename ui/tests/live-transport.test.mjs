@@ -179,7 +179,7 @@ function createGateway(card, script = {}) {
           gateway.auths.push({ ...auth, valid });
           this.laneId = auth.lane_id;
           gateway.lanes.set(this.laneId, this);
-          if (this.authMode === 'silent-auth') continue;
+          if (this.authMode === 'silent-auth' || gateway.script.silentFirstAuth?.delete(this.laneId)) continue;
           this.reply(frame('', valid && this.authMode !== 'reject-auth'
             ? { type: 'AUTH_OK', session_id: auth.session_id, lane_id: auth.lane_id, server_b32: card.serverB32 }
             : { type: 'ERROR', reason: 'authentication failed' }));
@@ -784,6 +784,26 @@ test('a lane that fails to open is retried and a superseded connect is discarded
   assert.equal(other.router, null);
   assert.equal(second.connects.length, 0);
   assert.equal(second.networks[0].closed, true);
+});
+
+test('startup replaces only the lane with a missing AUTH reply', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const gateway = createGateway(CARD, {silentFirstAuth: new Set([5])});
+  const state = createWorkerState(CARD, '9'.repeat(32), {live: true, deps: {
+    wasm, routerModule: gateway.routerModule, initialAuthTimeoutMs: 250, timeoutMs: 5000, retryBaseMs: 2,
+  }});
+  t.after(() => disconnectLive(state));
+  processMessage(state, {type: 'connect'}, () => {});
+  assert.equal(await state.connecting, true);
+  assert.equal(gateway.active, 16);
+  assert.equal(gateway.streams.length, 17);
+  assert.deepEqual(gateway.streams.filter(stream => stream.closed).map(stream => stream.laneId), [5]);
+  const auths = gateway.auths.filter(auth => auth.lane_id === 5);
+  assert.equal(auths.length, 2);
+  assert.ok(auths.every(auth => auth.valid));
+  assert.notEqual(auths[0].nonce_hex, auths[1].nonce_hex);
+  assert.equal(gateway.controls.filter(item => item.message.type === 'REGISTER').length, 1);
 });
 
 test('page startup and registration share the public router and never fetch the private bootstrap', async t => {

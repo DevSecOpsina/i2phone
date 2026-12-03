@@ -50,6 +50,8 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     router: null,
     routerStarting: null,
     routerAbort: null,
+    lastYggPeerCount: 0,
+    lastYggRetryAt: -Infinity,
     live: null,
     // Short trial invitations use this placeholder instead of a SIP credential.
     // It suppresses preview dialing before the gateway confirms the plan.
@@ -388,6 +390,7 @@ export async function connectLive(state, emit, message = {}) {
       router,
       port: state.deps.streamPort,
       connectTimeoutMs: state.deps.connectTimeoutMs,
+      initialAuthTimeoutMs: state.deps.initialAuthTimeoutMs,
       timeoutMs: state.deps.timeoutMs,
       openAttempts: state.deps.openAttempts,
       retryBaseMs: state.deps.retryBaseMs,
@@ -543,17 +546,29 @@ export function processMessage(state, message, emit) {
         emit('sms-result', { accepted: false, detail: error.message });
       }
       return;
-    case 'peer-count':
-      if (state.publicBootstrap?.transport === 'raw') {
-        let count = 0;
-        if (state.networkMetrics && (state.routerStarting || (state.router && !state.router.closed && !state.router.failure))) {
-          count = JSON.parse(state.networkMetrics()).gauges.ntcp2_connection_count ?? 0;
-        }
-        emit('peer-count', { count, transport: 'raw' });
+    case 'peer-count': {
+      const transport = state.publicBootstrap?.transport;
+      if (transport !== 'raw' && transport !== 'ygg') return;
+      const running = state.routerStarting || (state.router && !state.router.closed && !state.router.failure);
+      const i2pLinks = running && state.networkMetrics
+        ? JSON.parse(state.networkMetrics()).gauges.ntcp2_connection_count ?? 0 : 0;
+      if (transport === 'raw') {
+        emit('peer-count', { count: i2pLinks, transport: 'raw' });
       } else if (typeof globalThis.i2phoneYggPeerCount === 'function') {
-        globalThis.i2phoneYggPeerCount().then(count => emit('peer-count', { count })).catch(() => {});
+        return globalThis.i2phoneYggPeerCount().then(async count => {
+          const lostPeers = state.lastYggPeerCount > 0 && count === 0;
+          state.lastYggPeerCount = count;
+          emit('peer-count', { count, i2pLinks });
+          const now = performance.now();
+          if (count === 0 && (lostPeers || message.retryIfOffline === true) && running
+            && now - state.lastYggRetryAt >= 15000 && typeof globalThis.i2phoneYggRetryPeers === 'function') {
+            state.lastYggRetryAt = now;
+            if (await globalThis.i2phoneYggRetryPeers()) emit('peer-retry', {});
+          }
+        }).catch(() => {});
       }
       return;
+    }
     case 'prepare-router':
       if (!state.card) prepareRouter(state, emit);
       return;

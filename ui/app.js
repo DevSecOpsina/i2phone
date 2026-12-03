@@ -160,19 +160,25 @@ const peerLink = element('peer-link');
 const peerCaption = element('peer-caption');
 const rawDirect = publicBootstrap?.transport === 'raw';
 const tracksDirectPeers = rawDirect || publicBootstrap?.transport === 'ygg';
-function requestPeerCount() {
-  if (!document.hidden) (state.worker ?? preparedWorker)?.postMessage({ type: 'peer-count' });
+function requestPeerCount(retryIfOffline = false) {
+  if (!document.hidden) (state.worker ?? preparedWorker)?.postMessage({ type: 'peer-count', retryIfOffline });
 }
 
 // Display the transport measurement from this handset’s worker.
 function trackDirectPeers(worker) {
   let searching = false;
+  let wasConnected = false;
   let count = 0;
+  let i2pLinks = 0;
   function render() {
     const mode = count ? 'linked' : searching ? 'searching' : 'idle';
     const name = rawDirect ? 'I2P link' : 'direct peer';
-    const caption = count ? `${count} ${name}${count === 1 ? '' : 's'} connected`
-      : searching ? `0 ${name}s · Searching` : `0 ${name}s connected`;
+    const status = wasConnected ? 'Reconnecting' : 'Searching';
+    const direct = count ? `${count} ${name}${count === 1 ? '' : 's'} connected`
+      : searching ? `0 ${name}s · ${status}` : `0 ${name}s connected`;
+    const caption = !rawDirect && count > 0 && i2pLinks > 0
+      ? `${count} Yggdrasil ${count === 1 ? 'peer' : 'peers'} · ${i2pLinks} I2P ${i2pLinks === 1 ? 'link' : 'links'}`
+      : direct;
     peerLink.dataset.state = mode;
     if (peerCaption.textContent !== caption) peerCaption.textContent = caption;
     peerLink.hidden = false;
@@ -181,6 +187,7 @@ function trackDirectPeers(worker) {
   worker.addEventListener('error', () => {
     if (worker !== (state.worker ?? preparedWorker)) return;
     count = 0;
+    i2pLinks = 0;
     searching = false;
     render();
   });
@@ -192,6 +199,8 @@ function trackDirectPeers(worker) {
       requestPeerCount();
     } else if (data.type === 'peer-count' && Number.isSafeInteger(data.count) && data.count >= 0) {
       count = data.count;
+      if (count > 0) wasConnected = true;
+      i2pLinks = Number.isSafeInteger(data.i2pLinks) ? data.i2pLinks : 0;
       render();
     } else if (data.type === 'transport' && ['offline', 'expired', 'loopback'].includes(data.mode)) {
       searching = false;
@@ -1046,7 +1055,11 @@ function wireEvents() {
 wireEvents();
 if (tracksDirectPeers) {
   setInterval(requestPeerCount, 3000);
-  document.addEventListener('visibilitychange', requestPeerCount);
+  document.addEventListener('visibilitychange', () => requestPeerCount(true));
+  window.addEventListener('online', () => requestPeerCount(true));
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) requestPeerCount(true);
+  });
 }
 preparePhoneWorker();
 renderRecentCalls();

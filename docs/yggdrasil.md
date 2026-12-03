@@ -12,7 +12,7 @@ The tab runs a Yggdrasil node and a TCP/IPv6 stack in WebAssembly. A public Yggd
 
 ## Public deployment configuration
 
-Set `transport` to `ygg` in the public bootstrap. Keep the existing `snapshot_url` and `snapshot_signing_key` (or pinned `snapshot_sha256`). An explicit `ygg_peers` array selects the operator's public WSS peers. Omitting that field uses the [catalog of browser candidates](../ui/ygg-peers.json) at build time. At least one peer must accept the site's browser Origin and complete Yggdrasil peering. The overlay peer and the I2P router may be different nodes. The WSS peer sees the browser's network address and Yggdrasil peering traffic.
+Set `transport` to `ygg` in the public bootstrap. Keep the existing `snapshot_url` and `snapshot_signing_key` (or pinned `snapshot_sha256`). An explicit `ygg_peers` array selects the operator's public WebSocket peers. Omitting that field uses the [catalog of browser candidates](../ui/ygg-peers.json) at build time. At least one peer must accept the site's browser Origin and complete Yggdrasil peering. The overlay peer and the I2P router may be different nodes. The direct peer sees the browser's network address and Yggdrasil peering traffic.
 
 The GitHub Pages workflow also selects `ygg` when the shared repository configuration specifies `raw`. Both builds use the same snapshot URL and trust anchor. An explicit Yggdrasil peer list or forwarder configuration passes through the Pages workflow unchanged.
 
@@ -22,11 +22,15 @@ The [directory snapshot](yggdrasil-public-peers.csv) contains all 423 distinct U
 
 The [complete WS/WSS inventory](yggdrasil-websocket-peers.csv) combines current and historical listings with operator-published browser endpoints. Rows preserve key pins and paths. The HTTP column records a successful upgrade from either Cambodia or France. The native France probe used Yggdrasil 0.5.14 and up to four simultaneous candidates for 40 seconds per group. Of 38 URIs, 25 exchanged traffic with 23 distinct peer identities. The public key column records the observed identity.
 
-A phone on an HTTPS page can dial public WSS endpoints directly. The browser node registers all configured WSS candidates and keeps successful links concurrently. Open **Startup log** to see the live count of distinct connected Yggdrasil peers. The 16 application streaming lanes are counted separately. In Cromite on an HONOR KOZ-AL00, one of 13 published WSS candidates completed browser peering from the Pages origin. The server-side WS results are useful for native clients.
+The default pool contains nine WSS and 22 WS URLs. Each WS entry previously completed native peering from France. Aliases with the same observed WS peer key are represented once. The browser chooses transports automatically. The ordinary HTTPS Pages app selects public WSS endpoints. A copy served from an HTTP loopback address such as `http://localhost:8764/` can use WS and WSS in parallel while retaining access to Web Crypto. To run the published build locally, serve its extracted site directory with `python3 -m http.server 8764 --bind 127.0.0.1`. The local server serves application files; peer sockets originate in the browser.
+
+**Startup log** shows eligible candidates by scheme and how many public WS addresses were skipped. The handset counts remote Yggdrasil identities after successful peering. Yggdrasil selects overlay routes; the 16 application streams are separate and can share a physical link.
+
+On December 3, Cromite on an HONOR KOZ-AL00 rejected a public WS attempt from Pages with `SecurityError`. From HTTP localhost, none of 30 published WS candidates tested completed a WebSocket upgrade on this network. Four sampled endpoints returned HTTP 403 with the real browser Origin. Singapore's WSS endpoint accepted the browser. A Chromium integration test with independent WS and WSS Yggdrasil nodes established both handshakes and echoed 98,321 bytes over each at the same time.
 
 ### Browser results on December 1, 2026
 
-Chromium tried all 13 candidates from the Pages origin `https://devsecopsina.github.io` using the `ygg-ws` subprotocol and normal certificate validation. One peer completed Yggdrasil peering from the test network, `wss://asia.deinfra.org/yws` in Singapore. The local build lists it first among nine browser defaults. The operator publishes the WSS path in a [browser chat client](https://github.com/cleverfox/yggdrasil-lite/blob/383c9b67cc53685f3bc228697ce0609be136a8e8/examples/wasm-chat/www/app.js#L9) and identifies the node in the [Singapore directory](https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/asia/singapore.md).
+Chromium tried all 13 candidates from the Pages origin `https://devsecopsina.github.io` using the `ygg-ws` subprotocol and normal certificate validation. One peer completed Yggdrasil peering from the test network, `wss://asia.deinfra.org/yws` in Singapore. The local build lists it first among the nine WSS defaults. The operator publishes the WSS path in a [browser chat client](https://github.com/cleverfox/yggdrasil-lite/blob/383c9b67cc53685f3bc228697ce0609be136a8e8/examples/wasm-chat/www/app.js#L9) and identifies the node in the [Singapore directory](https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/asia/singapore.md).
 
 Fresh browser sessions loaded the local release build at the Pages origin. Each connected to the public Singapore peer, verified the signed I2P snapshot, authenticated an NTCP2 session and built inbound and outbound I2P tunnels. Times are elapsed from startup, measured once per browser. The public-path test ended at application destination readiness, before opening a phone card.
 
@@ -72,7 +76,7 @@ node scripts/test-ygg-router-inbound.cjs
 python3 scripts/test-ygg-mesh.py --snapshot "$YGG_BOOTSTRAP_SNAPSHOT"
 ```
 
-The tests use Playwright Core, its browser engines, Python with `cryptography` and the `i2pd` executable. They start isolated browser profiles and a loopback WSS peer with a temporary test certificate.
+The tests use Playwright Core, its browser engines, Python with `cryptography` and the `i2pd` executable. They start isolated browser profiles and independent loopback WS and WSS peers. The WSS fixture uses a temporary test certificate.
 
 - The carrier test compares 98,321 bytes between two browser workers over a temporary mesh listener and checks shutdown and restart.
 - The three-browser native test runs `start_phone_network` from the production WASM package. The browser verifies the native responder's identity and completes its side of the handshake. A second worker supplies a damaged RouterInfo signature and checks that no connection attempt occurs. The fixture forwards its virtual TCP service to i2pd on loopback IPv4.

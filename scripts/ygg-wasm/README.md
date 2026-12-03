@@ -17,7 +17,7 @@ VTun module: this keeps the incoming TCP backlog at 16 instead of the upstream
 default of 4096.
 
 `ui/ygg-wasm.js` exports `startYggCarrier(peers, {signal})`; it starts one
-ephemeral browser-worker node and returns once a configured WSS peer is up.
+ephemeral browser-worker node and returns once a configured peer is up. The page selects WSS on HTTPS and both WS and WSS on HTTP localhost. All selected peers remain registered with the same node.
 Its `socket('[IPv6]:port')` returns a WebSocket-shaped binary TCP adapter for a
 Yggdrasil address. `endpoint` exposes this ephemeral node's real Ygg IPv6 and
 random high VTun TCP port; `listen((socket, peer) => ...)` starts accepting

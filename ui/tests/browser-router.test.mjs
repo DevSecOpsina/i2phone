@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigFromCard, routerConfigured, StreamLane } from '../browser-router.js';
 import { CARD } from './router-test-card.mjs';
-import { publicRouterConfig, validatePublicBootstrap, YGG_PEER_UNAVAILABLE } from '../router-bootstrap.js';
+import { eligibleYggPeers, publicRouterConfig, validatePublicBootstrap, YGG_PEER_UNAVAILABLE } from '../router-bootstrap.js';
 
 const tick = () => new Promise((done) => setImmediate(done));
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -18,16 +18,27 @@ test('Yggdrasil bootstrap separates the carrier peer list from verified I2P rout
   assert.deepEqual(validatePublicBootstrap(meshBootstrap), meshBootstrap);
   const pinnedPeer = `wss://peer.example/ygg?key=${'aa'.repeat(32)}`;
   assert.deepEqual(validatePublicBootstrap({ ...meshBootstrap, ygg_peers: [pinnedPeer] }).ygg_peers, [pinnedPeer]);
+  const mixed = [pinnedPeer, 'ws://second.example/'];
+  assert.deepEqual(validatePublicBootstrap({ ...meshBootstrap, ygg_peers: mixed }).ygg_peers, mixed);
+  assert.deepEqual(eligibleYggPeers(mixed, 'https:'), [pinnedPeer]);
+  assert.deepEqual(eligibleYggPeers(mixed, 'http:'), mixed);
   assert.deepEqual(await publicRouterConfig(meshBootstrap), {
     transport: 'ygg', snapshot_url: meshBootstrap.snapshot_url, snapshot_sha256: meshBootstrap.snapshot_sha256,
   });
   for (const patch of [{ ygg_peers: [] }, { ygg_peers: 'wss://peer.example/' },
-    { ygg_peers: ['ws://peer.example/'] }, { ygg_peers: ['wss://user@peer.example/'] },
+    { ygg_peers: ['ws://peer.example/?password=abc'] }, { ygg_peers: ['wss://user@peer.example/'] },
     { ygg_peers: ['wss://127.0.0.1/'] }, { ygg_peers: ['wss://peer.example/?password=private'] },
     { transport: 'raw' }, { forwarder_url: 'wss://peer.example/' },
     { capability: 'a'.repeat(43) }]) {
     assert.throws(() => validatePublicBootstrap({ ...meshBootstrap, ...patch }));
   }
+});
+
+test('a public WS-only list gives an actionable error on a WSS-only origin', async () => {
+  await assert.rejects(BrowserI2PRouter.start({
+    publicBootstrap: { ...meshBootstrap, ygg_peers: ['ws://one.example/'] },
+    startCarrier: () => assert.fail('no eligible peer should be dialled'),
+  }), /requires a public WSS peer/);
 });
 
 test('each mesh router owns its carrier and waits for Yggdrasil before starting I2P', async () => {

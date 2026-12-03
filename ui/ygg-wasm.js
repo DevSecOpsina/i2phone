@@ -49,7 +49,7 @@ function validatePeers(peers) {
   return peers.map(peer => {
     if (typeof peer !== 'string' || /[\s,]/.test(peer)) throw new TypeError('Invalid Yggdrasil peer');
     const url = new URL(peer);
-    if (url.protocol !== 'wss:' || url.username || url.password || url.hash) throw new TypeError('Yggdrasil peers require WSS without credentials');
+    if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password || url.hash) throw new TypeError('Yggdrasil peers require WS or WSS without credentials');
     if (peer.includes('?') && !/^\?key=[0-9a-f]{64}$/i.test(url.search)) throw new TypeError('Invalid Yggdrasil peer key');
     return peer;
   });

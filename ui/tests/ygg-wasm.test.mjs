@@ -32,8 +32,9 @@ function mock() {
 test('peer key is preserved, frames stay ordered, input backpressure retries the same bytes', async () => {
   const api = mock();
   const peer = `wss://peer.example/ygg?key=${'ab'.repeat(32)}`;
-  const carrier = await startYggCarrier([peer], {api});
-  assert.deepEqual(api.calls[0], ['start', [peer]]);
+  const peers = [peer, 'ws://second.example/ygg'];
+  const carrier = await startYggCarrier(peers, {api});
+  assert.deepEqual(api.calls[0], ['start', peers]);
   const socket = carrier.socket('[200::1]:12345');
   const opened = defer(); socket.onopen = opened.resolve;
   await opened.promise;
@@ -176,7 +177,7 @@ test('a new carrier waits for the previous carrier shutdown', async () => {
 
 test('rejects invalid peer URLs and arbitrary query options', async () => {
   const api = mock();
-  for (const url of ['ws://peer.example/', 'wss://peer.example/?password=foo', 'wss://peer.example/?key=1234', 'wss://user:pass@peer.example/', 'wss://peer.example/,wss://other.example/']) {
+  for (const url of ['tcp://peer.example/', 'wss://peer.example/?password=foo', 'wss://peer.example/?key=1234', 'wss://user:pass@peer.example/', 'wss://peer.example/,wss://other.example/']) {
     await assert.rejects(startYggCarrier([url], {api}));
   }
   assert.equal(api.calls.length, 0);

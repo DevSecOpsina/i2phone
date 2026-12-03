@@ -7,7 +7,7 @@ import { voiceChoice } from './voice-choice.js';
 import { scriptURL } from './script-url.js';
 import { observeWorker, startupNotice } from './worker-diagnostics.js';
 import { publicBootstrap } from './public-bootstrap.js';
-import { cardBootstrapError, fullTrialRequired, missingPublicBootstrap, mixedBootstrap, isStartupReason } from './router-bootstrap.js';
+import { eligibleYggPeers, cardBootstrapError, fullTrialRequired, missingPublicBootstrap, mixedBootstrap, isStartupReason } from './router-bootstrap.js';
 import { connectionProgress } from './connection-progress.js';
 import { bytesToHex } from './encoding.js';
 import { encodeCardCode, LANE_COUNT, normalizeTargetNumber, parseUserCard } from './protocol.js';
@@ -213,6 +213,13 @@ element('copy-log').addEventListener('click', async event => {
   }
 });
 startupLogger.info('[i2phone startup] opening phone');
+if (publicBootstrap?.transport === 'ygg' && Array.isArray(publicBootstrap.ygg_peers)) {
+  const peers = eligibleYggPeers(publicBootstrap.ygg_peers);
+  const secure = peers.filter(peer => /^wss:/i.test(peer)).length;
+  const skipped = publicBootstrap.ygg_peers.length - peers.length;
+  startupLogger.info(`[i2phone startup] configured direct candidates: ${secure} WSS, ${peers.length - secure} WS`);
+  if (skipped) startupLogger.info(`[i2phone startup] ${skipped} public WS candidates skipped on this origin`);
+}
 
 function createPhoneWorker() {
   const worker = new Worker(scriptURL('worker'), { type: 'module' });

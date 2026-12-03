@@ -9,12 +9,13 @@ export async function renewedSnapshotDigest(card, fetcher = globalThis.fetch) {
   return await signedSnapshotDigest(card.snapshotUrl, dest.slice(352, 384), fetcher).catch(() => null) ?? pin;
 }
 
-function publicURL(value, protocol, allowPeerKey = false) {
+function publicURL(value, protocol, isPeer = false) {
   let url;
   try { url = new URL(value); } catch { throw new Error('Invalid public bootstrap URL'); }
   const host = url.hostname.replace(/\.$/, '');
-  const pinnedPeer = allowPeerKey && /^\?key=[a-f\d]{64}$/i.test(url.search);
-  if (typeof value !== 'string' || url.protocol !== protocol || url.username || url.password || (url.search && !pinnedPeer) || url.hash ||
+  const pinnedPeer = isPeer && /^\?key=[a-f\d]{64}$/i.test(url.search);
+  const allowedScheme = url.protocol === protocol || (isPeer && url.protocol === 'ws:');
+  if (typeof value !== 'string' || !allowedScheme || url.username || url.password || (url.search && !pinnedPeer) || url.hash ||
       !host.includes('.') || /(?:^|\.)(?:localhost|local|internal|invalid|i2p)$/.test(host) ||
       /^(?:0|10|127|169\.254|172\.(?:1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9.]+$/.test(host)) {
     throw new Error('Public bootstrap requires secure public URLs');
@@ -46,7 +47,7 @@ export function validatePublicBootstrap(value) {
     }
   }
   if (ygg) {
-    if (!Array.isArray(value.ygg_peers) || !value.ygg_peers.length) throw new Error('Yggdrasil requires at least one WSS peer');
+    if (!Array.isArray(value.ygg_peers) || !value.ygg_peers.length) throw new Error('Yggdrasil requires at least one WebSocket peer');
     const peers = [...new Set(value.ygg_peers.map(peer => publicURL(peer, 'wss:', true)))];
     return { snapshot_url: value.snapshot_url, [anchor]: value[anchor], transport: 'ygg', ygg_peers: peers };
   }
@@ -54,6 +55,13 @@ export function validatePublicBootstrap(value) {
   return Object.fromEntries(fields.map(name => [name, value[name]]));
 }
 
+// An HTTPS document cannot open a cleartext socket to a public peer.
+// The local HTTP edition keeps Web Crypto and can dial both transports.
+export function eligibleYggPeers(peers, protocol = globalThis.location?.protocol) {
+  return protocol === 'http:' ? peers : peers.filter(peer => /^wss:/i.test(peer));
+}
+
+export const YGG_WSS_REQUIRED = 'This page requires a public WSS peer. Only WS peers are configured.';
 export const missingPublicBootstrap = 'This deployment needs a public I2P bootstrap configuration.';
 export const mixedBootstrap = 'This card shares its private bootstrap settings with the public deployment.';
 export const fullTrialRequired = 'Use the full I2CARD2 code from your trial card.';
@@ -65,7 +73,7 @@ const snapshotInvalid = 'Public I2P snapshot verification failed';
 const snapshotExpired = 'Public I2P snapshot verification failed: snapshot expired.';
 const snapshotUnavailable = 'Public I2P snapshot could not be downloaded.';
 const startupReasons = new Set([snapshotInvalid, snapshotExpired, snapshotUnavailable,
-  WASM_UNAVAILABLE, YGG_PEER_UNAVAILABLE, YGG_START_FAILED, 'I2P bootstrap unavailable', 'I2P router startup timed out']);
+  WASM_UNAVAILABLE, YGG_PEER_UNAVAILABLE, YGG_START_FAILED, YGG_WSS_REQUIRED, 'I2P bootstrap unavailable', 'I2P router startup timed out']);
 export const isStartupReason = reason => startupReasons.has(reason);
 
 export function cardBootstrapError(card, config) {

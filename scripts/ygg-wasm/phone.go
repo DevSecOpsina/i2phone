@@ -87,8 +87,8 @@ func phonePeerList(args []js.Value) ([]string, error) {
 	}
 	for _, s := range peers {
 		u, err := url.Parse(s)
-		if err != nil || u.Scheme != "wss" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.ContainsAny(s, "\r\n\t ,") || u.ForceQuery {
-			return nil, errors.New("Yggdrasil peers must be wss URLs without credentials")
+		if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.ContainsAny(s, "\r\n\t ,") || u.ForceQuery {
+			return nil, errors.New("Yggdrasil peers must be ws or wss URLs without credentials")
 		}
 		if u.RawQuery != "" {
 			key := strings.TrimPrefix(u.RawQuery, "key=")

@@ -49,7 +49,7 @@ async function stopChild(child, signal) {
 }
 
 async function runBrowser(requested) {
-  let fixture, server, ntcpFixture, tempDir;
+  let fixture, plainFixture, server, ntcpFixture, tempDir;
   try {
     let ntcpPort;
     if (ntcp2) {
@@ -61,6 +61,11 @@ async function runBrowser(requested) {
     fixture = spawn(fixturePath, [], { stdio: ['ignore', 'pipe', 'pipe'], env: {...process.env, ...(ntcp2 ? {I2PHONE_YGG_NTCP2_FIXTURE_PORT:String(ntcpPort)} : {})} });
     fixture.stderr.on('data', data => process.stderr.write(`fixture: ${data}`));
     const info = await readJsonLine(fixture, 'Ygg fixture');
+    plainFixture = spawn(fixturePath, [], { stdio: ['ignore', 'pipe', 'inherit'],
+      env: {...process.env, I2PHONE_YGG_WS_FIXTURE: '1'} });
+    const plain = await readJsonLine(plainFixture, 'plain WS fixture');
+    assert.match(plain.peer, /^ws:\/\/127\.0\.0\.1:\d+\/ygg\?key=[0-9a-f]{64}$/);
+    info.plain = {peer: plain.peer, endpoint: plain.endpoint};
     if (ntcp2) {
       const match = /^\[([0-9a-f:]+)\]:(\d+)$/.exec(info.ntcp2_endpoint);
       assert.ok(match && Number(match[2]) === 19992);
@@ -136,7 +141,7 @@ async function runBrowser(requested) {
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
     if (ntcpFixture) ntcpFixture.stdin.end();
-    await Promise.all([stopChild(fixture, 'SIGINT'), stopChild(ntcpFixture)]);
+    await Promise.all([stopChild(fixture, 'SIGINT'), stopChild(plainFixture, 'SIGINT'), stopChild(ntcpFixture)]);
     if (tempDir) fs.rmSync(tempDir, {recursive:true, force:true});
   }
 }

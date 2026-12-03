@@ -1,31 +1,40 @@
 // Dedicated worker exercises the same context used by the production router.
-self.onmessage = async ({ data: { peer, endpoint, ntcp2_endpoint, snapshotUrl, snapshotSha256, badSnapshotSha256, bad } }) => {
+self.onmessage = async ({ data: { peer, endpoint, plain, ntcp2_endpoint, snapshotUrl, snapshotSha256, badSnapshotSha256, bad } }) => {
   let carrier;
   try {
     const { startYggCarrier } = await import('/ygg-wasm.js');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 45000);
-    try { carrier = await startYggCarrier([peer], { signal: controller.signal }); }
+    try { carrier = await startYggCarrier([peer, plain.peer], { signal: controller.signal }); }
     finally { clearTimeout(timer); }
-    const payload = Uint8Array.from({ length: 98321 }, (_, i) => (i * 37 + 11) & 255);
-    const socket = carrier.socket(endpoint);
-    const received = await new Promise((resolve, reject) => {
-      const chunks = []; let size = 0;
-      const timeout = setTimeout(() => reject(Error('TCP echo timed out')), 30000);
-      socket.onopen = () => { socket.send(payload.subarray(0, 49152)); socket.send(payload.subarray(49152)); };
-      socket.onclose = () => { if (size < payload.length) { clearTimeout(timeout); reject(Error(`TCP stream closed after ${size} bytes`)); } };
-      socket.onmessage = event => {
-        const data = new Uint8Array(event.data); chunks.push(data); size += data.length;
-        if (size >= payload.length) {
-          clearTimeout(timeout); socket.close();
-          const all = new Uint8Array(size); let offset = 0;
-          for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.length; }
-          resolve(all);
-        }
-      };
-    });
-    if (received.length !== payload.length || payload.some((v, i) => v !== received[i])) throw Error('echo bytes differ');
-    const result = { peerUp: true, endpoint, echoedBytes: received.length };
+    const deadline = Date.now() + 15000;
+    while (await globalThis.i2phoneYggPeerCount() !== 2) {
+      if (Date.now() >= deadline) throw Error('WS and WSS peers did not connect concurrently');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    async function echo(endpoint) {
+      const payload = Uint8Array.from({ length: 98321 }, (_, i) => (i * 37 + 11) & 255);
+      const socket = carrier.socket(endpoint);
+      const received = await new Promise((resolve, reject) => {
+        const chunks = []; let size = 0;
+        const timeout = setTimeout(() => reject(Error('TCP echo timed out')), 30000);
+        socket.onopen = () => { socket.send(payload.subarray(0, 49152)); socket.send(payload.subarray(49152)); };
+        socket.onclose = () => { if (size < payload.length) { clearTimeout(timeout); reject(Error(`TCP stream closed after ${size} bytes`)); } };
+        socket.onmessage = event => {
+          const data = new Uint8Array(event.data); chunks.push(data); size += data.length;
+          if (size >= payload.length) {
+            clearTimeout(timeout); socket.close();
+            const all = new Uint8Array(size); let offset = 0;
+            for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.length; }
+            resolve(all);
+          }
+        };
+      });
+      if (received.length !== payload.length || payload.some((v, i) => v !== received[i])) throw Error('echo bytes differ');
+      return received.length;
+    }
+    const [echoedBytes, plainEchoedBytes] = await Promise.all([echo(endpoint), echo(plain.endpoint)]);
+    const result = { peerUp: true, directPeers: 2, endpoint, echoedBytes, plainEchoedBytes };
     if (ntcp2_endpoint) {
       let dials = 0, unexpectedDials = 0, failBoot;
       globalThis.gipnyYggSocket = address => {

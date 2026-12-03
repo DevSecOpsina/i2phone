@@ -20,7 +20,7 @@ import {
 import { bytesToHex, utf8Encode } from './encoding.js';
 import { publicBootstrap } from './public-bootstrap.js';
 import { createRawSocket } from './raw-socket.js';
-import { cardBootstrapError, WASM_UNAVAILABLE, isStartupReason } from './router-bootstrap.js';
+import { cardBootstrapError, WASM_UNAVAILABLE, YGG_WSS_REQUIRED, isStartupReason } from './router-bootstrap.js';
 import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigured } from './browser-router.js';
 import { LiveTransport, TRANSPORT_LIVE, TRANSPORT_LOOPBACK } from './live-transport.js';
 import { loadWasmRouter } from './wasm-loader.js';
@@ -241,6 +241,7 @@ function liveConfigured(state) {
 }
 
 function scheduleReconnect(state, emit, reason) {
+  if (reason === YGG_WSS_REQUIRED) return;
   const waitingForCard = !state.card && state.publicBootstrap;
   if ((!waitingForCard && !liveConfigured(state)) || state.deps.autoReconnect === false) return;
   clearReconnectTimer(state);

@@ -11,7 +11,7 @@
 // prefix stripped on the wire side of this API. StreamLane re-adds and checks it,
 // so the lane the transport sees is exactly the I2PHONE/1 byte stream.
 
-import { publicRouterConfig, renewedSnapshotDigest, YGG_PEER_UNAVAILABLE, YGG_START_FAILED } from './router-bootstrap.js';
+import { eligibleYggPeers, YGG_WSS_REQUIRED, publicRouterConfig, renewedSnapshotDigest, YGG_PEER_UNAVAILABLE, YGG_START_FAILED } from './router-bootstrap.js';
 import { readU32be } from './encoding.js';
 
 export const ROUTER_MODULE_PATH = './router-pkg/i2phone_router.js';
@@ -131,10 +131,12 @@ function releaseStream(stream) {
 }
 
 async function openYggLink(peers, signal, loadCarrier, onBoot) {
+  const eligible = eligibleYggPeers(peers);
+  if (!eligible.length) throw new Error(YGG_WSS_REQUIRED);
   onBoot({ stage: 'ygg', state: 'active', detail: '' });
   let carrier;
   try {
-    carrier = await loadCarrier(peers, { signal });
+    carrier = await loadCarrier(eligible, { signal });
   } catch (error) {
     signal?.throwIfAborted();
     throw new Error(error?.code === 'YGG_PEER_UNAVAILABLE' ? YGG_PEER_UNAVAILABLE : YGG_START_FAILED, { cause: error });

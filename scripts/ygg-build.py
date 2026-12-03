@@ -85,6 +85,12 @@ def main():
         start = source.index('func main() {')
         end = source.index('\nfunc startNode(', start)
         source = source[:start] + 'func main() { registerPhoneAPI(); select {} }\n' + source[end:]
+        # The core reads and verifies peer key pins. The WebSocket server
+        # receives only the published HTTP path, without overlay options.
+        dial_target = 'target := u.String()'
+        if source.count(dial_target) != 1:
+            raise RuntimeError('upstream WebSocket dial target changed')
+        source = source.replace(dial_target, 'wireURL := *u\n\twireURL.RawQuery = ""\n\ttarget := wireURL.String()')
         original_ctor = 'func newBrowserNode(start startConfig) (*browserNode, error) {'
         if source.count(original_ctor) != 1:
             raise RuntimeError('upstream browser node constructor changed')

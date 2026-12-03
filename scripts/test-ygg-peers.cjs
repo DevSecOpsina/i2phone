@@ -16,7 +16,15 @@ async function main() {
     });
     const results = await page.evaluate(urls => Promise.all(urls.map(url => new Promise(resolve => {
       const started = performance.now();
-      const socket = new WebSocket(url, 'ygg-ws');
+      const target = new URL(url);
+      if (location.protocol === 'https:' && target.protocol === 'ws:') {
+        resolve({ url, result: 'mixed-content' });
+        return;
+      }
+      target.search = ''; // key pins belong to the overlay handshake
+      let socket;
+      try { socket = new WebSocket(target, 'ygg-ws'); }
+      catch (error) { resolve({ url, result: error.name }); return; }
       const timer = setTimeout(() => finish('timeout'), 20000);
       function finish(result) {
         clearTimeout(timer);

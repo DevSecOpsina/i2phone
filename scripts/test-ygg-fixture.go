@@ -42,7 +42,7 @@ import (
 
 type wsTransport struct{ cert tls.Certificate }
 
-func (*wsTransport) Schemes() []string { return []string{"wss"} }
+func (*wsTransport) Schemes() []string { return []string{"ws", "wss"} }
 func (*wsTransport) Dial(context.Context, transport.Network, *url.URL, transport.Options) (net.Conn, error) {
 	return nil, fmt.Errorf("fixture has no outbound transport")
 }
@@ -57,9 +57,13 @@ func (t *wsTransport) Listen(ctx context.Context, _ transport.Network, u *url.UR
 	l := &wsListener{raw: raw, ch: make(chan net.Conn), done: make(chan struct{})}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ygg", func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"ygg-ws"}, OriginPatterns: []string{"http://127.0.0.1:*"}})
+		if r.URL.RawQuery != "" {
+			http.Error(w, "expected the published path without peering options", http.StatusBadRequest)
+			return
+		}
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"ygg-ws"}, OriginPatterns: []string{"http://127.0.0.1:*", "http://localhost:*"}})
 		if err != nil {
-			log.Printf("WSS accept: %v", err)
+			log.Printf("WebSocket accept: %v", err)
 			return
 		}
 		if c.Subprotocol() != "ygg-ws" {
@@ -68,15 +72,17 @@ func (t *wsTransport) Listen(ctx context.Context, _ transport.Network, u *url.UR
 		}
 		select {
 		case l.ch <- websocket.NetConn(ctx, c, websocket.MessageBinary):
-			log.Print("WSS accepted")
+			log.Print("WebSocket accepted")
 		case <-l.done:
 			_ = c.Close(websocket.StatusGoingAway, "closing")
 		}
 	})
 	l.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		_ = l.srv.Serve(tls.NewListener(raw, &tls.Config{Certificates: []tls.Certificate{t.cert}, MinVersion: tls.VersionTLS12}))
-	}()
+	var listener net.Listener = raw
+	if u.Scheme == "wss" {
+		listener = tls.NewListener(raw, &tls.Config{Certificates: []tls.Certificate{t.cert}, MinVersion: tls.VersionTLS12})
+	}
+	go func() { _ = l.srv.Serve(listener) }()
 	return l, nil
 }
 
@@ -178,13 +184,20 @@ func run() error {
 			go func() { defer c.Close(); log.Print("TCP echo accepted"); _, _ = io.Copy(c, c) }()
 		}
 	}()
-	u, _ := url.Parse("wss://127.0.0.1:0/ygg")
+	scheme := "wss"
+	if os.Getenv("I2PHONE_YGG_WS_FIXTURE") == "1" {
+		scheme = "ws"
+	}
+	u, _ := url.Parse(scheme + "://127.0.0.1:0/ygg")
 	listener, err := node.Listen(u, "")
 	if err != nil {
 		return err
 	}
 	defer listener.Stop()
-	info := map[string]any{"peer": "wss://" + listener.Addr().String() + "/ygg", "endpoint": echo.Addr().String(), "spki": pin}
+	info := map[string]any{"peer": scheme + "://" + listener.Addr().String() + "/ygg", "endpoint": echo.Addr().String(), "spki": pin}
+	if scheme == "ws" {
+		info["peer"] = fmt.Sprintf("%s?key=%x", info["peer"], node.GetSelf().Key)
+	}
 	if portText := os.Getenv("I2PHONE_YGG_NTCP2_FIXTURE_PORT"); portText != "" {
 		port, parseErr := strconv.Atoi(portText)
 		if parseErr != nil || port < 1 || port > 65535 {

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="description" content="i2phone is an open-source browser softphone using I2P garlic routing and 16-lane parallel tunnel streaming.">
+  <meta name="description" content="Open your i2phone card and make calls from your browser.">
   <title>i2phone - Local I2P Browser Softphone</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23ffffff'/%3E%3Cpath d='M16 50 24 14h8l-8 36zM28 50l8-36h8l-8 36zM40 50l8-36h8l-8 36z' fill='%230a0a0a'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./styles.css">
@@ -16,46 +16,44 @@
   <header class="site-header">
     <div class="header-inner">
       <div class="brand-mark" aria-hidden="true"></div>
-      <div class="header-copy">
-        <h1>i2phone</h1>
-        <p class="slogan">In Rust We Trust (c) Don't snitch on your own crew — nobody's clocking you.</p>
-        <p class="security-note">100% local browser client. No signaling data leaves your device except through your own I2P tunnels.</p>
-        <p class="lead">Next-generation open-source softphone powered by cutting-edge I2P garlic routing and 16-lane parallel tunnel streaming. Runs 100% locally in your browser.</p>
-      </div>
+      <h1>i2phone</h1>
     </div>
   </header>
   <main id="main" class="page-shell">
     <section id="onboarding" class="panel onboarding" aria-labelledby="onboarding-title">
-      <div class="panel-heading">
+      <div class="card-art" aria-hidden="true"></div>
+      <div class="card-content">
         <h2 id="onboarding-title">Open your phone</h2>
-        <button class="launch-log" type="button" aria-haspopup="dialog">Startup log</button>
-      </div>
-
-      <div id="bootstrap-progress" class="network-progress" role="progressbar" aria-label="I2P router startup"
-           aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
-        <span id="bootstrap-phase">Loading I2P router</span><span id="bootstrap-percent">0%</span>
-      </div>
-      <p id="network-requirements" class="field-help status-line" role="status" hidden></p>
-      <div class="field-grid">
-        <div class="field field-wide">
-          <span class="field-label" id="drop-label">Virtual phone card file</span>
-          <div id="card-drop-zone" class="drop-zone">
-            <input type="file" id="card-file" name="cardFile" accept=".txt,text/plain" aria-labelledby="drop-label" aria-describedby="drop-help">
-            <p id="drop-help">Choose, drop or paste <code>usercard.txt</code>.</p>
+        <p class="card-intro">Use your i2phone card to sign in on this device.</p>
+        <div id="card-drop-zone" class="card-import">
+          <div class="import-actions">
+            <label class="file-action" for="card-file">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+              Choose file
+              <input type="file" id="card-file" name="cardFile" accept=".txt,text/plain" aria-label="Choose card file" aria-describedby="drop-help">
+            </label>
+            <button type="button" id="paste-card">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>
+              Paste card
+            </button>
           </div>
+          <p class="field-help" id="drop-help">You can also drop your card file here.</p>
         </div>
-
-        <div class="field field-wide">
-          <div class="paste-heading">
-            <label for="card-code">Card from clipboard</label>
-            <button type="button" id="paste-card">Paste card</button>
-          </div>
+        <div class="card-text-entry">
+          <label for="card-code">Card code</label>
           <textarea id="card-code" name="cardCode" rows="1" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Card code or full card text" aria-describedby="card-code-help onboarding-status"></textarea>
-          <p class="field-help" id="card-code-help">Your phone opens automatically.</p>
+          <p class="field-help" id="card-code-help">Your card is opened locally on this device.</p>
           <p id="onboarding-status" class="field-help status-line" role="status">Loading phone…</p>
         </div>
+        <div class="startup-info">
+          <div id="bootstrap-progress" class="network-progress" role="progressbar" aria-label="I2P router startup"
+               aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
+            <span id="bootstrap-phase">Loading I2P router</span><span id="bootstrap-percent">0%</span>
+          </div>
+          <p id="network-requirements" class="field-help status-line" role="status" hidden></p>
+          <button class="launch-log" type="button" aria-haspopup="dialog">Startup log</button>
+        </div>
       </div>
-
     </section>
 
     <section id="console" class="console" aria-labelledby="console-title" hidden>
@@ -308,11 +306,6 @@
       </div>
     </section>
   </main>
-
-  <footer class="site-footer">
-    <p class="slogan">In Rust We Trust (c) Don't snitch on your own crew — nobody's clocking you.</p>
-    <p>100% local browser client. No signaling data leaves your device except through your own I2P tunnels.</p>
-  </footer>
 
   <dialog id="startup-log" aria-labelledby="startup-log-title">
     <h2 id="startup-log-title">Startup log</h2>

@@ -56,7 +56,7 @@ const { createServer } = require('node:http');
       const layout = await page.evaluate(() => ({
         scrollWidth: document.documentElement.scrollWidth,
         scrollHeight: document.documentElement.scrollHeight,
-        items: ['.site-header .slogan', '.site-header .lead', '#card-file', '#card-code', '.site-footer'].map(selector => {
+        items: ['.site-header h1', '.file-action', '#paste-card', '#card-code', '.onboarding .launch-log'].map(selector => {
           const node = document.querySelector(selector), box = node.getBoundingClientRect();
           return { selector, visible: getComputedStyle(node).display !== 'none', top: box.top, bottom: box.bottom };
         }),
@@ -148,9 +148,6 @@ const { createServer } = require('node:http');
     await page.locator('#console').waitFor();
     assert.match(await page.locator('#operator-extension').innerText(), /1002/);
     await page.waitForFunction(() => document.querySelector('#call-status').textContent === 'Ready');
-    const privacyNote = page.locator('.security-note');
-    assert.ok(await privacyNote.isVisible());
-    assert.match(await privacyNote.innerText(), /100% local browser client/);
     assert.equal(await page.locator('#install-app, #install-guide').count(), 0);
     for (const [width, height] of [[867, 380], [1280, 570], [1400, 615], [3840, 2160]]) {
       await page.setViewportSize({ width, height });
@@ -385,17 +382,14 @@ const { createServer } = require('node:http');
       const fontStyle = await publicPage.addStyleTag({ content: `body, body * { font-family: ${font} !important; }` });
       const layout = await publicPage.evaluate(() => {
         const card = document.querySelector('#onboarding').getBoundingClientRect();
-        const footer = document.querySelector('.site-footer').getBoundingClientRect();
-        const selectors = ['.site-header .slogan', '.site-header .lead', '#network-requirements', '#bootstrap-progress', '#card-file', '#card-code', '.site-footer'];
+        const selectors = ['.site-header h1', '#network-requirements', '#bootstrap-progress', '#card-file', '#paste-card', '#card-code', '.onboarding .launch-log'];
         const visible = selectors.every(selector => {
           const node = document.querySelector(selector), box = node.getBoundingClientRect();
           return getComputedStyle(node).display !== 'none' && box.top >= 0 && box.bottom <= innerHeight;
         });
-        return { height: document.documentElement.scrollHeight, gap: footer.top - card.bottom, visible,
-          header: document.querySelector('.site-header').getBoundingClientRect().height,
-          footer: footer.height };
+        return { height: document.documentElement.scrollHeight, cardBottom: card.bottom, visible };
       });
-      assert.ok(layout.height <= 568 && layout.gap >= 20 && layout.visible, JSON.stringify({ font, layout }));
+      assert.ok(layout.height <= 568 && layout.cardBottom <= 568 && layout.visible, JSON.stringify({ font, layout }));
       await fontStyle.evaluate(node => node.remove());
     }
     await publicPage.evaluate(() => { document.querySelector('#network-requirements').hidden = true; });

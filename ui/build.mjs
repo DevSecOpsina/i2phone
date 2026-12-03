@@ -20,6 +20,7 @@ const ROOT_FILES = [
   'manifest.webmanifest',
   'icon-192.png',
   'icon-512.png',
+  'access-card.webp',
   'index.html',
   'styles.css',
   'handset.css',

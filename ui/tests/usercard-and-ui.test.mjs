@@ -95,7 +95,7 @@ test('all owned repository sources are English-only', async () => {
     if (await stat(path).then(() => true, () => false)) files.push(path);
   }
   assert.ok(files.length > 10, 'English-only scan must cover the owned sources');
-  const binaryExtensions = new Set(['.wasm', '.png', '.jpg', '.jpeg', '.gif', '.ico', '.woff', '.woff2', '.gz', '.tar', '.pdf', '.bin']);
+  const binaryExtensions = new Set(['.wasm', '.png', '.webp', '.jpg', '.jpeg', '.gif', '.ico', '.woff', '.woff2', '.gz', '.tar', '.pdf', '.bin']);
   for (const path of files) {
     if ([...binaryExtensions].some((extension) => path.endsWith(extension))) continue;
     const text = await readFile(path, 'utf8');
@@ -103,11 +103,12 @@ test('all owned repository sources are English-only', async () => {
   }
 });
 
-test('slogan and light handset theme are applied without brand marks', async () => {
+test('handset uses a compact product header and locally hosted artwork', async () => {
   const slogan = "In Rust We Trust (c) Don't snitch on your own crew \u2014 nobody's clocking you.";
   const html = await readFile(join(UI_ROOT, 'index.html'), 'utf8');
   const css = await readFile(join(UI_ROOT, 'styles.css'), 'utf8');
-  assert.equal(html.split(slogan).length - 1, 2, 'slogan appears in the header and the footer');
+  assert.ok(!html.includes(slogan));
+  assert.doesNotMatch(html.match(/<header[\s\S]*?<\/header>/)[0], /<p\b/);
   const documents = ['README.md', 'NOTICE', 'docs/README.md', 'docs/architecture.md', 'docs/build-and-ci.md',
     'docs/server-deployment.md', 'docs/usercard-spec.md'];
   for (const name of documents) {

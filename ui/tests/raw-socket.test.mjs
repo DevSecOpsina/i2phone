@@ -134,3 +134,70 @@ test('receive queue backpressure retries the same frame before reading more TCP 
   assert.equal(reads, 2);
   socket.close();
 });
+
+test('Tor bounds pending dials, frees late streams and accepts only public NTCP2 hosts', async () => {
+  const { createTorSockets } = await import('../raw-socket.js');
+  const { TOR_STREAM_LIMIT } = await import('../tor-client.js');
+  const pending = [];
+  let releases = 0, closes = 0;
+  const pool = createTorSockets({ close() { closes++; }, openPublic(host, port, signal) {
+    const open = Promise.withResolvers();
+    pending.push({ host, port, signal, open });
+    return open.promise;
+  } });
+  for (const endpoint of ['localhost:1234', '127.0.0.1:1234', '192.168.1.123:1234', '8.8.8.8:80', '[::1]:9999']) {
+    assert.throws(() => pool.socket(endpoint), /Invalid public/);
+  }
+  const sockets = Array.from({ length: TOR_STREAM_LIMIT }, () => pool.socket('8.8.4.4:2345'));
+  assert.throws(() => pool.socket('8.8.4.4:2000'), /limit/);
+  await tick();
+  assert.equal(pending.length, TOR_STREAM_LIMIT);
+  sockets[0].close();
+  assert.equal(pending[0].signal.aborted, true);
+  pool.close();
+  pool.close();
+  assert.equal(closes, 1);
+  assert.throws(() => pool.socket('8.8.4.4:2345'), /closed/);
+  for (const { open, signal } of pending) {
+    assert.equal(signal.aborted, true);
+    open.resolve({ free() { releases++; } });
+  }
+  await tick();
+  assert.equal(releases, TOR_STREAM_LIMIT);
+});
+
+test('Tor streams wait for WASM receive capacity and acknowledge bounded, ordered writes', async () => {
+  const { createTorSockets } = await import('../raw-socket.js');
+  const blocked = Promise.withResolvers();
+  const ready = Promise.withResolvers(), blockedRead = Promise.withResolvers(), received = Promise.withResolvers();
+  const writes = [];
+  let reads = 0, allow = false, freed = 0;
+  const pool = createTorSockets({ close() {}, async openPublic() {
+    return { async read() {
+      if (++reads === 1) return Uint8Array.of(1, 2);
+      return blockedRead.promise;
+    }, async write(bytes) { await blocked.promise; writes.push(bytes[0]); }, free() { freed++; blockedRead.resolve(new Uint8Array()); } };
+  } });
+  const socket = pool.socket('8.8.8.8:2345');
+  socket.onopen = ready.resolve;
+  socket.onmessage = ({ data }) => {
+    assert.deepEqual([...new Uint8Array(data)], [1, 2]);
+    if (!allow) return false;
+    received.resolve();
+    return true;
+  };
+  await ready.promise;
+  const block = new Uint8Array(65536).fill(7);
+  socket.send(block); block.fill(8); socket.send(block);
+  assert.throws(() => socket.send(Uint8Array.of(1)), /limit/);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(reads, 1);
+  allow = true;
+  await received.promise;
+  blocked.resolve();
+  await tick();
+  assert.equal(socket.bufferedAmount, 0);
+  assert.deepEqual(writes, [7, 8]);
+  pool.close();
+  assert.equal(freed, 1);
+});

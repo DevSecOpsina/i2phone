@@ -1,6 +1,8 @@
 // The pinned router's socket.rs binds this factory as globalThis.gipnyRawSocket.
 // Its AsyncRead/AsyncWrite adapter accepts ArrayBuffer messages up to 64 KiB
 // and waits for bufferedAmount before handing us the next frame.
+import { isPublicEndpoint, TOR_STREAM_LIMIT } from './tor-client.js';
+
 const MAX_FRAME = 64 * 1024;
 const SEND_BUDGET = 2 * MAX_FRAME;
 
@@ -12,6 +14,60 @@ export function createRawSocket(endpoint) {
   const match = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(endpoint);
   if (!match || Number(match[3]) < 1 || Number(match[3]) > 65535) throw new Error('Invalid TCP endpoint');
   return new RawSocket(new globalThis.TCPSocket(match[1] ?? match[2], Number(match[3]), { noDelay: true }));
+}
+
+// Expose the same WASM socket API over Arti's pull-based, cancellable IPC.
+// Every dial belongs to this one router, including dials still waiting on Tor.
+export function createTorSockets(client) {
+  const sockets = new Set();
+  let stopped = false;
+  function socket(endpoint) {
+    if (stopped) throw new Error('Tor transport is closed');
+    if (sockets.size >= TOR_STREAM_LIMIT) throw new Error('Tor stream limit reached');
+    const match = /^(\d[\d.]*):(\d{1,5})$/.exec(endpoint);
+    const port = Number(match?.[2]);
+    if (!match || port < 1024 || !isPublicEndpoint(match[1], port)) throw new Error('Invalid public NTCP2 endpoint');
+    const dial = new AbortController();
+    let stream;
+    const opened = Promise.resolve().then(async () => {
+      dial.signal.throwIfAborted();
+      const result = await client.openPublic(match[1], port, dial.signal);
+      if (dial.signal.aborted) {
+        result.free();
+        dial.signal.throwIfAborted();
+      }
+      stream = result;
+      return {
+        readable: new ReadableStream({
+          async pull(controller) {
+            const bytes = await stream.read();
+            if (!(bytes instanceof Uint8Array) || bytes.byteLength > MAX_FRAME) throw new Error('Invalid Tor frame');
+            if (bytes.length) controller.enqueue(bytes);
+            else controller.close();
+          },
+        }, { highWaterMark: 0 }),
+        writable: new WritableStream({ write: bytes => stream.write(bytes) }),
+      };
+    });
+    const stop = () => {
+      if (dial.signal.aborted) return;
+      sockets.delete(raw);
+      dial.abort();
+      stream?.free();
+    };
+    const raw = new RawSocket({ opened, cancelPending: stop, close: async () => stop() });
+    sockets.add(raw);
+    return raw;
+  }
+  return {
+    socket,
+    close() {
+      if (stopped) return;
+      stopped = true;
+      for (const raw of sockets) raw.close();
+      client.close();
+    },
+  };
 }
 
 class RawSocket {
@@ -34,7 +90,7 @@ class RawSocket {
       return this.#read();
     }).catch(() => this.#finish(false));
     // On normal EOF the reader delivers any final bytes before reporting close.
-    socket.closed.catch(() => this.#finish(false));
+    socket.closed?.catch(() => this.#finish(false));
   }
 
   async #read() {
@@ -50,7 +106,7 @@ class RawSocket {
         const event = new MessageEvent('message', { data: frame.buffer });
         // The router returns false while its bounded receive queue is full.
         // Keep this frame and stop reading TCP until the consumer catches up.
-        while (!this.#closed && this.onmessage?.(event) === false) {
+        while (!this.#closed && (typeof this.onmessage !== 'function' || this.onmessage(event) === false)) {
           await new Promise((resolve) => setTimeout(resolve, 2));
         }
       }
@@ -74,6 +130,7 @@ class RawSocket {
   #finish(clean) {
     if (this.#closed) return;
     this.#closed = true;
+    this.#socket.cancelPending?.();
     const read = this.#reader?.cancel();
     const write = this.#writer?.abort();
     this.#reader?.releaseLock();

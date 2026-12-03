@@ -11,8 +11,11 @@
 // prefix stripped on the wire side of this API. StreamLane re-adds and checks it,
 // so the lane the transport sees is exactly the I2PHONE/1 byte stream.
 
-import { eligibleYggPeers, YGG_WSS_REQUIRED, publicRouterConfig, renewedSnapshotDigest, YGG_PEER_UNAVAILABLE, YGG_START_FAILED } from './router-bootstrap.js';
+import { eligibleYggPeers, YGG_WSS_REQUIRED, publicRouterConfig, renewedSnapshotDigest,
+  YGG_PEER_UNAVAILABLE, YGG_START_FAILED, TOR_BOOT_UNAVAILABLE, TOR_PATH_TIMEOUT } from './router-bootstrap.js';
 import { readU32be } from './encoding.js';
+import { createTorSockets } from './raw-socket.js';
+import { createTorClient } from './tor-client.js';
 
 export const ROUTER_MODULE_PATH = './router-pkg/i2phone_router.js';
 // Streaming TO_PORT. The server tunnel is `inport = 0`; override with deps.streamPort.
@@ -27,6 +30,12 @@ const SNAPSHOT_SHA256 = /^[0-9a-fA-F]{64}$/;
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 // Router failures after which the whole router must be started again.
 const ROUTER_FATAL = /router stopped|network closed|profile locked/i;
+const ROUTER_TIMEOUT = 'I2P router startup timed out';
+const startupDeadline = reason => reason === 'startup deadline exceeded (300s)' || reason === ROUTER_TIMEOUT;
+const YGG_ROUTE_FAILURES = new Set([
+  YGG_WSS_REQUIRED, YGG_PEER_UNAVAILABLE, 'snapshot contains no verified Yggdrasil NTCP2 peer',
+  'startup deadline exceeded (300s)', ROUTER_TIMEOUT,
+]);
 
 const PHONE_DESTINATION = /^[a-z2-7]{52}\.b32\.i2p$/;
 
@@ -106,13 +115,21 @@ function redact(message, secret) {
   return secret ? String(message).split(secret).join('[REDACTED]') : String(message);
 }
 
-function withTimeout(promise, ms, message, onLate) {
-  let timer;
+function withTimeout(promise, ms, message, onLate, signal) {
+  let timer, abort;
   const deadline = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(message)), ms);
     timer.unref?.();
+    if (signal) {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      if (signal.aborted) abort();
+    }
   });
-  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer)).catch((error) => {
+  return Promise.race([promise, deadline]).finally(() => {
+    clearTimeout(timer);
+    if (abort) signal.removeEventListener('abort', abort);
+  }).catch((error) => {
     // A result that arrives after the deadline must not leak a stream or router.
     if (onLate) promise.then(onLate, () => {});
     throw error;
@@ -144,11 +161,9 @@ async function openYggLink(peers, signal, loadCarrier, onBoot) {
     throw new Error(error?.code === 'YGG_PEER_UNAVAILABLE' ? YGG_PEER_UNAVAILABLE : YGG_START_FAILED, { cause: error });
   }
   const socket = endpoint => carrier.socket(endpoint);
-  let closed = false;
+  let stopping;
   const stop = () => {
-    if (closed) return;
-    closed = true;
-    Promise.resolve(carrier.close()).catch(() => {});
+    return stopping ??= Promise.resolve(carrier.close());
   };
   const close = () => {
     if (globalThis.gipnyYggSocket === socket) {
@@ -156,27 +171,106 @@ async function openYggLink(peers, signal, loadCarrier, onBoot) {
       delete globalThis.gipnyYggListen;
       delete globalThis.gipnyYggEndpoint;
     }
-    stop();
+    return stop();
   };
   if (signal?.aborted || globalThis.gipnyYggSocket) {
-    close();
+    await close();
     signal?.throwIfAborted();
     throw new Error('A Yggdrasil router is already running in this worker');
   }
   if (typeof carrier.listen !== 'function' || typeof carrier.endpoint !== 'string') {
-    close();
+    await close();
     throw new Error(YGG_START_FAILED);
   }
   globalThis.gipnyYggSocket = socket;
   globalThis.gipnyYggEndpoint = carrier.endpoint;
   globalThis.gipnyYggListen = callback => carrier.listen(callback);
   onBoot({ stage: 'ygg', state: 'done', detail: '' });
-  return close;
+  return { close };
 }
 
 async function loadYggCarrier(peers, options) {
   const { startYggCarrier } = await import('./ygg-wasm.js');
   return startYggCarrier(peers, options);
+}
+
+// The Rust binding looks up this global on each dial. Keep a stopped Tor
+// factory installed until its Rust startup has unwound, including late starts.
+let rawOwner = null;
+function reserveRawLink(sockets) {
+  if (rawOwner) throw new Error('A raw I2P router is already running in this worker');
+  const key = 'gipnyRawSocket';
+  const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+  if (sockets) Object.defineProperty(globalThis, key, previous?.configurable === false ? { value: sockets.socket }
+    : { value: sockets.socket, writable: true, enumerable: previous?.enumerable ?? true, configurable: true });
+  const link = {
+    stop: () => sockets?.close(),
+    close() {
+      if (rawOwner !== link) return;
+      try {
+        link.stop();
+      } finally {
+        if (sockets && globalThis[key] === sockets.socket) {
+          if (previous) Object.defineProperty(globalThis, key, previous);
+          else delete globalThis[key];
+        }
+        rawOwner = null;
+      }
+    },
+  };
+  rawOwner = link;
+  return link;
+}
+
+async function openTorLink(startClient, signal, timeoutMs, onBoot) {
+  signal?.throwIfAborted();
+  if (rawOwner) throw new Error('A raw I2P router is already running in this worker');
+  onBoot({ stage: 'tor', state: 'active', detail: '' });
+  let client, link;
+  try {
+    client = startClient();
+    link = reserveRawLink(createTorSockets(client));
+    await withTimeout(client.ready, timeoutMs, 'Tor bootstrap timed out', undefined, signal);
+    signal?.throwIfAborted();
+    onBoot({ stage: 'tor', state: 'done', detail: '' });
+    return link;
+  } catch (error) {
+    if (link) link.close();
+    else client?.close();
+    signal?.throwIfAborted();
+    throw new Error(TOR_BOOT_UNAVAILABLE, { cause: error });
+  }
+}
+
+async function bootNetwork(module, config, link, onEvent, signal, timeoutMs, retryYgg) {
+  let cancel, starting;
+  const cancelled = link && new Promise(resolve => { cancel = resolve; });
+  try {
+    if (cancel) signal?.addEventListener('abort', cancel, { once: true });
+    signal?.throwIfAborted();
+    const json = JSON.stringify(config);
+    starting = Promise.resolve(cancelled ? module.start_phone_network(json, onEvent, cancelled)
+      : module.start_phone_network(json, onEvent));
+    // Ygg's cancellation promise lets the Go carrier drain before a second boot.
+    const network = await withTimeout(starting, timeoutMs, ROUTER_TIMEOUT, undefined, config.transport === 'ygg' ? undefined : signal);
+    signal?.throwIfAborted();
+    return network;
+  } catch (error) {
+    cancel?.();
+    link?.stop?.();
+    // WASM may deliver a network after cancellation. Release it before giving
+    // its socket binding to a different transport or a subsequent session.
+    const stopped = Promise.resolve(starting).then(network => {
+      if (network) releaseStream(network);
+    }, () => {}).then(() => link?.close());
+    stopped.catch(() => {});
+    if (retryYgg && YGG_ROUTE_FAILURES.has(asError(error).message) && !signal?.aborted) {
+      await withTimeout(stopped, 5000, 'Previous I2P router did not stop');
+    }
+    throw error;
+  } finally {
+    if (cancel) signal?.removeEventListener('abort', cancel);
+  }
 }
 
 // One I2P Streaming connection as an ordered I2PHONE/1 byte stream. read()
@@ -239,55 +333,71 @@ export class StreamLane {
 }
 
 export class BrowserI2PRouter {
-  constructor(network, secret = '', closeLink) {
+  constructor(network, secret = '', closeLink, networkTransport) {
     this.network = network;
     this.secret = secret;
     this.closed = false;
     this.failure = null;
     this.lanes = new Set();
     this.closeLink = closeLink;
+    this.networkTransport = networkTransport;
   }
 
   // Boots the router and builds the application tunnels. Takes minutes on a
   // cold start; onBoot receives the router's {stage, state, detail} events.
   static async start({ module, card, publicBootstrap, fetcher, onBoot = () => {}, timeoutMs = ROUTER_START_TIMEOUT_MS,
-    signal, startCarrier = loadYggCarrier }) {
+    signal, startCarrier = loadYggCarrier, torFallback = false, startTorClient = createTorClient }) {
     const config = publicBootstrap ? await publicRouterConfig(publicBootstrap, fetcher,
       counts => onBoot({ stage: 'netdb', state: 'done', ...counts })) : routerConfigFromCard(card);
     if (!publicBootstrap) config.snapshot_sha256 = await renewedSnapshotDigest(card, fetcher);
     const secret = config.capability;
+    let routerInitialized = false;
     const onEvent = (json) => {
       try {
         const event = JSON.parse(json);
+        if (event.stage === 'router' && event.state === 'done') routerInitialized = true;
         onBoot({ stage: String(event.stage), state: String(event.state), detail: redact(event.detail ?? '', secret) });
       } catch {
         // A malformed boot event is only progress information.
       }
     };
     signal?.throwIfAborted();
-    const closeLink = config.transport === 'ygg'
-      ? await openYggLink(publicBootstrap.ygg_peers, signal, startCarrier, onBoot) : undefined;
-    let cancelBoot;
-    const cancelled = closeLink && new Promise(resolve => { cancelBoot = resolve; });
-    try {
-      if (cancelBoot) signal?.addEventListener('abort', cancelBoot, { once: true });
-      signal?.throwIfAborted();
-      const configJSON = JSON.stringify(config);
-      const starting = Promise.resolve(cancelled ? module.start_phone_network(configJSON, onEvent, cancelled)
-        : module.start_phone_network(configJSON, onEvent));
-      const network = await withTimeout(starting, timeoutMs, 'I2P router startup timed out', releaseStream);
-      const router = new BrowserI2PRouter(network, secret, closeLink);
-      if (signal?.aborted) {
-        router.close();
-        signal.throwIfAborted();
+    let transport = config.transport, link, network;
+    const retryYgg = !!publicBootstrap && transport === 'ygg' && torFallback === true;
+    if (transport === 'ygg') {
+      try {
+        link = await openYggLink(publicBootstrap.ygg_peers, signal, startCarrier, onBoot);
+        network = await bootNetwork(module, config, link, onEvent, signal, timeoutMs, retryYgg);
+      } catch (error) {
+        const reason = asError(error).message;
+        if (!retryYgg || signal?.aborted || !YGG_ROUTE_FAILURES.has(reason) || (startupDeadline(reason) && !routerInitialized)) {
+          if (!link) throw error;
+          throw new Error(`I2P router could not start: ${asError(error).message}`);
+        }
+        onBoot({ stage: 'ygg', state: 'failed', detail: reason });
+        transport = 'tor';
+        config.transport = 'raw';
+        routerInitialized = false;
       }
+    }
+    if (transport === 'tor') link = await openTorLink(startTorClient, signal, timeoutMs, onBoot);
+    else if (transport === 'raw') link = reserveRawLink();
+    try {
+      network ??= await bootNetwork(module, config, link, onEvent, signal, timeoutMs, false);
+      const router = new BrowserI2PRouter(network, secret, () => {
+        signal?.removeEventListener('abort', abort);
+        return link?.close();
+      }, transport);
+      const abort = () => router.close();
+      if (transport === 'tor') signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) { router.close(); signal.throwIfAborted(); }
       return router;
     } catch (error) {
-      cancelBoot?.();
-      closeLink?.();
+      if (transport === 'tor') {
+        signal?.throwIfAborted();
+        if (routerInitialized && startupDeadline(asError(error).message)) throw new Error(TOR_PATH_TIMEOUT, { cause: error });
+      }
       throw new Error(`I2P router could not start: ${redact(asError(error).message, secret)}`);
-    } finally {
-      if (cancelBoot) signal?.removeEventListener('abort', cancelBoot);
     }
   }
 
@@ -343,6 +453,6 @@ export class BrowserI2PRouter {
     } catch {
       // Freed with its wrapper.
     }
-    this.closeLink?.();
+    Promise.resolve(this.closeLink?.()).catch(() => {});
   }
 }

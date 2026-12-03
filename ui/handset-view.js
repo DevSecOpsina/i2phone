@@ -307,7 +307,6 @@ export function syncCallControls() {
     ui.recordButton.disabled = !inCall && !state.recording;
     ui.recordButton.setAttribute('aria-pressed', String(active));
     ui.recordButton.title = active ? 'Stop recording' : 'Record call';
-    ui.recordButton.setAttribute('aria-label', active ? 'Stop recording' : 'Record call');
   }
   for (const button of ui.recentCalls?.querySelectorAll('.recent-call') ?? []) button.disabled = unavailable || inCall;
 }

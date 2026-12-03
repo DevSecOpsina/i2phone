@@ -1,0 +1,139 @@
+--- a/crates/tor-js-wasm/Cargo.toml
++++ b/crates/tor-js-wasm/Cargo.toml
+@@ -17,7 +17,7 @@
+ # repo at crates/tor-js; see git history of voltrevo/arti for the originals.
+ # Core arti-client (no bridge/PT needed — connects to regular relays via WS proxy)
+ arti-client = { git = "https://github.com/voltrevo/arti", rev = "ba45ceb903dbf7050ca1e2809de4231062c37a1c", default-features = false, features = [
+-    "experimental-api",
++    "experimental-api", "bridge-client",
+     # `.onion` connections. Pulls in tor-hsclient + tor-hscrypto and costs
+     # ~190 KB gzip (~11%) in the embedding entry points, unconditionally —
+     # whether or not a caller ever dials one. The CDN entry point is unaffected
+--- a/crates/tor-js-wasm/src/lib.rs
++++ b/crates/tor-js-wasm/src/lib.rs
+@@ -313,6 +313,18 @@
+         })
+     }
+
++    /// Connect to a public IPv4 NTCP2 address selected from a verified RouterInfo.
++    #[wasm_bindgen(js_name = openNtcp2Peer)]
++    pub fn open_ntcp2_peer(&self, host: String, port: u16) -> js_sys::Promise {
++        let Ok(address) = host.parse::<std::net::Ipv4Addr>() else {
++            return js_sys::Promise::reject(&JsValue::from_str("public IPv4 literal required"));
++        };
++        if !public_ntcp2_ipv4(address) || port < 1024 {
++            return js_sys::Promise::reject(&JsValue::from_str("public NTCP2 address required"));
++        }
++        self.connect_peer(address.to_string(), port)
++    }
++
+     /// Make an HTTP fetch request through Tor
+     ///
+     /// Returns a Promise that resolves to a standard browser `Response` object
+@@ -405,6 +417,9 @@
+
+     // 1. Configure arti-client (no bridge — connects to regular relays via JS connect callback)
+     let mut config_builder = TorClientConfig::builder();
++    config_builder.system().memory().max(128 * 1024 * 1024usize);
++    config_builder.bridges().bridges().push("192.0.2.5:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72".parse().map_err(|e| JsTorError::config(format!("invalid bridge: {e}")).into_js_value())?);
++    config_builder.bridges().bridges().push("192.0.2.6:80 8838024498816A039FCBBAB14E6F40A0843051FA".parse().map_err(|e| JsTorError::config(format!("invalid bridge: {e}")).into_js_value())?);
+
+     // Storage paths (required by config validation, but not used on WASM)
+     config_builder
+@@ -961,3 +976,96 @@
+         assert_eq!(block_on(unless_aborted(ready(()), ready(7))), None);
+     }
+ }
++
++#[wasm_bindgen]
++pub struct PhoneStream {
++    _stopper: futures::channel::oneshot::Sender<()>,
++    stop: futures::future::Shared<futures::channel::oneshot::Receiver<()>>,
++    read: std::rc::Rc<futures::lock::Mutex<futures::io::ReadHalf<arti_client::DataStream>>>,
++    write: std::rc::Rc<futures::lock::Mutex<futures::io::WriteHalf<arti_client::DataStream>>>,
++}
++#[wasm_bindgen]
++impl PhoneStream {
++    pub fn read(&self) -> js_sys::Promise {
++        use futures::io::AsyncReadExt;
++        use futures::FutureExt;
++        let reader = self.read.clone();
++        let stop = self.stop.clone();
++        wasm_bindgen_futures::future_to_promise(async move {
++            let mut chunk = [0u8; 16 * 1024];
++            let read = async { reader.lock().await.read(&mut chunk).await }.boxed_local();
++            let n = match futures::future::select(read, stop).await {
++                futures::future::Either::Left((result, _)) => {
++                    result.map_err(|e| JsValue::from_str(&e.to_string()))?
++                }
++                futures::future::Either::Right(_) => {
++                    return Err(JsValue::from_str("stream closed"))
++                }
++            };
++            Ok(js_sys::Uint8Array::from(&chunk[..n]).into())
++        })
++    }
++    pub fn write(&self, data: Vec<u8>) -> js_sys::Promise {
++        use futures::io::AsyncWriteExt;
++        use futures::FutureExt;
++        let writer = self.write.clone();
++        let stop = self.stop.clone();
++        wasm_bindgen_futures::future_to_promise(async move {
++            if data.len() > 64 * 1024 {
++                return Err(JsValue::from_str("NTCP2 write exceeds 64 KiB"));
++            }
++            let write = async {
++                let mut lock = writer.lock().await;
++                lock.write_all(&data).await?;
++                lock.flush().await
++            }
++            .boxed_local();
++            match futures::future::select(write, stop).await {
++                futures::future::Either::Left((result, _)) => {
++                    result.map_err(|e| JsValue::from_str(&e.to_string()))?
++                }
++                futures::future::Either::Right(_) => {
++                    return Err(JsValue::from_str("stream closed"))
++                }
++            }
++            Ok(JsValue::UNDEFINED)
++        })
++    }
++}
++
++fn public_ntcp2_ipv4(ip: std::net::Ipv4Addr) -> bool {
++    let [a, b, c, _] = ip.octets();
++    !(ip.is_private()
++        || ip.is_loopback()
++        || ip.is_link_local()
++        || ip.is_multicast()
++        || a == 0
++        || a >= 240
++        || (a == 100 && (64..=127).contains(&b))
++        || (a == 192 && b == 0 && matches!(c, 0 | 2))
++        || (a == 192 && b == 88 && c == 99)
++        || (a == 198 && (matches!(b, 18 | 19) || (b == 51 && c == 100)))
++        || (a == 203 && b == 0 && c == 113))
++}
++
++impl TorClient {
++    fn connect_peer(&self, host: String, port: u16) -> js_sys::Promise {
++        let client = self.inner.clone();
++        wasm_bindgen_futures::future_to_promise(async move {
++            let client = client.ok_or_else(|| JsTorError::not_initialized().into_js_value())?;
++            let stream = client
++                .connect((host.as_str(), port))
++                .await
++                .map_err(|e| JsTorError::connect_failed(&e).into_js_value())?;
++            let (read, write) = futures::io::AsyncReadExt::split(stream);
++            use futures::FutureExt;
++            let (stopper, stop) = futures::channel::oneshot::channel::<()>();
++            Ok(JsValue::from(PhoneStream {
++                _stopper: stopper,
++                stop: stop.shared(),
++                read: std::rc::Rc::new(futures::lock::Mutex::new(read)),
++                write: std::rc::Rc::new(futures::lock::Mutex::new(write)),
++            }))
++        })
++    }
++}

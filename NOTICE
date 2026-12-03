@@ -20,3 +20,7 @@ The browser Yggdrasil carrier builds on https://github.com/asciimoth/ygg
 at 91c5c2029c01fb68b86702628d65e45226a5ee22. scripts/ygg-build.py builds
 the modified worker and userspace TCP listener. The distribution includes
 the Go runtime and upstream dependency notices under ygg-wasm/licenses/.
+
+The optional in-tab Tor client builds on ethereum/tor-js, Arti and Snowflake.
+The build pins are in scripts/build_browser_tor.py. The distribution includes
+the upstream licenses and dependency list under tor-pkg/licenses/.

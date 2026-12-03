@@ -59,6 +59,10 @@ test('startup timeout and late worker response are visible without exposing work
   assert.equal(label.textContent, 'Loading I2P router');
   render({ mode: 'connecting', boot: { stage: 'ygg', state: 'active' } });
   assert.equal(label.textContent, 'Connecting to a Yggdrasil peer');
+  render({ mode: 'connecting', boot: { stage: 'tor', state: 'active' } });
+  assert.equal(label.textContent, 'Starting Tor in this tab');
+  render({ mode: 'connecting', boot: { stage: 'tor', state: 'done' } });
+  assert.equal(label.textContent, 'Tor connected · Finding I2P links');
   render({ mode: 'connecting', boot: { stage: 'ntcp2', state: 'done' } });
   assert.equal(label.textContent, 'I2P peer authenticated');
   render({ mode: 'offline', reason: 'No Yggdrasil peer accepted the connection.', reconnecting: true, retryInMs: 4000 });
@@ -103,6 +107,10 @@ test('raw direct links use the live NTCP2 gauge and clear when the router closes
   poll();
   assert.deepEqual(counts.map(event => event.count), [0, 8, 0]);
   assert.ok(counts.every(event => event.transport === 'raw'));
+  state.publicBootstrap = { transport: 'ygg' };
+  state.router = { closed: false, networkTransport: 'tor' };
+  poll();
+  assert.deepEqual(counts.at(-1), { count: 8, transport: 'tor' });
 });
 
 test('loss of the last mesh peer or resuming offline wakes peering with a cooldown', async t => {

@@ -404,3 +404,153 @@ test('the universal distribution chooses native TCP only in a capable installed 
   assert.deepEqual(validatePublicBootstrap(raw), {transport: 'raw', snapshot_url: meshBootstrap.snapshot_url,
     snapshot_sha256: meshBootstrap.snapshot_sha256});
 });
+
+const wsOnlyBootstrap = { ...meshBootstrap, ygg_peers: ['ws://one.example/'] };
+const meshCarrier = close => ({ socket() {}, listen() {}, endpoint: '[200::1]:50001', close });
+const publicRawConfig = { transport: 'raw', snapshot_url: meshBootstrap.snapshot_url, snapshot_sha256: meshBootstrap.snapshot_sha256 };
+
+test('opted-in public fallback boots Tor once with the verified snapshot and owns raw sockets until close', async t => {
+  const previous = { value: () => assert.fail('native dial'), writable: true, enumerable: false, configurable: true };
+  Object.defineProperty(globalThis, 'gipnyRawSocket', previous);
+  t.after(() => delete globalThis.gipnyRawSocket);
+  const configs = [], events = [];
+  let closes = 0, dials = 0;
+  const tor = { ready: Promise.resolve(), close: () => closes++, async openPublic(host, port, signal) {
+    assert.deepEqual([host, port, signal.aborted], ['8.8.4.4', 3456, false]);
+    dials++;
+    return { read: async () => new Uint8Array(), free() {} };
+  } };
+  for (const [bootstrap, expectedYgg] of [[wsOnlyBootstrap, []], [meshBootstrap, ['ygg:active']]]) {
+    const controller = new AbortController();
+    const options = { publicBootstrap: bootstrap, torFallback: true, startTorClient: () => tor,
+      card: new Proxy({}, { get: () => assert.fail('private card read') }),
+      signal: controller.signal,
+      startCarrier: async () => { throw Object.assign(Error('peer'), { code: 'YGG_PEER_UNAVAILABLE' }); },
+      onBoot: ({ stage, state }) => events.push(stage + ':' + state),
+      module: { async start_phone_network(json) {
+        configs.push(JSON.parse(json));
+        const wrapped = globalThis.gipnyRawSocket('8.8.4.4:3456');
+        await new Promise(resolve => { wrapped.onopen = resolve; });
+        return { close() {} };
+      } } };
+    const router = await BrowserI2PRouter.start(options);
+    assert.equal(router.networkTransport, 'tor');
+    assert.deepEqual(configs.pop(), publicRawConfig);
+    assert.deepEqual(events.splice(0), [...expectedYgg, 'ygg:failed', 'tor:active', 'tor:done']);
+    await assert.rejects(BrowserI2PRouter.start({ publicBootstrap: publicRawConfig, module: {} }), /already running/);
+    const oldFactory = globalThis.gipnyRawSocket;
+    controller.abort();
+    assert.equal(router.closed, true);
+    assert.throws(() => oldFactory('8.8.4.4:3456'), /closed/);
+    router.close();
+    assert.deepEqual(Object.getOwnPropertyDescriptor(globalThis, 'gipnyRawSocket'), previous);
+  }
+  assert.deepEqual([dials, closes], [2, 2]);
+});
+
+test('signed bootstrap validation, ordinary carrier faults and card-backed configurations never trigger Tor', async () => {
+  let starts = 0;
+  const options = { publicBootstrap: meshBootstrap, torFallback: true, startTorClient: () => { starts++; },
+    startCarrier: () => { throw Error('internal carrier error'); }, module: { start_phone_network: () => ({ close() {} }) } };
+  await assert.rejects(BrowserI2PRouter.start(options), /network stack/);
+  await assert.rejects(BrowserI2PRouter.start({ ...options, publicBootstrap: { ...meshBootstrap, snapshot_sha256: 'x' } }), /digest/);
+  const { snapshot_sha256, ...unsigned } = meshBootstrap;
+  await assert.rejects(BrowserI2PRouter.start({ ...options, publicBootstrap: { ...unsigned, snapshot_signing_key: 'A'.repeat(43) },
+    fetcher: async () => Response.json({ sha256: snapshot_sha256 }) }), /verification failed/);
+  for (const reason of ['fetch snapshot failed: snapshot SHA256 mismatch', 'startup deadline exceeded (300s)', 'listener check: failed']) {
+    await assert.rejects(BrowserI2PRouter.start({ ...options, startCarrier: () => meshCarrier(() => {}),
+      module: { start_phone_network: () => Promise.reject(reason) } }), /could not start/);
+  }
+  const cardRouter = await BrowserI2PRouter.start({ ...options, publicBootstrap: undefined, card: CARD });
+  assert.equal(cardRouter.networkTransport, 'wss');
+  cardRouter.close();
+  const ygg = await BrowserI2PRouter.start({ ...options, startCarrier: () => meshCarrier(() => {}) });
+  assert.equal(ygg.networkTransport, 'ygg');
+  ygg.close();
+  assert.equal(starts, 0);
+});
+
+test('a verified mesh without usable NTCP2 or completed tunnels stops fully before a single Tor retry', async () => {
+  for (const failure of ['snapshot contains no verified Yggdrasil NTCP2 peer', 'startup deadline exceeded (300s)', 'js-timeout']) {
+    const order = [];
+    const successful = { close() { order.push('tor network closed'); } };
+    const router = await BrowserI2PRouter.start({
+      torFallback: true, publicBootstrap: meshBootstrap, timeoutMs: failure === 'js-timeout' ? 15 : 1000,
+      startCarrier: () => meshCarrier(async () => { await tick(); order.push('ygg closed'); }),
+      startTorClient: () => {
+        order.push('tor boot');
+        return { ready: Promise.resolve(), close() { order.push('tor closed'); } };
+      },
+      module: { async start_phone_network(config, event, cancel) {
+        const transport = JSON.parse(config).transport;
+        order.push(transport);
+        if (transport === 'raw') return successful;
+        if (failure !== 'snapshot contains no verified Yggdrasil NTCP2 peer') event(JSON.stringify({ stage: 'router', state: 'done' }));
+        if (failure !== 'js-timeout') throw failure;
+        // A delayed WASM success after its JS deadline must be disposed first.
+        await Promise.race([cancel, sleep(1000)]);
+        return { close() { order.push('late network closed'); } };
+      } },
+    });
+    assert.equal(router.networkTransport, 'tor');
+    router.close();
+    assert.deepEqual(order, ['ygg', ...(failure === 'js-timeout' ? ['late network closed'] : []),
+      'ygg closed', 'tor boot', 'raw', 'tor network closed', 'tor closed']);
+  }
+});
+
+test('a Tor startup cancellation closes the worker and guards late WASM dials until the abandoned network is released', async t => {
+  let nativeDials = 0;
+  globalThis.gipnyRawSocket = () => nativeDials++;
+  t.after(() => delete globalThis.gipnyRawSocket);
+  for (const phase of ['before ready', 'router boot']) {
+    const controller = new AbortController();
+    const started = Promise.withResolvers(), late = Promise.withResolvers();
+    let closes = 0, networks = 0;
+    const boot = BrowserI2PRouter.start({ torFallback: true, publicBootstrap: wsOnlyBootstrap,
+      signal: controller.signal, startTorClient: () => {
+        if (phase === 'before ready') started.resolve();
+        return { ready: phase === 'before ready' ? late.promise : Promise.resolve(), close() { closes++; } };
+      },
+      module: { start_phone_network() { started.resolve(); return late.promise; } },
+    });
+    await started.promise;
+    controller.abort();
+    await assert.rejects(boot, /abort/i);
+    assert.equal(closes, 1);
+    if (phase === 'router boot') {
+      assert.throws(() => globalThis.gipnyRawSocket('8.8.4.4:4321'), /closed/);
+      assert.equal(nativeDials, 0);
+    }
+    late.resolve({ close() { networks++; } });
+    await tick();
+    assert.equal(networks, phase === 'router boot' ? 1 : 0);
+    assert.equal(globalThis.gipnyRawSocket(), nativeDials - 1);
+    nativeDials = 0;
+  }
+});
+
+test('Tor reports bridge and path timeouts separately and retains the original cause', async () => {
+  const { TOR_BOOT_UNAVAILABLE, TOR_PATH_TIMEOUT, isStartupReason } = await import('../router-bootstrap.js');
+  const options = { publicBootstrap: wsOnlyBootstrap, torFallback: true };
+  const unsafeError = new Error('worker load failed at local/path');
+  for (const startTorClient of [
+    () => { throw unsafeError; },
+    () => ({ ready: Promise.reject(unsafeError), close() {} }),
+  ]) {
+    await assert.rejects(BrowserI2PRouter.start({ ...options, startTorClient }),
+      error => error.message === TOR_BOOT_UNAVAILABLE && error.cause === unsafeError && isStartupReason(error.message));
+  }
+  let starts = 0, closes = 0;
+  const ready = () => { starts++; return { ready: Promise.resolve(), close: () => closes++ }; };
+  await assert.rejects(BrowserI2PRouter.start({ ...options, startTorClient: ready, module: {
+    start_phone_network(config, report) {
+      report(JSON.stringify({ stage: 'router', state: 'done' }));
+      throw 'startup deadline exceeded (300s)';
+    },
+  } }), error => error.message === TOR_PATH_TIMEOUT && error.cause === 'startup deadline exceeded (300s)' && isStartupReason(error.message));
+  await assert.rejects(BrowserI2PRouter.start({ ...options, startTorClient: ready, module: {
+    start_phone_network() { throw Error('fetch snapshot failed: snapshot SHA256 mismatch'); },
+  } }), /snapshot SHA256 mismatch/);
+  assert.deepEqual([starts, closes], [2, 2]);
+});

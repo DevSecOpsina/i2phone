@@ -1,0 +1,9 @@
+Browser Tor client sources
+
+ethereum/tor-js 9d503b41e8cc40ad1617d3656cc15d50ff0524f5 and voltrevo/arti ba45ceb903dbf7050ca1e2809de4231062c37a1c are available under MIT or Apache-2.0. The phone enables Arti's bridge client and onion-service client and supplies its browser stream transport.
+
+The wire encapsulation is from Tor Project Snowflake v2.15.4. Snowflake-LICENSE contains its BSD license. The Go runtime and wasm_exec.js come from Go 1.26.8 under Go-LICENSE. DEPENDENCIES indexes the pinned components and their notices by content hash.
+
+https://github.com/ethereum/tor-js
+https://github.com/voltrevo/arti
+https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake

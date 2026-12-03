@@ -4,6 +4,7 @@ import { isStartupReason } from './router-bootstrap.js';
 const milestones = ['router', 'session', 'inbound', 'outbound', 'tunnels'];
 const phaseText = {
   netdb: 'Checked I2P transport directory',
+  tor: 'Starting Tor in this tab',
   ygg: 'Connecting to a Yggdrasil peer',
   ntcp2: 'Connecting to an I2P peer',
   router: 'Starting I2P router',
@@ -31,10 +32,12 @@ export function connectionProgress(bar, label, value, routerOnly = false) {
     } else if (phase === 'bootstrap') {
       text = 'Checking I2P bootstrap data';
     } else if (boot) {
+      if (boot.stage === 'tor' && boot.state === 'active') completed.clear();
       if (boot.state === 'done' && milestones.includes(boot.stage)) completed.add(boot.stage);
       text = Object.hasOwn(phaseText, boot.stage) ? phaseText[boot.stage] : 'Connecting to I2P';
+      if (boot.stage === 'ygg' && boot.state === 'failed') text = 'Yggdrasil route unavailable';
       if (boot.state === 'done') {
-        text = { ygg: 'Connected to Yggdrasil', ntcp2: 'I2P peer authenticated', router: 'I2P router ready', session: 'I2P identity ready', inbound: 'Inbound tunnel ready',
+        text = { tor: 'Tor connected · Finding I2P links', ygg: 'Connected to Yggdrasil', ntcp2: 'I2P peer authenticated', router: 'I2P router ready', session: 'I2P identity ready', inbound: 'Inbound tunnel ready',
           outbound: 'Outbound tunnel ready', tunnels: 'Opening I2P streams' }[boot.stage] ?? text;
       }
     } else if (mode === 'router-ready') {

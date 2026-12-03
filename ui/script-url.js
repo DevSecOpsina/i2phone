@@ -1,7 +1,8 @@
 // IWA enforces Trusted Types for script-loading APIs. This policy only permits
-// the three fixed, same-package entry points used by the handset.
+// the fixed, same-package entry points used by the handset.
 const urls = Object.freeze({
   worker: new URL('./worker.js', import.meta.url).href,
+  torWorker: new URL('./tor-worker.js', import.meta.url).href,
   worklet: new URL('./audio-worklet.js', import.meta.url).href,
   serviceWorker: new URL('./sw.js', import.meta.url).href,
 });

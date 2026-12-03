@@ -3,7 +3,7 @@ import { isStartupReason } from './router-bootstrap.js';
 // Log only fixed lifecycle labels: worker payloads can contain private data.
 const phases = new Set(['start', 'router-module', 'bootstrap', 'lines']);
 const modes = new Set(['connecting', 'router-ready', 'live', 'loopback', 'offline', 'expired']);
-const stages = new Set(['ygg', 'ntcp2', 'router', 'session', 'inbound', 'outbound', 'tunnels']);
+const stages = new Set(['ygg', 'tor', 'ntcp2', 'router', 'session', 'inbound', 'outbound', 'tunnels']);
 
 export function startupNotice(config, directSocketsAvailable) {
   const missingBootstrap = !config;
@@ -17,6 +17,7 @@ export function startupNotice(config, directSocketsAvailable) {
 export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, logger = console } = {}) {
   let awaiting = true;
   let lastPeerCount;
+  let lastTransport;
   let lastMeshI2pLinks;
   const log = (event) => logger.info(`[i2phone startup] ${event}`);
   log('waiting for phone engine');
@@ -29,9 +30,11 @@ export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, lo
   const message = ({ data }) => {
     if (!active()) return;
     if (data?.type === 'peer-retry') log('retrying direct Yggdrasil peers');
-    if (data?.type === 'peer-count' && Number.isSafeInteger(data.count) && data.count >= 0 && data.count !== lastPeerCount) {
+    if (data?.type === 'peer-count' && Number.isSafeInteger(data.count) && data.count >= 0 && (data.count !== lastPeerCount || lastTransport !== data.transport)) {
       lastPeerCount = data.count;
-      log(data.transport === 'raw' ? `active direct I2P links: ${data.count}` : `direct Yggdrasil peers up: ${data.count}`);
+      lastTransport = data.transport;
+      const label = data.transport === 'tor' ? 'active I2P links via Tor' : data.transport === 'raw' ? 'active direct I2P links' : 'direct Yggdrasil peers up';
+      log(`${label}: ${data.count}`);
     }
     if (data?.type === 'peer-count' && Number.isSafeInteger(data.i2pLinks) && data.i2pLinks >= 0 && data.i2pLinks !== lastMeshI2pLinks) {
       lastMeshI2pLinks = data.i2pLinks;
@@ -46,7 +49,7 @@ export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, lo
         log(`I2P directory: ${routers} verified routers, ${wss} advertising WSS`);
       }
     } else if (phases.has(data.phase)) log(`phase: ${data.phase}`);
-    else if (stages.has(data.boot?.stage) && ['start', 'active', 'done'].includes(data.boot?.state)) {
+    else if (stages.has(data.boot?.stage) && ['start', 'active', 'done', 'failed'].includes(data.boot?.state)) {
       log(`router: ${data.boot.stage} ${data.boot.state}`);
     } else if (modes.has(data.mode)) {
       const reason = isStartupReason(data.reason) ? ' · ' + data.reason : '';

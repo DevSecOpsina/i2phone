@@ -442,6 +442,16 @@ const { createServer } = require('node:http');
     await peerEvent({ type: 'transport', mode: 'offline' });
     await peerEvent({ type: 'peer-count', count: 0 });
     await publicPage.getByText('0 direct peers connected', { exact: true }).waitFor();
+    await peerEvent({ type: 'transport', mode: 'connecting', boot: { stage: 'tor', state: 'active' } });
+    await publicPage.getByText('Tor · Finding I2P links', { exact: true }).waitFor();
+    await peerEvent({ type: 'peer-count', transport: 'tor', count: 3 });
+    await publicPage.getByText('Tor · 3 I2P links', { exact: true }).waitFor();
+    await peerEvent({ type: 'transport', mode: 'offline' });
+    await publicPage.getByText('Tor · 0 I2P links', { exact: true }).waitFor();
+    await publicPage.locator('#card-file').setInputFiles(path.join(__dirname, '../ui/tests/public-demo-card.txt'));
+    await publicPage.locator('#console #peer-link').waitFor();
+    await peerEvent({ type: 'peer-count', transport: 'tor', count: 4 });
+    await publicPage.locator('#console').getByText('Tor · 4 I2P links', { exact: true }).waitFor();
     await publicPage.close();
     console.log('Handset layout, contacts, mute and encrypted caller ID restore passed.');
   } finally { server.close(); await browser.close(); }

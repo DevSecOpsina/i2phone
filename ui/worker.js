@@ -18,7 +18,7 @@ import {
   sha256,
 } from './protocol.js';
 import { bytesToHex, utf8Encode } from './encoding.js';
-import { publicBootstrap } from './public-bootstrap.js';
+import * as deployment from './public-bootstrap.js';
 import { useLocalPeerSockets, usesLocalPeerSockets } from './local-peer-sockets.js';
 import { createRawSocket } from './raw-socket.js';
 import { cardBootstrapError, WASM_UNAVAILABLE, YGG_WSS_REQUIRED, isStartupReason } from './router-bootstrap.js';
@@ -45,7 +45,9 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     // Live mode is opt-in; deps lets tests inject the WASM modules.
     wantLive: Boolean(options.live),
     deps: options.deps ?? {},
-    publicBootstrap: options.publicBootstrap ?? publicBootstrap,
+    publicBootstrap: options.publicBootstrap ?? deployment.publicBootstrap,
+    torFallback: options.torFallback ?? deployment.torFallback ?? false,
+    bootTransport: null,
     // The browser I2P router outlives the lane transport that uses it.
     router: null,
     routerStarting: null,
@@ -298,6 +300,7 @@ function ensureRouter(state, wasm, emit) {
   if (state.routerStarting) return state.routerStarting;
   const controller = state.publicBootstrap?.transport === 'ygg' ? new AbortController() : null;
   state.routerAbort = controller;
+  state.bootTransport = state.publicBootstrap?.transport;
   const card = state.card;
   const generation = state.connectGeneration;
   emit('transport', { mode: 'connecting', label: 'loading I2P router', phase: 'router-module' });
@@ -311,13 +314,16 @@ function ensureRouter(state, wasm, emit) {
       module,
       card,
       publicBootstrap: state.publicBootstrap,
+      torFallback: state.torFallback && state.publicBootstrap?.transport === 'ygg',
       fetcher: state.deps.fetcher,
       startCarrier: state.deps.startCarrier,
       signal: controller?.signal,
       timeoutMs: state.deps.routerTimeoutMs,
-      onBoot: (boot) => state.routerStarting === starting && emit('transport', {
-        mode: 'connecting', label: 'starting the I2P router', ready: 0, total: state.lanes, boot,
-      }),
+      onBoot: (boot) => {
+        if (state.routerStarting !== starting) return;
+        if (boot.stage === 'tor') state.bootTransport = 'tor';
+        emit('transport', { mode: 'connecting', label: 'starting the I2P router', ready: 0, total: state.lanes, boot });
+      },
     });
   })().then((router) => {
     if (state.routerStarting !== starting) { router.close(); throw new Error('Router startup superseded'); }
@@ -553,15 +559,16 @@ export function processMessage(state, message, emit) {
       }
       return;
     case 'peer-count': {
-      const transport = state.publicBootstrap?.transport;
-      if (transport !== 'raw' && transport !== 'ygg') return;
+      const transport = state.router?.networkTransport ?? state.bootTransport ?? state.publicBootstrap?.transport;
+      if (!['raw', 'ygg', 'tor'].includes(transport)) return;
       const running = state.routerStarting || (state.router && !state.router.closed && !state.router.failure);
       const i2pLinks = running && state.networkMetrics
         ? JSON.parse(state.networkMetrics()).gauges.ntcp2_connection_count ?? 0 : 0;
-      if (transport === 'raw') {
-        emit('peer-count', { count: i2pLinks, transport: 'raw' });
+      if (transport === 'raw' || transport === 'tor') {
+        emit('peer-count', { count: i2pLinks, transport });
       } else if (typeof globalThis.i2phoneYggPeerCount === 'function') {
         return globalThis.i2phoneYggPeerCount().then(async count => {
+          if ((state.router?.networkTransport ?? state.bootTransport ?? state.publicBootstrap?.transport) !== 'ygg') return;
           const lostPeers = state.lastYggPeerCount > 0 && count === 0;
           state.lastYggPeerCount = count;
           emit('peer-count', { count, i2pLinks });

@@ -23,7 +23,8 @@ test('service worker cache is content-hashed, navigations are network-first and 
   assert.notEqual(contentHashOf([['app.js', 'c'.repeat(64)], entries[1]]), digest);
   assert.notEqual(contentHashOf([['app2.js', 'a'.repeat(64)], entries[1]]), digest);
   const cacheNameOf = (source) => source.match(/const CACHE = '([^']+)';/)[1];
-  const files = ['app.js', 'index.html', 'sw.js'];
+  const files = ['app.js', 'index.html', 'sw.js', 'tor-pkg/sock.wasm', 'tor-pkg/tor_js_bg.wasm'];
+  assert.doesNotMatch(serviceWorker(files, digest), /tor-pkg\//, 'the optional Tor runtime loads on demand');
   assert.notEqual(cacheNameOf(serviceWorker(files, digest)), cacheNameOf(serviceWorker(files, contentHashOf([entries[0]]))));
   assert.equal(cacheNameOf(serviceWorker(files, digest)), `i2phone-1-${digest.slice(0, 16)}`);
 

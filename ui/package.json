@@ -28,6 +28,8 @@
     "worker-diagnostics.js",
     "worker.js",
     "raw-socket.js",
+    "tor-client.js",
+    "tor-worker.js",
     "ygg-wasm.js",
     "ygg-peers.json",
     "audio-worklet.js",

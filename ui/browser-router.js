@@ -370,7 +370,7 @@ export class BrowserI2PRouter {
         network = await bootNetwork(module, config, link, onEvent, signal, timeoutMs, retryYgg);
       } catch (error) {
         const reason = asError(error).message;
-        if (!retryYgg || signal?.aborted || !YGG_ROUTE_FAILURES.has(reason) || (startupDeadline(reason) && !routerInitialized)) {
+        if (!retryYgg || signal?.aborted || !YGG_ROUTE_FAILURES.has(reason)) {
           if (!link) throw error;
           throw new Error(`I2P router could not start: ${asError(error).message}`);
         }

@@ -457,7 +457,7 @@ test('signed bootstrap validation, ordinary carrier faults and card-backed confi
   const { snapshot_sha256, ...unsigned } = meshBootstrap;
   await assert.rejects(BrowserI2PRouter.start({ ...options, publicBootstrap: { ...unsigned, snapshot_signing_key: 'A'.repeat(43) },
     fetcher: async () => Response.json({ sha256: snapshot_sha256 }) }), /verification failed/);
-  for (const reason of ['fetch snapshot failed: snapshot SHA256 mismatch', 'startup deadline exceeded (300s)', 'listener check: failed']) {
+  for (const reason of ['fetch snapshot failed: snapshot SHA256 mismatch', 'listener check: failed']) {
     await assert.rejects(BrowserI2PRouter.start({ ...options, startCarrier: () => meshCarrier(() => {}),
       module: { start_phone_network: () => Promise.reject(reason) } }), /could not start/);
   }
@@ -553,4 +553,55 @@ test('Tor reports bridge and path timeouts separately and retains the original c
     start_phone_network() { throw Error('fetch snapshot failed: snapshot SHA256 mismatch'); },
   } }), /snapshot SHA256 mismatch/);
   assert.deepEqual([starts, closes], [2, 2]);
+});
+
+test('a cold Ygg deadline before the first router event retries Tor with the same signed snapshot pin', async () => {
+  const { privateKey, publicKey } = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const key = Buffer.from(await crypto.subtle.exportKey('raw', publicKey)).toString('base64url');
+  const { snapshot_sha256: sha256, ...config } = meshBootstrap;
+  const issued = Math.floor(Date.now() / 1000);
+  const payload = new TextEncoder().encode(`I2PHONE-NETDB-V1\n${issued}\n${sha256}\n`);
+  const signature = Buffer.from(await crypto.subtle.sign('Ed25519', privateKey, payload)).toString('base64url');
+  const snapshot = { snapshot_url: meshBootstrap.snapshot_url, snapshot_sha256: sha256 };
+  for (const failure of ['rust deadline', 'js deadline', 'archive mismatch after retry']) {
+    const configs = [], order = [];
+    let manifests = 0;
+    const boot = BrowserI2PRouter.start({ publicBootstrap: { ...config, snapshot_signing_key: key }, torFallback: true,
+      fetcher: async url => {
+        manifests++;
+        assert.equal(url.href, snapshot.snapshot_url + '.json');
+        return Response.json({ issued, sha256, signature });
+      },
+      timeoutMs: failure === 'js deadline' ? 20 : 1000,
+      startCarrier: () => meshCarrier(async () => { await tick(); order.push('old carrier closed'); }),
+      startTorClient: () => {
+        order.push('tor started');
+        return { ready: Promise.resolve(), close() {} };
+      },
+      module: { async start_phone_network(json, _event, cancel) {
+        const request = JSON.parse(json);
+        configs.push(request);
+        if (request.transport === 'ygg') {
+          if (failure === 'js deadline') {
+            const guard = setTimeout(() => {}, 1000);
+            try { await cancel; } finally { clearTimeout(guard); }
+            order.push('old router cancelled');
+          }
+          throw 'startup deadline exceeded (300s)';
+        }
+        if (failure === 'archive mismatch after retry') throw 'fetch snapshot failed: snapshot SHA256 mismatch';
+        return { close() {} };
+      } },
+    });
+    if (failure === 'archive mismatch after retry') {
+      await assert.rejects(boot, /snapshot SHA256 mismatch/);
+    } else {
+      const router = await boot;
+      assert.equal(router.networkTransport, 'tor');
+      router.close();
+    }
+    assert.deepEqual(order, [...(failure === 'js deadline' ? ['old router cancelled'] : []), 'old carrier closed', 'tor started']);
+    assert.equal(manifests, 1);
+    assert.deepEqual(configs, [{ transport: 'ygg', ...snapshot }, { transport: 'raw', ...snapshot }]);
+  }
 });

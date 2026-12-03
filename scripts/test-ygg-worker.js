@@ -2,17 +2,18 @@
 import { useLocalPeerSockets } from './local-peer-sockets.js';
 self.onmessage = async ({ data, ports }) => {
   if (data.type === 'local-peer-sockets') { useLocalPeerSockets(ports[0]); return; }
-  const { peer, endpoint, plain, ntcp2_endpoint, snapshotUrl, snapshotSha256, badSnapshotSha256, bad } = data;
+  const { peer, endpoint, plainPeers, ntcp2_endpoint, snapshotUrl, snapshotSha256, badSnapshotSha256, bad } = data;
   let carrier;
   try {
     const { startYggCarrier } = await import('/ygg-wasm.js');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 45000);
-    try { carrier = await startYggCarrier([peer, plain.peer], { signal: controller.signal }); }
+    try { carrier = await startYggCarrier([peer, ...plainPeers.map(node => node.peer)], { signal: controller.signal }); }
     finally { clearTimeout(timer); }
-    const deadline = Date.now() + 15000;
-    while (await globalThis.i2phoneYggPeerCount() !== 2) {
-      if (Date.now() >= deadline) throw Error('WS and WSS peers did not connect concurrently');
+    const expected = 1 + plainPeers.length;
+    const deadline = Date.now() + 30000;
+    while (await globalThis.i2phoneYggPeerCount() !== expected) {
+      if (Date.now() >= deadline) throw Error(`Expected ${expected} simultaneous peers, got ${await globalThis.i2phoneYggPeerCount()}`);
       await new Promise(resolve => setTimeout(resolve, 100));
     }
     async function echo(endpoint) {
@@ -20,7 +21,7 @@ self.onmessage = async ({ data, ports }) => {
       const socket = carrier.socket(endpoint);
       const received = await new Promise((resolve, reject) => {
         const chunks = []; let size = 0;
-        const timeout = setTimeout(() => reject(Error('TCP echo timed out')), 30000);
+        const timeout = setTimeout(() => reject(Error(`TCP echo from ${endpoint} timed out after ${size} bytes`)), 60000);
         socket.onopen = () => { socket.send(payload.subarray(0, 49152)); socket.send(payload.subarray(49152)); };
         socket.onclose = () => { if (size < payload.length) { clearTimeout(timeout); reject(Error(`TCP stream closed after ${size} bytes`)); } };
         socket.onmessage = event => {
@@ -36,8 +37,9 @@ self.onmessage = async ({ data, ports }) => {
       if (received.length !== payload.length || payload.some((v, i) => v !== received[i])) throw Error('echo bytes differ');
       return received.length;
     }
-    const [echoedBytes, plainEchoedBytes] = await Promise.all([echo(endpoint), echo(plain.endpoint)]);
-    const result = { peerUp: true, directPeers: 2, endpoint, echoedBytes, plainEchoedBytes };
+    const bytesPerPeer = await Promise.all([endpoint, ...plainPeers.map(node => node.endpoint)].map(echo));
+    const result = { peerUp: true, directPeers: await globalThis.i2phoneYggPeerCount(), endpoint, bytesPerPeer };
+    if (result.directPeers !== expected) throw Error('A peer disconnected during parallel echo');
     if (ntcp2_endpoint) {
       let dials = 0, unexpectedDials = 0, failBoot;
       globalThis.gipnyYggSocket = address => {
@@ -95,6 +97,6 @@ self.onmessage = async ({ data, ports }) => {
     self.postMessage(result);
   } catch (error) {
     if (carrier) await carrier.close();
-    self.postMessage({ error: String(error?.stack || error) });
+    self.postMessage({ error: [String(error), error?.stack].filter(Boolean).join('\n') });
   }
 };

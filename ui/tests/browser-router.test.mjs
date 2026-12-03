@@ -309,6 +309,16 @@ test('only a fresh snapshot digest signed by the card Destination can replace it
   assert.deepEqual(await publicRouterConfig(publicConfig, fetchManifest(manifest)), {
     transport: 'raw', snapshot_url: card.snapshotUrl, snapshot_sha256: sha256,
   });
+  const inventoryPayload = new TextEncoder().encode(`I2PHONE-NETDB-INVENTORY-V1\n${issued}\n${sha256}\n24\n1\n`);
+  const inventory = {routers: 24, wss: 1,
+    signature: Buffer.from(await crypto.subtle.sign('Ed25519', privateKey, inventoryPayload)).toString('base64url')};
+  const seen = [];
+  const observe = counts => seen.push(counts);
+  for (const info of [null, {...inventory, wss: 2}, {...inventory, wss: -1}, inventory]) {
+    const config = await publicRouterConfig(publicConfig, fetchManifest({...manifest, inventory: info}), observe);
+    assert.equal(config.snapshot_sha256, sha256);
+  }
+  assert.deepEqual(seen, [{routers: 24, wss: 1}]);
   const expired = issued - 86401;
   const expiredMessage = new TextEncoder().encode(`I2PHONE-NETDB-V1\n${expired}\n${sha256}\n`);
   const expiredSignature = await crypto.subtle.sign('Ed25519', privateKey, expiredMessage);
@@ -373,4 +383,17 @@ test('public bootstrap requires a separate bridge, a signed fresh snapshot and a
   assert.equal(events[0].mode, 'offline');
   assert.ok(!events.some(event => event.type === 'connected'));
   disconnectLive(state);
+});
+
+
+test('the universal distribution chooses native TCP only in a capable installed IWA', async () => {
+  const {selectDirectBootstrap} = await import('../router-bootstrap.js');
+  for (const protocol of ['http:', 'https:', 'isolated-app:']) {
+    assert.equal(selectDirectBootstrap(meshBootstrap, {location: {protocol}}), meshBootstrap);
+  }
+  const TCPSocket = class {};
+  assert.equal(selectDirectBootstrap(meshBootstrap, {location: {protocol: 'https:'}, TCPSocket}), meshBootstrap);
+  const raw = selectDirectBootstrap(meshBootstrap, {location: {protocol: 'isolated-app:'}, TCPSocket});
+  assert.deepEqual(validatePublicBootstrap(raw), {transport: 'raw', snapshot_url: meshBootstrap.snapshot_url,
+    snapshot_sha256: meshBootstrap.snapshot_sha256});
 });

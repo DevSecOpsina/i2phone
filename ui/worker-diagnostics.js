@@ -34,7 +34,12 @@ export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, lo
     if (data?.type !== 'transport') return;
     awaiting = false;
     clearTimeout(timer);
-    if (phases.has(data.phase)) log(`phase: ${data.phase}`);
+    if (data.boot?.stage === 'netdb') {
+      const { routers, wss } = data.boot;
+      if (Number.isSafeInteger(routers) && routers >= 0 && Number.isSafeInteger(wss) && wss >= 0 && wss <= routers) {
+        log(`I2P directory: ${routers} verified routers, ${wss} advertising WSS`);
+      }
+    } else if (phases.has(data.phase)) log(`phase: ${data.phase}`);
     else if (stages.has(data.boot?.stage) && ['start', 'active', 'done'].includes(data.boot?.state)) {
       log(`router: ${data.boot.stage} ${data.boot.state}`);
     } else if (modes.has(data.mode)) {

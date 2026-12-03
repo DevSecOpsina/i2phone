@@ -22,6 +22,9 @@ const artifacts = process.env.YGG_ARTIFACTS || path.join(root, 'target/ygg-pkg')
 const fixturePath = process.env.YGG_FIXTURE || path.join(root, 'target/ygg-fixture');
 const requested = (process.env.YGG_BROWSERS || 'chromium').split(',');
 const ntcp2 = process.argv.includes('--ntcp2');
+// One independent node per connection. Keep the normal two-transport smoke test fast.
+const peerCount = Number(process.env.YGG_TEST_PEERS || 2);
+if (!Number.isInteger(peerCount) || peerCount < 2 || peerCount > 64) throw Error('YGG_TEST_PEERS must be between 2 and 64');
 const routerPkg = process.env.I2PHONE_ROUTER_PKG || path.join(root, 'target/browser-router-pkg');
 const snapshotSource = process.env.YGG_BOOTSTRAP_SNAPSHOT;
 if (ntcp2 && !snapshotSource) throw Error('Set YGG_BOOTSTRAP_SNAPSHOT to a fresh public RouterInfo archive');
@@ -49,7 +52,8 @@ async function stopChild(child, signal) {
 }
 
 async function runBrowser(requested) {
-  let fixture, plainFixture, server, ntcpFixture, tempDir;
+  let fixture, server, ntcpFixture, tempDir;
+  const plainFixtures = [];
   try {
     let ntcpPort;
     if (ntcp2) {
@@ -58,14 +62,18 @@ async function runBrowser(requested) {
       ({port: ntcpPort} = await readJsonLine(ntcpFixture, 'NTCP2 fixture'));
       assert.ok(Number.isInteger(ntcpPort) && ntcpPort > 0 && ntcpPort <= 65535);
     }
-    fixture = spawn(fixturePath, [], { stdio: ['ignore', 'pipe', 'pipe'], env: {...process.env, ...(ntcp2 ? {I2PHONE_YGG_NTCP2_FIXTURE_PORT:String(ntcpPort)} : {})} });
+    fixture = spawn(fixturePath, [], { stdio: ['ignore', 'pipe', 'pipe'], env: {...process.env, GOMAXPROCS: '2', ...(ntcp2 ? {I2PHONE_YGG_NTCP2_FIXTURE_PORT:String(ntcpPort)} : {})} });
     fixture.stderr.on('data', data => process.stderr.write(`fixture: ${data}`));
     const info = await readJsonLine(fixture, 'Ygg fixture');
-    plainFixture = spawn(fixturePath, [], { stdio: ['ignore', 'pipe', 'inherit'],
-      env: {...process.env, I2PHONE_YGG_WS_FIXTURE: '1'} });
-    const plain = await readJsonLine(plainFixture, 'plain WS fixture');
-    assert.match(plain.peer, /^ws:\/\/127\.0\.0\.1:\d+\/ygg\?key=[0-9a-f]{64}$/);
-    info.plain = {peer: plain.peer, endpoint: plain.endpoint};
+    info.plainPeers = [];
+    for (let i = 1; i < peerCount; i++) {
+      const child = spawn(fixturePath, [], { stdio: ['ignore', 'pipe', 'inherit'],
+        env: {...process.env, GOMAXPROCS: '2', I2PHONE_YGG_WS_FIXTURE: '1'} });
+      plainFixtures.push(child);
+      const {peer, endpoint} = await readJsonLine(child, 'plain WS fixture');
+      assert.match(peer, /^ws:\/\/127\.0\.0\.1:\d+\/ygg\?key=[0-9a-f]{64}$/);
+      info.plainPeers.push({peer, endpoint});
+    }
     if (ntcp2) {
       const match = /^\[([0-9a-f:]+)\]:(\d+)$/.exec(info.ntcp2_endpoint);
       assert.ok(match && Number(match[2]) === 19992);
@@ -126,7 +134,7 @@ async function runBrowser(requested) {
           const { attachLocalPeerSockets } = await import('/local-peer-sockets.js');
           return new Promise((resolve, reject) => {
             const worker = new Worker('/test-ygg-worker.js', {type:'module'});
-            const closeSockets = attachLocalPeerSockets(worker, [info.plain.peer]);
+            const closeSockets = attachLocalPeerSockets(worker, info.plainPeers.map(node => node.peer));
             const stop = () => { closeSockets(); worker.terminate(); };
             const timer = setTimeout(() => { stop(); reject(Error('worker test timed out')); }, 150000);
             worker.onerror = event => { clearTimeout(timer); stop(); reject(Error(event.message)); };
@@ -147,7 +155,7 @@ async function runBrowser(requested) {
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
     if (ntcpFixture) ntcpFixture.stdin.end();
-    await Promise.all([stopChild(fixture, 'SIGINT'), stopChild(plainFixture, 'SIGINT'), stopChild(ntcpFixture)]);
+    await Promise.all([stopChild(fixture, 'SIGINT'), ...plainFixtures.map(child => stopChild(child, 'SIGINT')), stopChild(ntcpFixture)]);
     if (tempDir) fs.rmSync(tempDir, {recursive:true, force:true});
   }
 }

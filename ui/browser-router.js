@@ -250,7 +250,8 @@ export class BrowserI2PRouter {
   // cold start; onBoot receives the router's {stage, state, detail} events.
   static async start({ module, card, publicBootstrap, fetcher, onBoot = () => {}, timeoutMs = ROUTER_START_TIMEOUT_MS,
     signal, startCarrier = loadYggCarrier }) {
-    const config = publicBootstrap ? await publicRouterConfig(publicBootstrap, fetcher) : routerConfigFromCard(card);
+    const config = publicBootstrap ? await publicRouterConfig(publicBootstrap, fetcher,
+      counts => onBoot({ stage: 'netdb', state: 'done', ...counts })) : routerConfigFromCard(card);
     if (!publicBootstrap) config.snapshot_sha256 = await renewedSnapshotDigest(card, fetcher);
     const secret = config.capability;
     const onEvent = (json) => {

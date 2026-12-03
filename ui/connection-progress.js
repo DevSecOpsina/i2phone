@@ -3,6 +3,7 @@ import { isStartupReason } from './router-bootstrap.js';
 
 const milestones = ['router', 'session', 'inbound', 'outbound', 'tunnels'];
 const phaseText = {
+  netdb: 'Checked I2P transport directory',
   ygg: 'Connecting to a Yggdrasil peer',
   ntcp2: 'Connecting to an I2P peer',
   router: 'Starting I2P router',

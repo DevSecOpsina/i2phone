@@ -55,6 +55,15 @@ export function validatePublicBootstrap(value) {
   return Object.fromEntries(fields.map(name => [name, value[name]]));
 }
 
+// The same public distribution runs in a tab, a PWA and an installed IWA.
+export function selectDirectBootstrap(mesh, context = globalThis) {
+  if (context.location?.protocol === 'isolated-app:' && typeof context.TCPSocket === 'function') {
+    const { ygg_peers, ...config } = mesh;
+    return { ...config, transport: 'raw' };
+  }
+  return mesh;
+}
+
 // An HTTPS document cannot open a cleartext socket to a public peer.
 // The local HTTP edition keeps Web Crypto and can dial both transports.
 export function eligibleYggPeers(peers, protocol = globalThis.location?.protocol) {
@@ -93,12 +102,12 @@ export function cardBootstrapError(card, config) {
 // The public netdb branch can stay stale at a raw.githubusercontent.com edge
 // after publication. Resolve the same branch and pin both files to one commit.
 const netdbArchive = 'https://raw.githubusercontent.com/DevSecOpsina/i2phone/netdb/snapshot.tar.gz';
-async function publicSignedSnapshot(config, fetcher) {
+async function publicSignedSnapshot(config, fetcher, onInventory) {
   const key = base64urlDecode(config.snapshot_signing_key);
   let url = config.snapshot_url;
   let digest;
   try {
-    digest = await signedSnapshotDigest(url, key, fetcher);
+    digest = await signedSnapshotDigest(url, key, fetcher, onInventory);
   } catch (error) {
     if (url !== netdbArchive || error.message !== snapshotExpired) throw error;
     try {
@@ -110,17 +119,17 @@ async function publicSignedSnapshot(config, fetcher) {
       if (object?.type !== 'commit' || !/^[a-f0-9]{40}$/.test(object.sha)) throw error;
       url = netdbArchive.replace('/netdb/', `/${object.sha}/`);
     } catch { throw error; }
-    digest = await signedSnapshotDigest(url, key, fetcher);
+    digest = await signedSnapshotDigest(url, key, fetcher, onInventory);
   }
   if (!digest) throw new Error(snapshotInvalid);
   return { snapshot_url: url, snapshot_sha256: digest };
 }
 
-export async function publicRouterConfig(publicBootstrap, fetcher = globalThis.fetch) {
+export async function publicRouterConfig(publicBootstrap, fetcher = globalThis.fetch, onInventory) {
   const config = validatePublicBootstrap(publicBootstrap);
   const snapshot = config.snapshot_sha256
     ? { snapshot_url: config.snapshot_url, snapshot_sha256: config.snapshot_sha256.toLowerCase() }
-    : await publicSignedSnapshot(config, fetcher);
+    : await publicSignedSnapshot(config, fetcher, onInventory);
   if (config.transport === 'raw' || config.transport === 'ygg') {
     return { transport: config.transport, ...snapshot };
   }
@@ -128,7 +137,7 @@ export async function publicRouterConfig(publicBootstrap, fetcher = globalThis.f
     ...snapshot, transport: 'wss' };
 }
 
-async function signedSnapshotDigest(snapshotUrl, signingKey, fetcher = globalThis.fetch) {
+async function signedSnapshotDigest(snapshotUrl, signingKey, fetcher = globalThis.fetch, onInventory) {
   try {
     const sidecar = new URL(snapshotUrl);
     sidecar.pathname += '.json';
@@ -150,7 +159,7 @@ async function signedSnapshotDigest(snapshotUrl, signingKey, fetcher = globalThi
         used += value.length;
       }
     } finally { reader.releaseLock(); }
-    const { issued, sha256, signature } = JSON.parse(new TextDecoder().decode(bytes.subarray(0, used)));
+    const { issued, sha256, signature, inventory } = JSON.parse(new TextDecoder().decode(bytes.subarray(0, used)));
     const now = Math.floor(Date.now() / 1000);
     if (!Number.isSafeInteger(issued) || issued > now + 300
         || typeof sha256 !== 'string' || typeof signature !== 'string'
@@ -159,7 +168,17 @@ async function signedSnapshotDigest(snapshotUrl, signingKey, fetcher = globalThi
     const data = new TextEncoder().encode(`I2PHONE-NETDB-V1\n${issued}\n${sha256}\n`);
     const valid = await crypto.subtle.verify('Ed25519', key, base64urlDecode(signature), data);
     if (valid && issued < now - 86400) throw new Error(snapshotExpired);
-    return valid ? sha256 : null;
+    if (!valid) return null;
+    if (onInventory && inventory) {
+      const { routers, wss, signature } = inventory;
+      if (Number.isSafeInteger(routers) && routers >= 0 && Number.isSafeInteger(wss) && wss >= 0 && wss <= routers &&
+          typeof signature === 'string' && /^[A-Za-z0-9_-]{86}$/.test(signature)) {
+        const bytes = new TextEncoder().encode(`I2PHONE-NETDB-INVENTORY-V1\n${issued}\n${sha256}\n${routers}\n${wss}\n`);
+        const verified = await crypto.subtle.verify('Ed25519', key, base64urlDecode(signature), bytes).catch(() => false);
+        if (verified) onInventory({ routers, wss });
+      }
+    }
+    return sha256;
   } catch (error) {
     if (isStartupReason(error?.message)) throw error;
     return null;

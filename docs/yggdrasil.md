@@ -69,6 +69,7 @@ python3 scripts/ygg-build.py --out target/ygg-pkg
 python3 scripts/build_browser_router.py
 python3 scripts/test-ygg-build-fixture.py --source /path/to/pinned/ygg
 node scripts/ygg-test-inbound.cjs
+YGG_TEST_PEERS=16 YGG_BROWSERS=chromium,firefox,webkit node scripts/test-ygg-browser.cjs
 export YGG_BOOTSTRAP_SNAPSHOT=/path/to/fresh/snapshot.tar.gz
 YGG_BROWSERS=chromium,firefox,webkit node scripts/test-ygg-browser.cjs --ntcp2
 python3 scripts/test-ygg-build-router.py

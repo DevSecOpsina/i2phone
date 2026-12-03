@@ -213,8 +213,14 @@ self.addEventListener('fetch', (event) => {
 
 export async function build() {
   let publicConfig = null;
+  let autoDirect = false;
   if (process.env.I2PHONE_PUBLIC_BOOTSTRAP_JSON) {
     const config = JSON.parse(process.env.I2PHONE_PUBLIC_BOOTSTRAP_JSON);
+    autoDirect = process.env.I2PHONE_AUTO_DIRECT === '1' && config?.transport === 'raw';
+    if (autoDirect) {
+      validatePublicBootstrap(config);
+      config.transport = 'ygg';
+    }
     if (config?.transport === 'ygg' && !Object.hasOwn(config, 'ygg_peers')) {
       config.ygg_peers = JSON.parse(await readFile(join(UI_ROOT, 'ygg-peers.json'), 'utf8'));
     }
@@ -234,7 +240,11 @@ export async function build() {
   }
 
   if (publicConfig) {
-    await writeFile(join(DIST, 'public-bootstrap.js'), `export const publicBootstrap = ${JSON.stringify(publicConfig)};\n`);
+    const config = JSON.stringify(publicConfig);
+    const source = autoDirect
+      ? `import { selectDirectBootstrap } from './router-bootstrap.js';\nexport const publicBootstrap = selectDirectBootstrap(${config});\n`
+      : `export const publicBootstrap = ${config};\n`;
+    await writeFile(join(DIST, 'public-bootstrap.js'), source);
   }
 
   if (publicConfig?.transport === 'ygg' && !(await exists(join(YGG_PKG, 'ygg.wasm')))) {

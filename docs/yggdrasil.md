@@ -60,6 +60,8 @@ Run `node scripts/test-ygg-peers.cjs` with Playwright Core and Chromium to repea
 
 The signed snapshot inspected on December 1, 2026 contained four RouterInfos with Yggdrasil NTCP2 addresses out of 70. [Snapshot used for inspection](https://github.com/DevSecOpsina/i2phone/blob/546e01d4872eb03abbcbec69b03c6777481ca7d6/snapshot.tar.gz)
 
+In the installed IWA, the native NTCP2 router targets eight inbound and eight outbound exploratory tunnels. The display reads its current NTCP2 connection gauge. Multiple tunnels can share a router. In a browser tab the display counts active remote Yggdrasil identities, and each phone uses its own worker's count.
+
 ## Local verification
 
 Build the two WebAssembly packages and the native test peer. The test peer uses a checkout of the same `asciimoth/ygg` commit pinned in `scripts/ygg-build.py`.

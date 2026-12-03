@@ -448,12 +448,19 @@
              // What this session learns is kept for the next start.
              let live = bootstrap::live_netdb(&snapshot.routers);
  
-@@ -488,14 +500,20 @@
+@@ -488,14 +500,27 @@
                  "Verifying peer signatures and initializing router",
              );
++            let mut router_config = client_config(snapshot.routers, ygg);
++            if config.transport == "raw" {
++                if let Some(pool) = &mut router_config.exploratory {
++                    pool.inbound_count = Some(8);
++                    pool.outbound_count = Some(8);
++                }
++            }
              let (router, _events, local_info) =
 -                RouterBuilder::<BrowserRuntime>::new(client_config(snapshot.routers))
-+                RouterBuilder::<BrowserRuntime>::new(client_config(snapshot.routers, ygg))
++                RouterBuilder::<BrowserRuntime>::new(router_config)
                      .with_storage(live)
                      .build()
                      .await

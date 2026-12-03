@@ -75,6 +75,13 @@ const { createServer } = require('node:http');
         JSON.stringify({ width, layout }));
     }
     await page.setViewportSize({ width: 320, height: 640 });
+    const palette = selector => page.locator(selector).evaluate(node => {
+      const style = getComputedStyle(node);
+      return [style.colorScheme, style.backgroundColor, style.color];
+    });
+    const cardColors = await palette('#onboarding');
+    assert.deepEqual(cardColors, ['dark', 'rgb(21, 21, 21)', 'rgb(244, 244, 244)']);
+    assert.equal((await palette('.file-action'))[1], 'rgb(235, 120, 31)');
     const field = page.locator('#card-code');
     const entry = page.locator('#card-entry');
     await field.fill('I2CARD2-invalid');
@@ -147,6 +154,7 @@ const { createServer } = require('node:http');
     await entry.waitFor();
     await page.locator('#console').waitFor();
     assert.match(await page.locator('#operator-extension').innerText(), /1002/);
+    assert.deepEqual(await palette('#softphone-shell'), cardColors);
     await page.waitForFunction(() => document.querySelector('#call-status').textContent === 'Ready');
     assert.equal(await page.locator('#install-app, #install-guide').count(), 0);
     for (const [width, height] of [[867, 380], [1280, 570], [1400, 615], [3840, 2160]]) {
@@ -400,6 +408,21 @@ const { createServer } = require('node:http');
     await publicPage.locator('#console').waitFor();
     assert.ok(await publicPage.evaluate(() => window.testPhoneWorker === window.preparedPhone));
     assert.deepEqual(external, []);
+    await publicPage.route('**/public-bootstrap.js', route => route.fulfill(moduleResponse(
+      'export const publicBootstrap = ' + JSON.stringify({ ...fakeConfig, transport: 'ygg' }))));
+    await publicPage.reload();
+    await publicPage.waitForFunction(() => !!window.preparedPhone);
+    const peerEvent = data => publicPage.evaluate(data => window.preparedPhone.dispatchEvent(
+      new MessageEvent('message', { data })), data);
+    await peerEvent({ type: 'transport', mode: 'connecting', boot: { stage: 'ygg', state: 'active' } });
+    await publicPage.getByText('Finding direct peers', { exact: true }).waitFor();
+    await peerEvent({ type: 'peer-count', count: 2 });
+    await publicPage.getByText('2 direct peers connected', { exact: true }).waitFor();
+    await peerEvent({ type: 'peer-count', count: 1 });
+    await publicPage.getByText('1 direct peer connected', { exact: true }).waitFor();
+    await peerEvent({ type: 'transport', mode: 'offline' });
+    await peerEvent({ type: 'peer-count', count: 0 });
+    await publicPage.getByText('No direct peers connected', { exact: true }).waitFor();
     await publicPage.close();
     console.log('Handset layout, contacts, mute and encrypted caller ID restore passed.');
   } finally { server.close(); await browser.close(); }

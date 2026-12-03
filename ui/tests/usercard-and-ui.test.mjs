@@ -125,9 +125,9 @@ test('handset uses a compact product header and locally hosted artwork', async (
   }
   assert.match(index, /`i2phone-wasm`[^\n]*wasm-core/);
   assert.match(index, /`i2phone-forwarder`[^\n]*forwarder/);
-  assert.match(html, /<meta name="color-scheme" content="light">/);
-  assert.match(css, /--bg: #ededed;/);
-  assert.match(css, /--ink: #353535;/);
+  assert.match(html, /<meta name="color-scheme" content="dark">/);
+  assert.match(css, /--bg: #080808;/);
+  assert.match(css, /--ink: #f4f4f4;/);
   assert.doesNotMatch(css, /prefers-color-scheme/);
   assert.match(css, /--accent: #e47719;/);
   assert.doesNotMatch(`${html}${css}`, /adidas|trefoil|<img|url\(\s*["']?https?:/i);
@@ -181,7 +181,7 @@ test('first screen has no passwords or profiles and the softphone keeps a clean 
   assert.match(app, /restoreStoredSession/);
   assert.doesNotMatch(app, /ui\.passphrase|ui\.profileSelect|ui\.unlockButton|ui\.exportButton|ui\.dtmfSection|ui\.dtmfPad/);
   assert.match(css, /--call: #abc638;/);
-  assert.match(css, /--danger: #b93632;/);
+  assert.match(css, /--danger: #ff7a70;/);
   assert.match(css, /min-height: 52px/);
   assert.match(css, /grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/);
 });

@@ -1,21 +1,36 @@
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("./fonts/IBMPlexMono-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("./fonts/IBMPlexMono-SemiBold.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+}
 :root {
-  color-scheme: light;
-  --bg: #ededed;
-  --panel: #ffffff;
-  --surface-subtle: #f8f8f8;
-  --ink: #353535;
-  --text: #353535;
-  --muted: #4d525a;
-  --line: #d5d8dc;
-  --grey: #eceef0;
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  color-scheme: dark;
+  --bg: #080808;
+  --panel: #151515;
+  --surface-subtle: #202020;
+  --ink: #f4f4f4;
+  --text: #f4f4f4;
+  --muted: #b5b5b5;
+  --line: #424242;
+  --grey: #242424;
   --call: #abc638;
-  --danger: #b93632;
-  --warning: #8a5a00;
+  --danger: #ff7a70;
+  --warning: #f0b429;
   --gutter: clamp(.75rem, 3vw, 2rem);
   --panel-space: clamp(.85rem, min(3vw, 3svh), 1.75rem);
   --key-height: clamp(44px, 6.7svh, 68px);
   --accent: #e47719;
-  --accent-ink: #984909;
+  --accent-ink: #f5a45f;
   --display: Roboto, "Segoe UI", Arial, sans-serif;
   font-family: var(--display);
   font-synthesis: none;
@@ -44,7 +59,7 @@ h1, h2, h3, h4, .eyebrow, .button, label, .field-label, .identity-facts dt, .lan
   text-transform: none;
 }
 
-code, output, .mono, #target-number { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
+code, output, .mono, #target-number { font-family: var(--mono); }
 
 code { padding: 0 0.25em; background: var(--grey); }
 
@@ -69,7 +84,7 @@ code { padding: 0 0.25em; background: var(--grey); }
   z-index: 10;
   padding: 0.6rem 1rem;
   background: var(--ink);
-  color: #ffffff;
+  color: var(--bg);
 }
 
 .skip-link:focus { left: 0; }
@@ -127,7 +142,7 @@ h1 {
   min-width: 0;
   background: var(--panel);
   border: 2px solid var(--ink);
-  box-shadow: 3px 4px 0 #c4c5be, 0 12px 26px rgb(10 10 10 / 6%);
+  box-shadow: 3px 4px 0 #000000, 0 12px 26px rgb(0 0 0 / 55%);
   padding: clamp(1rem, 2.5vw, 1.6rem);
 }
 
@@ -137,7 +152,7 @@ h1 {
   padding: var(--panel-space);
   border: 1px solid var(--line);
   border-radius: 5px;
-  box-shadow: 0 3px 12px #00000013;
+  box-shadow: 0 3px 12px rgb(0 0 0 / 45%);
 }
 
 .panel-heading { display: grid; gap: 0.2rem; margin-bottom: 1rem; }
@@ -165,7 +180,7 @@ input, textarea, select {
   min-width: 0;
   min-height: 52px;
   padding: 0.7rem 0.8rem;
-  border: 1px solid #aaa;
+  border: 1px solid var(--line);
   border-radius: 3px;
   background: var(--panel);
   color: var(--text);
@@ -194,7 +209,7 @@ textarea {
 .button {
   min-height: 52px;
   padding: 0.6rem 1.1rem;
-  border: 1px solid #aaa;
+  border: 1px solid var(--line);
   border-radius: 3px;
   background: var(--panel);
   color: var(--ink);
@@ -209,16 +224,16 @@ textarea {
 
 .button:disabled { cursor: not-allowed; opacity: 0.4; }
 
-.button-primary { background: var(--ink); color: #ffffff; }
+.button-primary { background: var(--ink); color: var(--bg); }
 .button-primary:hover:not(:disabled) { background: var(--panel); color: var(--ink); }
 
 .button-secondary:hover:not(:disabled),
-.button-secondary[aria-pressed="true"] { background: var(--ink); color: #ffffff; }
+.button-secondary[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
 
-.button-call { background: var(--call); border-color: var(--call); color: #ffffff; }
+.button-call { background: var(--call); border-color: var(--call); color: var(--bg); }
 .button-call:hover:not(:disabled) { background: var(--panel); color: var(--call); }
 
-.button-hangup { background: var(--danger); border-color: var(--danger); color: #ffffff; }
+.button-hangup { background: var(--danger); border-color: var(--danger); color: var(--bg); }
 .button-hangup:hover:not(:disabled) { background: var(--panel); color: var(--danger); }
 
 .button-ghost { background: transparent; border-color: var(--line); }
@@ -279,7 +294,7 @@ textarea {
   min-height: 28px;
   padding: 0.15rem 0.65rem;
   background: var(--ink);
-  color: #ffffff;
+  color: var(--bg);
   font-size: 0.98rem;
   font-weight: 800;
   letter-spacing: 0.08em;
@@ -318,9 +333,9 @@ textarea {
   gap: 0.6rem;
   padding: 0.65rem 0.9rem;
   background: var(--ink);
-  color: #ffffff;
+  color: var(--bg);
   border: 2px solid var(--ink);
-  box-shadow: 0 8px 24px rgba(10, 10, 10, 0.12);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
 }
 
 .call-strip-info {
@@ -333,7 +348,7 @@ textarea {
 .call-strip-location {
   font-size: 0.8rem;
   font-weight: 500;
-  color: #d0d4dc;
+  color: #4f545c;
 }
 
 .call-strip-location:empty {
@@ -345,7 +360,7 @@ textarea {
   letter-spacing: 0.08em;
   text-transform: none;
   font-size: 0.9rem;
-  color: #b7ebc6;
+  color: #2f6b3b;
 }
 
 .call-strip-meters {
@@ -473,9 +488,9 @@ textarea {
   gap: 0;
   min-width: 0;
   min-height: var(--key-height);
-  box-shadow: 0 2px 0 #c4c5be;
+  box-shadow: 0 2px 0 #000000;
   padding: 0.35rem 0.25rem;
-  border: 1px solid #aaa;
+  border: 1px solid var(--line);
   border-radius: 3px;
   background: var(--panel);
   color: var(--ink);
@@ -484,7 +499,7 @@ textarea {
 }
 
 .key:hover { background: var(--grey); }
-.key:active { background: var(--ink); color: #ffffff; }
+.key:active { background: var(--ink); color: var(--bg); }
 
 .key-main { font-size: clamp(1.35rem, 4.8cqi, 1.85rem); font-weight: 800; line-height: 1; }
 .key-sub { font-size: 0.68rem; font-weight: 700; letter-spacing: 0.14em; }
@@ -630,7 +645,7 @@ input[type="range"]::-moz-range-thumb {
 
 .recent-list button:hover:not(:disabled) { background: var(--grey); }
 
-.recent-list .recent-call { background: var(--ink); color: #ffffff; }
+.recent-list .recent-call { background: var(--ink); color: var(--bg); }
 .recent-list .recent-call:hover:not(:disabled) { background: var(--panel); color: var(--ink); }
 
 .recent-empty { color: var(--muted); font-size: 0.9rem; }
@@ -662,7 +677,7 @@ input[type="range"]::-moz-range-thumb {
 .identity-facts dt { color: var(--muted); font-weight: 700; letter-spacing: 0.06em; }
 .identity-facts dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
 
-#transport-mode[data-mode="live"] { background: var(--ink); color: #ffffff; padding: 0 0.4rem; width: fit-content; }
+#transport-mode[data-mode="live"] { background: var(--ink); color: var(--bg); padding: 0 0.4rem; width: fit-content; }
 #transport-mode[data-mode="loopback"] { color: var(--muted); }
 
 #server-b32 { display: block; padding: 0.6rem 0.7rem; background: var(--grey); font-size: 0.85rem; }

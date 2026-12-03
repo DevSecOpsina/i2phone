@@ -3,10 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#080808">
   <meta name="description" content="Open your i2phone card and make calls from your browser.">
   <title>i2phone - Local I2P Browser Softphone</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23ffffff'/%3E%3Cpath d='M16 50 24 14h8l-8 36zM28 50l8-36h8l-8 36zM40 50l8-36h8l-8 36z' fill='%230a0a0a'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23080808'/%3E%3Cpath d='M16 50 24 14h8l-8 36zM28 50l8-36h8l-8 36zM40 50l8-36h8l-8 36z' fill='%23e47719'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./handset.css">
 </head>
@@ -21,37 +22,42 @@
   </header>
   <main id="main" class="page-shell">
     <section id="onboarding" class="panel onboarding" aria-labelledby="onboarding-title">
-      <div class="card-art" aria-hidden="true"></div>
-      <div class="card-content">
-        <h2 id="onboarding-title">Open your phone</h2>
-        <p class="card-intro">Use your i2phone card to sign in on this device.</p>
-        <div id="card-drop-zone" class="card-import">
-          <div class="import-actions">
-            <label class="file-action" for="card-file">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-              Choose file
-              <input type="file" id="card-file" name="cardFile" accept=".txt,text/plain" aria-label="Choose card file" aria-describedby="drop-help">
-            </label>
-            <button type="button" id="paste-card">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>
-              Paste card
-            </button>
+      <div id="card-drop-zone">
+        <div class="card-art" aria-hidden="true"></div>
+        <div class="card-content">
+          <h2 id="onboarding-title">Open your phone</h2>
+          <p class="card-intro" id="drop-help">Drag your key file onto this panel to open your phone.</p>
+          <div class="card-import">
+            <div class="import-actions">
+              <label class="file-action" for="card-file">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                Choose file
+                <input type="file" id="card-file" name="cardFile" accept=".txt,text/plain" aria-label="Choose card file" aria-describedby="drop-help">
+              </label>
+              <button type="button" id="paste-card">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="16" rx="2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>
+                Paste card
+              </button>
+            </div>
           </div>
-          <p class="field-help" id="drop-help">You can also drop your card file here.</p>
-        </div>
-        <div class="card-text-entry">
-          <label for="card-code">Card code</label>
-          <textarea id="card-code" name="cardCode" rows="1" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Card code or full card text" aria-describedby="card-code-help onboarding-status"></textarea>
-          <p class="field-help" id="card-code-help">Your card is opened locally on this device.</p>
-          <p id="onboarding-status" class="field-help status-line" role="status">Loading phone…</p>
-        </div>
-        <div class="startup-info">
-          <div id="bootstrap-progress" class="network-progress" role="progressbar" aria-label="I2P router startup"
-               aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
-            <span id="bootstrap-phase">Loading I2P router</span><span id="bootstrap-percent">0%</span>
+          <div class="card-text-entry">
+            <label for="card-code">Card code</label>
+            <textarea id="card-code" name="cardCode" rows="1" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Card code or full card text" aria-describedby="card-code-help onboarding-status"></textarea>
+            <p class="field-help" id="card-code-help">Your card is opened locally on this device.</p>
+            <p id="onboarding-status" class="field-help status-line" role="status">Loading phone…</p>
           </div>
-          <p id="network-requirements" class="field-help status-line" role="status" hidden></p>
-          <button class="launch-log" type="button" aria-haspopup="dialog">Startup log</button>
+          <div class="startup-info">
+            <div id="peer-link" class="peer-link" role="status" hidden>
+              <span class="peer-signal" aria-hidden="true"></span>
+              <span id="peer-caption"></span>
+            </div>
+            <div id="bootstrap-progress" class="network-progress" role="progressbar" aria-label="I2P router startup"
+                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden>
+              <span id="bootstrap-phase">Loading I2P router</span><span id="bootstrap-percent">0%</span>
+            </div>
+            <p id="network-requirements" class="field-help status-line" role="status" hidden></p>
+            <button class="launch-log" type="button" aria-haspopup="dialog">Startup log</button>
+          </div>
         </div>
       </div>
     </section>

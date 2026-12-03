@@ -155,21 +155,46 @@ const startupLogger = {
     }
   },
 };
-let peerCountTimer;
+const peerLink = element('peer-link');
+const peerCaption = element('peer-caption');
 function requestPeerCount() {
-  (state.worker ?? preparedWorker)?.postMessage({ type: 'peer-count' });
+  if (!document.hidden) (state.worker ?? preparedWorker)?.postMessage({ type: 'peer-count' });
 }
-logDialog.addEventListener('close', () => clearInterval(peerCountTimer));
+
+// The worker reports distinct remote identities with a completed handshake.
+function trackDirectPeers(worker) {
+  let searching = false;
+  let count = 0;
+  peerLink.hidden = true;
+  function render() {
+    const mode = count ? 'linked' : searching ? 'searching' : 'idle';
+    const caption = count ? `${count} direct ${count === 1 ? 'peer' : 'peers'} connected`
+      : searching ? 'Finding direct peers' : 'No direct peers connected';
+    peerLink.dataset.state = mode;
+    if (peerCaption.textContent !== caption) peerCaption.textContent = caption;
+    peerLink.hidden = false;
+  }
+  worker.addEventListener('message', ({ data }) => {
+    if (worker !== (state.worker ?? preparedWorker)) return;
+    if (data.type === 'transport' && data.boot?.stage === 'ygg') {
+      searching = true;
+      render();
+      requestPeerCount();
+    } else if (data.type === 'peer-count' && Number.isSafeInteger(data.count) && data.count >= 0) {
+      count = data.count;
+      if (count || !peerLink.hidden) render();
+    } else if (data.type === 'transport' && ['offline', 'expired', 'loopback'].includes(data.mode)) {
+      searching = false;
+      if (!peerLink.hidden) render();
+    }
+  });
+}
 for (const button of document.querySelectorAll('.launch-log')) {
   button.addEventListener('click', () => {
     logOutput.textContent = startupLines.join('\n');
     element('copy-log').textContent = 'Copy log';
     logDialog.showModal();
-    if (publicBootstrap?.transport === 'ygg') {
-      requestPeerCount();
-      clearInterval(peerCountTimer);
-      peerCountTimer = setInterval(requestPeerCount, 3000);
-    }
+    if (publicBootstrap?.transport === 'ygg') requestPeerCount();
     logOutput.scrollTop = logOutput.scrollHeight;
   });
 }
@@ -190,7 +215,9 @@ element('copy-log').addEventListener('click', async event => {
 startupLogger.info('[i2phone startup] opening phone');
 
 function createPhoneWorker() {
-  return new Worker(scriptURL('worker'), { type: 'module' });
+  const worker = new Worker(scriptURL('worker'), { type: 'module' });
+  if (publicBootstrap?.transport === 'ygg') trackDirectPeers(worker);
+  return worker;
 }
 
 let preparedWorker = null;
@@ -198,6 +225,7 @@ let stopPreparedDiagnostics = null;
 let stopActiveDiagnostics = null;
 function preparePhoneWorker() {
   const bar = element('bootstrap-progress');
+  bar.before(peerLink);
   const notice = element('network-requirements');
   const noticeText = startupNotice(publicBootstrap, typeof globalThis.TCPSocket === 'function');
   notice.textContent = noticeText;
@@ -234,6 +262,7 @@ function startWorker(card) {
   stopPreparedDiagnostics = null;
   state.worker = preparedWorker ?? createPhoneWorker();
   preparedWorker = null;
+  element('network-progress').before(peerLink);
   const updateProgress = connectionProgress(element('network-progress'), element('network-phase'), element('network-percent'));
   const worker = state.worker;
   stopActiveDiagnostics = observeWorker(worker, {
@@ -778,6 +807,7 @@ function wireEvents() {
   for (const eventName of ['dragleave', 'drop']) {
     ui.dropZone?.addEventListener(eventName, (event) => {
       event.preventDefault();
+      if (event.type === 'dragleave' && ui.dropZone.contains(event.relatedTarget)) return;
       ui.dropZone.classList.remove('is-dragging');
     });
   }
@@ -986,6 +1016,10 @@ function wireEvents() {
 }
 
 wireEvents();
+if (publicBootstrap?.transport === 'ygg') {
+  setInterval(requestPeerCount, 3000);
+  document.addEventListener('visibilitychange', requestPeerCount);
+}
 preparePhoneWorker();
 renderRecentCalls();
 void loadRouter();

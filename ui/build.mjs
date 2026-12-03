@@ -225,6 +225,7 @@ export async function build() {
   if (await exists(SOURCE_DIR)) {
     await copyTree(SOURCE_DIR, DIST);
   } else {
+    await copyTree(join(UI_ROOT, 'fonts'), join(DIST, 'fonts'));
     for (const name of ROOT_FILES) {
       const source = join(UI_ROOT, name);
       if (await exists(source)) await cp(source, join(DIST, name));

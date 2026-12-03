@@ -319,6 +319,8 @@ test('only a fresh snapshot digest signed by the card Destination can replace it
     assert.equal(config.snapshot_sha256, sha256);
   }
   assert.deepEqual(seen, [{routers: 24, wss: 1}]);
+  const withFailedLog = await publicRouterConfig(publicConfig, fetchManifest({...manifest, inventory}), () => { throw Error('closed'); });
+  assert.equal(withFailedLog.snapshot_sha256, sha256);
   const expired = issued - 86401;
   const expiredMessage = new TextEncoder().encode(`I2PHONE-NETDB-V1\n${expired}\n${sha256}\n`);
   const expiredSignature = await crypto.subtle.sign('Ed25519', privateKey, expiredMessage);

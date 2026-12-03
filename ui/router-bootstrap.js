@@ -175,7 +175,8 @@ async function signedSnapshotDigest(snapshotUrl, signingKey, fetcher = globalThi
           typeof signature === 'string' && /^[A-Za-z0-9_-]{86}$/.test(signature)) {
         const bytes = new TextEncoder().encode(`I2PHONE-NETDB-INVENTORY-V1\n${issued}\n${sha256}\n${routers}\n${wss}\n`);
         const verified = await crypto.subtle.verify('Ed25519', key, base64urlDecode(signature), bytes).catch(() => false);
-        if (verified) onInventory({ routers, wss });
+        // Diagnostic delivery is independent of whether the snapshot can bootstrap.
+        if (verified) void Promise.resolve().then(() => onInventory({ routers, wss })).catch(() => {});
       }
     }
     return sha256;

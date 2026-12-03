@@ -25,7 +25,7 @@ Open the [published handset](https://devsecopsina.github.io/i2phone/) and import
 
 ## Features
 
-- Virtual phone card onboarding from encrypted `usercard.txt` (`I2PHONE-CARD-V2`), drag and drop, or pasted card text (including a single `I2CARD2-...` or legacy `I2CARD1-...` code).
+- Virtual phone card onboarding from encrypted `usercard.txt` (`I2PHONE-CARD-V2`), drag and drop, a clipboard file, or pasted card text (including a single `I2CARD2-...` or legacy `I2CARD1-...` code).
 - Password-free: the card file or its code is all a user needs. Operator cards are sealed `I2PHONE-CARD-V2` envelopes (`mode=0x00`) that keep the gateway address and every credential out of plaintext.
 - The opened card is kept as AES-256-GCM ciphertext in OPFS under a non-extractable WebCrypto key held in IndexedDB (`i2phone-keystore`); nothing about it is written to `localStorage`. Recent calls are kept per card and removed with it.
 - A responsive handset with an expanded Caller ID selector and a connection progress strip. **Connection details** opens the diagnostics inside the handset.

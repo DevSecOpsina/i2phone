@@ -138,6 +138,21 @@ func phoneReady(_ []js.Value) (js.Value, error) {
 	return js.ValueOf(false), nil
 }
 
+// Count remote identities once, even if several URLs reach the same node.
+func phonePeerCount(_ []js.Value) (js.Value, error) {
+	phoneMu.Lock()
+	defer phoneMu.Unlock()
+	keys := make(map[string]struct{})
+	if phoneCurrent != nil {
+		for _, peer := range phoneCurrent.node.core.GetPeers() {
+			if peer.Up && !peer.Inbound && len(peer.Key) == 32 {
+				keys[string(peer.Key)] = struct{}{}
+			}
+		}
+	}
+	return js.ValueOf(len(keys)), nil
+}
+
 // Listen only inside VTun on this node's ephemeral cryptographic Ygg address.
 // No host network bind or persistent listener is created.
 func phoneListen(_ []js.Value) (js.Value, error) {
@@ -399,6 +414,7 @@ func phoneStop(_ []js.Value) (js.Value, error) {
 func registerPhoneAPI() {
 	phoneBind("i2phoneYggStart", phoneStart)
 	phoneBind("i2phoneYggReady", phoneReady)
+	phoneBind("i2phoneYggPeerCount", phonePeerCount)
 	phoneBind("i2phoneYggListen", phoneListen)
 	phoneBind("i2phoneYggAccept", phoneAccept)
 	phoneBind("i2phoneYggUnlisten", phoneUnlisten)

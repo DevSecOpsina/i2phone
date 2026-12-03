@@ -1,3 +1,5 @@
+import { isStartupReason } from './router-bootstrap.js';
+
 // Log only fixed lifecycle labels: worker payloads can contain private data.
 const phases = new Set(['start', 'router-module', 'bootstrap', 'lines']);
 const modes = new Set(['connecting', 'router-ready', 'live', 'loopback', 'offline', 'expired']);
@@ -14,6 +16,7 @@ export function startupNotice(config, directSocketsAvailable) {
 
 export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, logger = console } = {}) {
   let awaiting = true;
+  let lastPeerCount;
   const log = (event) => logger.info(`[i2phone startup] ${event}`);
   log('waiting for phone engine');
   const timer = setTimeout(() => {
@@ -23,13 +26,22 @@ export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, lo
     }
   }, timeoutMs);
   const message = ({ data }) => {
-    if (!active() || data?.type !== 'transport') return;
+    if (!active()) return;
+    if (data?.type === 'peer-count' && Number.isSafeInteger(data.count) && data.count >= 0 && data.count !== lastPeerCount) {
+      lastPeerCount = data.count;
+      log(`direct Yggdrasil peers up: ${data.count}`);
+    }
+    if (data?.type !== 'transport') return;
     awaiting = false;
     clearTimeout(timer);
     if (phases.has(data.phase)) log(`phase: ${data.phase}`);
     else if (stages.has(data.boot?.stage) && ['start', 'active', 'done'].includes(data.boot?.state)) {
       log(`router: ${data.boot.stage} ${data.boot.state}`);
-    } else if (modes.has(data.mode)) log(`connection: ${data.mode}`);
+    } else if (modes.has(data.mode)) {
+      const reason = isStartupReason(data.reason) ? ' · ' + data.reason : '';
+      const delay = data.reconnecting && Number.isFinite(data.retryInMs) ? ` · retry in ${Math.ceil(data.retryInMs / 1000)} s` : '';
+      log(`connection: ${data.mode}${reason}${delay}`);
+    }
   };
   const error = () => {
     if (!active()) return;

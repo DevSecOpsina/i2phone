@@ -1,19 +1,19 @@
 body.phone-open {
-  --ink: #1c2b36;
-  --text: #1c2b36;
-  --muted: #516371;
-  --panel: #fbfcfd;
-  --surface-subtle: #f2f5f7;
-  --line: #ccd7df;
-  --grey: #e7edf2;
+  --ink: #353535;
+  --text: #353535;
+  --muted: #626262;
+  --panel: #ffffff;
+  --surface-subtle: #f6f6f6;
+  --line: #d4d4d4;
+  --grey: #ededed;
   --danger: #a32c28;
-  --signal: #1f5fbf;
+  --signal: #b8560b;
   --display: system-ui, sans-serif;
   font-family: var(--display);
   color: var(--ink);
-  background: #eef3f6;
+  background: #ededed;
 }
-body.phone-open .site-header { background: #fcfdfe; border-bottom: 1px solid var(--line); }
+body.phone-open .site-header { background: #fff; border-bottom: 2px solid var(--accent); }
 body.phone-open .header-inner { width: min(calc(100% - 2 * var(--gutter)), 57.5rem); padding-block: .65rem; }
 body.phone-open .brand-mark { width: 1.55rem; height: 1.55rem; border: 0; background-color: transparent; }
 body.phone-open h1 { font: 730 1.25rem/1 system-ui, sans-serif; letter-spacing: -.05em; text-transform: lowercase; }
@@ -27,9 +27,9 @@ body.phone-open .page-shell { padding-block: clamp(.7rem, 4svh, 3rem) 1rem; }
   color-scheme: light;
   padding: clamp(.65rem, 3vw, 1.85rem);
   background: var(--panel);
-  border: 1px solid #d5dee5;
-  border-radius: clamp(16px, 3vw, 26px);
-  box-shadow: 0 18px 40px -24px #2b4a5e40;
+  border: 1px solid #ccc;
+  border-radius: 5px;
+  box-shadow: 0 3px 12px #00000013;
 }
 .softphone-shell :is(.button, label, .operator-badge, .status-badge, .recent-list button),
 .tech-details summary, #voice-choice .button {
@@ -43,11 +43,11 @@ body.phone-open :is(button, input, textarea, select, summary):focus-visible {
 }
 .console-heading { gap: .48rem; padding: 0; border: 0; background: transparent; }
 .console-heading .operator-badge { border: 0; padding: 0; background: transparent; font-size: 1rem; font-weight: 670; }
-.console-heading .status-badge { border: 0; border-radius: 1rem; padding: .15rem .6rem; font-weight: 550; color: #375877; background: #eaf1f6; }
+.console-heading .status-badge { border: 0; border-radius: 1rem; padding: .15rem .6rem; font-weight: 550; color: #555; background: #f2f2f2; }
 .console-heading .status-badge[data-tone="error"] { color: #942725; background: #fbeaea; }
 .console-heading .status-badge[data-tone="success"] { color: #115e47; background: #e1f2eb; }
 .status-led { width: .5rem; height: .5rem; border: 0; border-radius: 100%; }
-.status-led[data-state="live"], .status-led[data-state="incall"] { background: #13795b; }
+.status-led[data-state="live"], .status-led[data-state="incall"] { background: #557718; }
 .status-led[data-state="connecting"] { background: #aa701b; }
 .status-led[data-state="offline"] { background: #b3261e; }
 .softphone-shell .button, #voice-choice .button {
@@ -55,32 +55,32 @@ body.phone-open :is(button, input, textarea, select, summary):focus-visible {
   border-radius: .65rem; box-shadow: none; font-weight: 570;
 }
 .softphone-shell .button:hover:not(:disabled), #voice-choice .button:hover { color: var(--ink); background: #eaf1f7; }
-.console-actions .button { color: #395467; }
+.console-actions .button { color: #505050; }
 .network-progress {
   position: relative; display: flex; align-items: center; justify-content: space-between;
   gap: .5rem; padding: .12rem 0 .46rem; min-width: 0;
-  color: #365266; font: 560 .75rem/1.3 system-ui, sans-serif;
+  color: #535353; font: 560 .75rem/1.3 system-ui, sans-serif;
 }
 .network-progress::before, .network-progress::after {
   content: ""; position: absolute; inset: auto 0 0; height: 3px; border-radius: 2px;
 }
-.network-progress::before { background: #dfe7ee; }
+.network-progress::before { background: #ededed; }
 .network-progress::after { background: var(--signal); transform-origin: left; transform: scaleX(var(--completed, 0%)); }
-#bootstrap-progress { --signal: #1f5fbf; }
-.network-progress:is([data-mode="live"], [data-mode="router-ready"])::after { background: #13795b; }
+#bootstrap-progress { --signal: #b8560b; }
+.network-progress:is([data-mode="live"], [data-mode="router-ready"])::after { background: #557718; }
 #network-percent { font-variant-numeric: tabular-nums; }
-.softphone-shell:has(.network-progress[data-mode="connecting"]) .softphone-panel {
-  filter: grayscale(1); opacity: .67;
-}
 .status-detail { color: var(--muted); }
 .status-detail-wrap:has(.status-detail:empty) { display: none; }
+.softphone-shell:has(.network-progress[data-mode="connecting"]) .softphone-panel {
+  filter: grayscale(1); opacity: .8;
+}
 #status-more { display: none; }
 #status-dialog {
   width: min(23rem, calc(100% - 2rem)); max-height: calc(100dvh - 2rem);
   margin: auto; padding: 1.3rem; border: 1px solid var(--line); border-radius: 1rem;
   background: var(--panel); color: var(--ink); overflow-wrap: anywhere;
 }
-#status-dialog::backdrop { background: #23364766; }
+#status-dialog::backdrop { background: #27272766; }
 #status-dialog h2 { font: 650 1.3rem/1.2 system-ui, sans-serif; text-transform: none; }
 #status-dialog p { margin-block: .75rem; }
 #status-dialog .button { min-height: 44px; }
@@ -107,37 +107,37 @@ body.phone-open :is(button, input, textarea, select, summary):focus-visible {
   font: 400 clamp(1.35rem, 4.5cqi, 2.15rem)/1.25 system-ui, sans-serif;
   letter-spacing: -.04em; font-variant-numeric: tabular-nums;
 }
-#target-number::placeholder { color: #526878; opacity: 1; }
-.backspace { display: grid; place-items: center; min-height: 44px; border: 0; border-radius: .6rem; color: #476073; background: transparent; }
+#target-number::placeholder { color: #656565; opacity: 1; }
+.backspace { display: grid; place-items: center; min-height: 44px; border: 0; border-radius: 3px; color: #585858; background: transparent; }
 .backspace:hover { background: #eaf1f7; }
 .backspace .control-icon { width: 1.35rem; height: 1.35rem; }
 .target-location { margin: .2rem 0 0; color: var(--signal); }
 #pick-contact { display: inline-flex; align-items: center; gap: .4rem; }
 .caller-settings { border-top: 0; }
-.caller-settings summary { color: #314c61; font-size: .88rem; }
+.caller-settings summary { color: #494949; font-size: .88rem; }
 .caller-settings[open] #caller-id-summary { display: none; }
 .softphone-shell :is(select, textarea, input:not([type="range"], #target-number)) {
-  color: var(--ink); background: #fff; border: 1px solid #b4c3cf; border-radius: .6rem;
+  color: var(--ink); background: #fff; border: 1px solid #aaa; border-radius: 3px;
 }
 .softphone-shell .recent-dropdown { margin-top: .5rem; }
 .softphone-shell .recent-dropdown-title { font-size: .8rem; color: var(--muted); }
 .softphone-shell .recent-list button { border: 1px solid var(--line); border-radius: .5rem; }
 .dial-keys { padding: 0; border: 0; }
-.dialpad { gap: clamp(.3rem, 1.4cqi, .6rem); margin-top: 0; }
+.dialpad { gap: 1px; margin-top: 0; border: 1px solid var(--line); background: var(--line); }
 .key {
-  gap: 1px; border: 1px solid #d7e0e7; border-radius: .85rem; background: #f2f6f9; color: var(--ink);
-  box-shadow: inset 0 -2px 0 #dae3e9; font-family: system-ui, sans-serif; touch-action: manipulation;
+  gap: 1px; border: 0; border-radius: 0; background: #fff; color: var(--ink);
+  box-shadow: none; font-family: system-ui, sans-serif; touch-action: manipulation;
 }
 .key-main { font-size: clamp(1.5rem, 4.6cqi, 1.95rem); font-weight: 360; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
-.key-sub { font-size: .63rem; font-weight: 600; line-height: 1; letter-spacing: .08em; color: #536878; }
+.key-sub { font-size: .63rem; font-weight: 600; line-height: 1; letter-spacing: .08em; color: #656565; }
 @media (hover: hover) {
-  .key:hover { background: #e9f0f6; color: var(--ink); }
+  .key:hover { background: #fff4e8; color: var(--ink); }
 }
-.key:active { color: #18334b; background: #dfebf5; box-shadow: none; }
+.key:active { color: #613510; background: #ffe6ce; box-shadow: none; }
 .call-controls { gap: clamp(.3rem, 1.4cqi, .6rem); grid-template-columns: 1.5fr 1fr 1fr 1fr; }
-.call-controls .button { display: grid; place-items: center; padding-inline: .2rem; border-radius: 1.5rem; min-height: 44px; }
-.call-controls .button-call, #voice-choice .button-call { color: #fff; background: #13795b; border-color: #13795b; }
-.call-controls .button-call:hover:not(:disabled), #voice-choice .button-call:hover { color: #fff; background: #0c6249; }
+.call-controls .button { display: grid; place-items: center; padding-inline: .2rem; border-radius: 3px; min-height: 44px; }
+.call-controls .button-call, #voice-choice .button-call { color: #273215; background: var(--call); border-color: #97ae35; }
+.call-controls .button-call:hover:not(:disabled), #voice-choice .button-call:hover { color: #1e2a0a; background: #b8d347; }
 .call-controls .button-hangup:not(:disabled), #record-button[aria-pressed="true"] { color: #fff; background: #aa2927; border-color: #aa2927; }
 .call-controls .button-secondary[aria-pressed="true"] { color: #164884; background: #deebfb; }
 .call-controls .button:disabled { opacity: .58; background: #edf1f3; color: #667784; border-color: #d7e0e5; }
@@ -150,12 +150,12 @@ body.phone-open :is(button, input, textarea, select, summary):focus-visible {
 #sms-send { justify-self: start; }
 .audio-panel input[type="range"] {
   --slider-track-radius: 1rem; --slider-thumb-radius: 50%;
-  --slider-fill-color: #316caf; --slider-thumb-color: #1f5fbf;
+  --slider-fill-color: #d57b2c; --slider-thumb-color: #b8560b;
 }
 .softphone-shell > .tech-details { width: 100%; border-top: 1px solid var(--line); }
 .tech-details[open] .tech-grid { margin-top: .5rem; }
 .softphone-shell .tech-grid .panel::before { content: none; }
-.tech-details summary { justify-content: center; gap: .55rem; background: transparent; border: 0; min-height: 44px; color: #495f70; font-size: .84rem; }
+.tech-details summary { justify-content: center; gap: .55rem; background: transparent; border: 0; min-height: 44px; color: #555; font-size: .84rem; }
 .tech-details summary::after { content: ""; width: .42rem; height: .42rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
 .tech-details[open] summary::after { transform: rotate(225deg); }
 .tech-grid .panel { border: 1px solid var(--line); border-radius: .85rem; box-shadow: none; }
@@ -182,7 +182,7 @@ body.phone-open:has(#hangup-button:not(:disabled)) .tech-details[open] #details-
   margin: auto; padding: 1.3rem; border: 1px solid var(--line); border-radius: 1rem;
   background: var(--panel); color: var(--ink);
 }
-#voice-choice::backdrop { background: #23364766; }
+#voice-choice::backdrop { background: #27272766; }
 #voice-choice form, .voice-actions { display: grid; gap: .65rem; }
 #voice-choice h2 { margin: 0; font: 650 1.3rem/1.2 system-ui, sans-serif; }
 #voice-choice p { margin: 0; line-height: 1.4; }
@@ -230,7 +230,7 @@ body.phone-open:has(#hangup-button:not(:disabled)) .tech-details[open] #details-
   .dial-settings:has(#contact-tools:not([hidden])) .caller-settings { grid-column: 1; grid-row: 2; }
   .dial-settings:has(#contact-tools:not([hidden])) .caller-settings summary { width: fit-content; min-height: 32px; display: list-item; align-content: center; }
   #pick-contact { min-height: 32px; padding: .14rem .4rem; font-size: .78rem; }
-  .dialpad { gap: .28rem; }
+  .dialpad { gap: 1px; }
 }
 /* Keep related audio controls together while avoiding a long settings page. */
 @container (min-width: 35rem) {
@@ -317,7 +317,7 @@ body.phone-open:has(#hangup-button:not(:disabled)) .tech-details[open] #details-
   .card-entry-icon {
     position: relative; display: grid; place-items: center;
     width: 4.5rem; height: 4.5rem; border: 2px solid currentColor; border-radius: 50%;
-    color: #13795b; animation: card-circle .42s cubic-bezier(.16, 1, .3, 1) both;
+    color: #557718; animation: card-circle .42s cubic-bezier(.16, 1, .3, 1) both;
   }
   .card-entry-icon svg { animation: card-check .28s .18s ease-out both; }
   .card-entry-icon::after {
@@ -337,3 +337,32 @@ body.phone-open:has(#hangup-button:not(:disabled)) .tech-details[open] #details-
   0%, 70% { transform: translateY(0); }
   100% { transform: translateY(-100%); }
 }
+
+.onboarding .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.launch-log { font: inherit; font-size: .85rem; padding: .35rem .5rem; cursor: pointer; }
+#startup-log { margin: auto; width: min(38rem, 94vw); max-height: 82dvh; padding: 1rem; }
+#startup-log::backdrop { background: #27272766; }
+#startup-log-lines { max-height: 54dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; user-select: text; }
+#startup-log button { min-height: 44px; padding-inline: .8rem; }
+
+/* Shared account and dialer chrome. */
+.site-header .brand-mark { border: 0; color: var(--accent); --ink: var(--accent); }
+.site-header h1 { text-transform: lowercase; letter-spacing: -.04em; }
+.onboarding h2, #startup-log-title { font-weight: 600; letter-spacing: -.025em; }
+.onboarding .panel-heading { border-bottom: 1px solid var(--line); }
+.onboarding .field-label, .onboarding label { font-weight: 600; letter-spacing: normal; }
+.paste-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+#paste-card, .launch-log, #startup-log button {
+  background: #fafafa; color: #454545; border: 1px solid #bbb; border-radius: 3px;
+  padding: .25rem .55rem; font: 500 .8rem/1.3 var(--display); cursor: pointer;
+}
+.onboarding :is(button, textarea, input):focus-visible, #startup-log button:focus-visible {
+  outline: 2px solid var(--accent-ink); outline-offset: 2px;
+}
+.zoiper-tabs { background: #f7f7f7; border-bottom: 1px solid #c7c7c7; }
+.zoiper-tabs [role="tab"][aria-selected="true"] { color: var(--accent-ink); border-bottom-color: var(--accent); }
+.dial-display { background: white; border: 1px solid #aaa; border-radius: 3px; padding-left: .5rem; }
+.dial-display:focus-within { border-color: var(--accent); }
+.call-controls #call-button { display: flex; align-items: center; justify-content: center; gap: .4rem; }
+#startup-log { background: var(--panel); color: var(--ink); border: 1px solid #aaa; border-top: 3px solid var(--accent); border-radius: 5px; }
+#startup-log-lines { background: #f7f7f7; padding: .65rem; border: 1px solid var(--line); }

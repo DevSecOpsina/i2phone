@@ -18,6 +18,12 @@ The GitHub Pages workflow also selects `ygg` when the shared repository configur
 
 The [directory snapshot](yggdrasil-public-peers.csv) contains all 423 distinct URIs in the [upstream directory at b267a17](https://github.com/yggdrasil-network/public-peers/tree/b267a17b958d792fb9aa1a62b8815ea2dc4576fc). Seven advertise WSS. The [expanded WSS inventory](yggdrasil-wss.csv) records those seven plus six candidates from browser clients, operator sites and published configurations. It also preserves eight retired or retracted entries, including the [operator's WSS correction](https://github.com/yggdrasil-network/public-peers/pull/661). Each row supplies the full URI, its source and its test or archival status.
 
+### WebSocket inventory and parallel peering, December 3, 2026
+
+The [complete WS/WSS inventory](yggdrasil-websocket-peers.csv) combines current and historical listings with operator-published browser endpoints. Rows preserve key pins and paths. The HTTP column records a successful upgrade from either Cambodia or France. The native France probe used Yggdrasil 0.5.14 and up to four simultaneous candidates for 40 seconds per group. Of 38 URIs, 25 exchanged traffic with 23 distinct peer identities. The public key column records the observed identity.
+
+A phone on an HTTPS page can dial public WSS endpoints directly. The browser node registers all configured WSS candidates and keeps successful links concurrently. Open **Startup log** to see the live count of distinct connected Yggdrasil peers. The 16 application streaming lanes are counted separately. In Cromite on an HONOR KOZ-AL00, one of 13 published WSS candidates completed browser peering from the Pages origin. The server-side WS results are useful for native clients.
+
 ### Browser results on December 1, 2026
 
 Chromium tried all 13 candidates from the Pages origin `https://devsecopsina.github.io` using the `ygg-ws` subprotocol and normal certificate validation. One peer completed Yggdrasil peering from the test network, `wss://asia.deinfra.org/yws` in Singapore. The local build lists it first among nine browser defaults. The operator publishes the WSS path in a [browser chat client](https://github.com/cleverfox/yggdrasil-lite/blob/383c9b67cc53685f3bc228697ce0609be136a8e8/examples/wasm-chat/www/app.js#L9) and identifies the node in the [Singapore directory](https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/asia/singapore.md).

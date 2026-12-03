@@ -6,7 +6,7 @@ export async function renewedSnapshotDigest(card, fetcher = globalThis.fetch) {
   const pin = card.snapshotSha256.toLowerCase();
   const dest = card.destBytes;
   if (!dest || dest.length < 391 || dest[384] !== 5 || dest[387] !== 0 || dest[388] !== 7) return pin;
-  return await signedSnapshotDigest(card.snapshotUrl, dest.slice(352, 384), fetcher) ?? pin;
+  return await signedSnapshotDigest(card.snapshotUrl, dest.slice(352, 384), fetcher).catch(() => null) ?? pin;
 }
 
 function publicURL(value, protocol, allowPeerKey = false) {
@@ -57,8 +57,16 @@ export function validatePublicBootstrap(value) {
 export const missingPublicBootstrap = 'This deployment needs a public I2P bootstrap configuration.';
 export const mixedBootstrap = 'This card shares its private bootstrap settings with the public deployment.';
 export const fullTrialRequired = 'Use the full I2CARD2 code from your trial card.';
+export const WASM_UNAVAILABLE = 'Calls require WebAssembly. Allow WebAssembly for this site in browser settings, then reload.';
 export const YGG_PEER_UNAVAILABLE = 'No Yggdrasil peer accepted the connection.';
 export const YGG_START_FAILED = 'The Yggdrasil network stack could not start.';
+
+const snapshotInvalid = 'Public I2P snapshot verification failed';
+const snapshotExpired = 'Public I2P snapshot verification failed: snapshot expired.';
+const snapshotUnavailable = 'Public I2P snapshot could not be downloaded.';
+const startupReasons = new Set([snapshotInvalid, snapshotExpired, snapshotUnavailable,
+  WASM_UNAVAILABLE, YGG_PEER_UNAVAILABLE, YGG_START_FAILED, 'I2P bootstrap unavailable', 'I2P router startup timed out']);
+export const isStartupReason = reason => startupReasons.has(reason);
 
 export function cardBootstrapError(card, config) {
   if (!config) return card.bootstrapMode === 'public' ? missingPublicBootstrap : null;
@@ -74,15 +82,42 @@ export function cardBootstrapError(card, config) {
   return config.capability && config.capability === card.forwarderCapability ? mixedBootstrap : null;
 }
 
-export async function publicRouterConfig(publicBootstrap, fetcher) {
-  const config = validatePublicBootstrap(publicBootstrap);
-  const digest = config.snapshot_sha256?.toLowerCase() ?? await signedSnapshotDigest(config.snapshot_url, base64urlDecode(config.snapshot_signing_key), fetcher);
-  if (!digest) throw new Error('Public I2P snapshot verification failed');
-  if (config.transport === 'raw' || config.transport === 'ygg') {
-    return { transport: config.transport, snapshot_url: config.snapshot_url, snapshot_sha256: digest };
+// The public netdb branch can stay stale at a raw.githubusercontent.com edge
+// after publication. Resolve the same branch and pin both files to one commit.
+const netdbArchive = 'https://raw.githubusercontent.com/DevSecOpsina/i2phone/netdb/snapshot.tar.gz';
+async function publicSignedSnapshot(config, fetcher) {
+  const key = base64urlDecode(config.snapshot_signing_key);
+  let url = config.snapshot_url;
+  let digest;
+  try {
+    digest = await signedSnapshotDigest(url, key, fetcher);
+  } catch (error) {
+    if (url !== netdbArchive || error.message !== snapshotExpired) throw error;
+    try {
+      const response = await fetcher('https://api.github.com/repos/DevSecOpsina/i2phone/git/ref/heads/netdb', {
+        signal: AbortSignal.timeout(8000), credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      });
+      if (!response.ok) throw error;
+      const { object } = await response.json();
+      if (object?.type !== 'commit' || !/^[a-f0-9]{40}$/.test(object.sha)) throw error;
+      url = netdbArchive.replace('/netdb/', `/${object.sha}/`);
+    } catch { throw error; }
+    digest = await signedSnapshotDigest(url, key, fetcher);
   }
-  return { forwarder_url: config.forwarder_url, snapshot_url: config.snapshot_url, capability: config.capability,
-    snapshot_sha256: digest, transport: 'wss' };
+  if (!digest) throw new Error(snapshotInvalid);
+  return { snapshot_url: url, snapshot_sha256: digest };
+}
+
+export async function publicRouterConfig(publicBootstrap, fetcher = globalThis.fetch) {
+  const config = validatePublicBootstrap(publicBootstrap);
+  const snapshot = config.snapshot_sha256
+    ? { snapshot_url: config.snapshot_url, snapshot_sha256: config.snapshot_sha256.toLowerCase() }
+    : await publicSignedSnapshot(config, fetcher);
+  if (config.transport === 'raw' || config.transport === 'ygg') {
+    return { transport: config.transport, ...snapshot };
+  }
+  return { forwarder_url: config.forwarder_url, capability: config.capability,
+    ...snapshot, transport: 'wss' };
 }
 
 async function signedSnapshotDigest(snapshotUrl, signingKey, fetcher = globalThis.fetch) {
@@ -92,8 +127,9 @@ async function signedSnapshotDigest(snapshotUrl, signingKey, fetcher = globalThi
     const response = await fetcher(sidecar, {
       signal: AbortSignal.timeout(8000), redirect: 'error', credentials: 'omit',
       referrerPolicy: 'no-referrer', cache: 'no-store',
-    });
-    if (!response.ok || Number(response.headers.get('Content-Length')) > 1024) return null;
+    }).catch(() => { throw new Error(snapshotUnavailable); });
+    if (!response.ok) throw new Error(snapshotUnavailable);
+    if (Number(response.headers.get('Content-Length')) > 1024) return null;
     const reader = response.body.getReader();
     const bytes = new Uint8Array(1024);
     let used = 0;
@@ -108,14 +144,16 @@ async function signedSnapshotDigest(snapshotUrl, signingKey, fetcher = globalThi
     } finally { reader.releaseLock(); }
     const { issued, sha256, signature } = JSON.parse(new TextDecoder().decode(bytes.subarray(0, used)));
     const now = Math.floor(Date.now() / 1000);
-    if (!Number.isSafeInteger(issued) || issued < now - 86400 || issued > now + 300
+    if (!Number.isSafeInteger(issued) || issued > now + 300
         || typeof sha256 !== 'string' || typeof signature !== 'string'
         || !/^[a-f0-9]{64}$/.test(sha256) || !/^[A-Za-z0-9_-]{86}$/.test(signature)) return null;
     const key = await crypto.subtle.importKey('raw', signingKey, 'Ed25519', false, ['verify']);
     const data = new TextEncoder().encode(`I2PHONE-NETDB-V1\n${issued}\n${sha256}\n`);
     const valid = await crypto.subtle.verify('Ed25519', key, base64urlDecode(signature), data);
+    if (valid && issued < now - 86400) throw new Error(snapshotExpired);
     return valid ? sha256 : null;
-  } catch {
+  } catch (error) {
+    if (isStartupReason(error?.message)) throw error;
     return null;
   }
 }

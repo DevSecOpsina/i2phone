@@ -103,7 +103,7 @@ test('all owned repository sources are English-only', async () => {
   }
 });
 
-test('slogan and light three-stripe theme are applied without brand marks', async () => {
+test('slogan and light handset theme are applied without brand marks', async () => {
   const slogan = "In Rust We Trust (c) Don't snitch on your own crew \u2014 nobody's clocking you.";
   const html = await readFile(join(UI_ROOT, 'index.html'), 'utf8');
   const css = await readFile(join(UI_ROOT, 'styles.css'), 'utf8');
@@ -125,12 +125,10 @@ test('slogan and light three-stripe theme are applied without brand marks', asyn
   assert.match(index, /`i2phone-wasm`[^\n]*wasm-core/);
   assert.match(index, /`i2phone-forwarder`[^\n]*forwarder/);
   assert.match(html, /<meta name="color-scheme" content="light">/);
-  assert.match(css, /--bg: #e3e3de;/);
-  assert.match(css, /--ink: #0a0a0a;/);
+  assert.match(css, /--bg: #ededed;/);
+  assert.match(css, /--ink: #353535;/);
   assert.doesNotMatch(css, /prefers-color-scheme/);
-  assert.match(css, /\.site-header \{[^}]*var\(--bars-x\)/);
-  assert.match(css, /\.onboarding::before \{[^}]*var\(--bars-y\)/);
-  assert.match(css, /\.console \.panel::before \{[^}]*var\(--bars-y\)/);
+  assert.match(css, /--accent: #e47719;/);
   assert.doesNotMatch(`${html}${css}`, /adidas|trefoil|<img|url\(\s*["']?https?:/i);
   assert.match(html, /<dd id="transport-mode">/);
 });
@@ -181,8 +179,8 @@ test('first screen has no passwords or profiles and the softphone keeps a clean 
   assert.doesNotMatch(app, /AUTO_KEY_STORAGE_KEY|AUTO_PROFILE_STORAGE_KEY|vaultKey/);
   assert.match(app, /restoreStoredSession/);
   assert.doesNotMatch(app, /ui\.passphrase|ui\.profileSelect|ui\.unlockButton|ui\.exportButton|ui\.dtmfSection|ui\.dtmfPad/);
-  assert.match(css, /--call: #157347;/);
-  assert.match(css, /--danger: #c8102e;/);
+  assert.match(css, /--call: #abc638;/);
+  assert.match(css, /--danger: #b93632;/);
   assert.match(css, /min-height: 52px/);
   assert.match(css, /grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/);
 });

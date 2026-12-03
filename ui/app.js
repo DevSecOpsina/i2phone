@@ -7,7 +7,7 @@ import { voiceChoice } from './voice-choice.js';
 import { scriptURL } from './script-url.js';
 import { observeWorker, startupNotice } from './worker-diagnostics.js';
 import { publicBootstrap } from './public-bootstrap.js';
-import { cardBootstrapError, fullTrialRequired, missingPublicBootstrap, mixedBootstrap, YGG_PEER_UNAVAILABLE, YGG_START_FAILED } from './router-bootstrap.js';
+import { cardBootstrapError, fullTrialRequired, missingPublicBootstrap, mixedBootstrap, isStartupReason } from './router-bootstrap.js';
 import { connectionProgress } from './connection-progress.js';
 import { bytesToHex } from './encoding.js';
 import { encodeCardCode, LANE_COUNT, normalizeTargetNumber, parseUserCard } from './protocol.js';
@@ -52,7 +52,8 @@ const publicErrors = new Set([
   'Microphone processor failed', 'Microphone processor did not start',
   'Audio output did not start. Check the audio device and try again.',
   'DTMF tones are available after the call is answered',
-  'Select a single contact file under 1 MB.',
+  'Select a single contact file under 1 MB.', 'Select one card file under 512 KiB.',
+  'Paste a card file or its text, or use Choose file.',
   'Enter an international number starting with +.', 'Enter a message of up to 160 characters.',
   'SMS status unknown. Check with the recipient before resending.',
 ]);
@@ -139,6 +140,55 @@ function rememberNumber(number) {
   rememberRecentCall(browserStorage(), state.profileName, number);
   renderRecentCalls();
 }
+const startupLines = [];
+const logDialog = element('startup-log');
+const logOutput = element('startup-log-lines');
+const startupLogger = {
+  info(message) {
+    console.info(message);
+    startupLines.push(new Date().toISOString() + ' ' + message);
+    if (startupLines.length > 120) startupLines.shift();
+    if (logDialog.open) {
+      const atEnd = logOutput.scrollHeight - logOutput.clientHeight - logOutput.scrollTop < 4;
+      logOutput.textContent = startupLines.join('\n');
+      if (atEnd) logOutput.scrollTop = logOutput.scrollHeight;
+    }
+  },
+};
+let peerCountTimer;
+function requestPeerCount() {
+  (state.worker ?? preparedWorker)?.postMessage({ type: 'peer-count' });
+}
+logDialog.addEventListener('close', () => clearInterval(peerCountTimer));
+for (const button of document.querySelectorAll('.launch-log')) {
+  button.addEventListener('click', () => {
+    logOutput.textContent = startupLines.join('\n');
+    element('copy-log').textContent = 'Copy log';
+    logDialog.showModal();
+    if (publicBootstrap?.transport === 'ygg') {
+      requestPeerCount();
+      clearInterval(peerCountTimer);
+      peerCountTimer = setInterval(requestPeerCount, 3000);
+    }
+    logOutput.scrollTop = logOutput.scrollHeight;
+  });
+}
+element('copy-log').addEventListener('click', async event => {
+  const button = event.currentTarget;
+  try {
+    await navigator.clipboard.writeText(startupLines.join('\n'));
+    button.textContent = 'Copied';
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(logOutput);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    button.textContent = 'Select and copy';
+  }
+});
+startupLogger.info('[i2phone startup] opening phone');
+
 function createPhoneWorker() {
   return new Worker(scriptURL('worker'), { type: 'module' });
 }
@@ -159,6 +209,7 @@ function preparePhoneWorker() {
     preparedWorker = worker;
     stopPreparedDiagnostics?.();
     stopPreparedDiagnostics = update ? observeWorker(worker, {
+      logger: startupLogger,
       active: () => worker === preparedWorker,
       onFailure: phase => update({ mode: 'offline', phase }),
     }) : null;
@@ -171,7 +222,7 @@ function preparePhoneWorker() {
   } catch {
     preparedWorker?.terminate();
     preparedWorker = null;
-    console.info('[i2phone startup] phone engine could not be created');
+    startupLogger.info('[i2phone startup] phone engine could not be created');
     if (update) update({ mode: 'offline', phase: 'engine-error' });
   }
 }
@@ -186,6 +237,7 @@ function startWorker(card) {
   const updateProgress = connectionProgress(element('network-progress'), element('network-phase'), element('network-percent'));
   const worker = state.worker;
   stopActiveDiagnostics = observeWorker(worker, {
+    logger: startupLogger,
     active: () => worker === state.worker,
     onFailure: phase => {
       updateProgress({ mode: 'offline', phase });
@@ -237,7 +289,7 @@ function startWorker(card) {
           setStatusDetail(
             message.reason === 'Offline preview card' ? 'Demo card. Choose Change card and open a live phone card.'
               : message.reason === missingPublicBootstrap ? startupNotice(publicBootstrap, typeof globalThis.TCPSocket === 'function')
-              : [YGG_PEER_UNAVAILABLE, YGG_START_FAILED].includes(message.reason) ? message.reason
+              : isStartupReason(message.reason) ? message.reason
               : message.reconnecting ? 'Reconnecting to I2P.' : 'I2P connection unavailable.',
             'error',
           );
@@ -457,7 +509,10 @@ async function openCard(source) {
   const myGen = state.sessionGen;
   setStatus(ui.onboardingStatus, typeof source === 'string' ? '' : 'Reading card file…');
   try {
-    const text = typeof source === 'string' ? source : await source.text();
+    const input = await source;
+    if (state.sessionGen !== myGen) return;
+    if (typeof input !== 'string' && input.size > 512 * 1024) throw new Error('Select one card file under 512 KiB.');
+    const text = typeof input === 'string' ? input : await input.text();
     if (state.sessionGen !== myGen) return;
     const trimmed = text.trim();
     if (trimmed.startsWith('T1-')) throw new Error(fullTrialRequired);
@@ -683,7 +738,32 @@ function wireContactPicker() {
   });
 }
 
+async function readClipboardCard() {
+  try {
+    if (!navigator.clipboard?.read) return await navigator.clipboard.readText();
+    const items = await navigator.clipboard.read();
+    if (items.length === 1) {
+      const item = items[0];
+      const type = ['application/octet-stream', 'text/plain'].find(type => item.types.includes(type));
+      if (type) return await item.getType(type);
+    }
+  } catch { /* The browser may require a native paste gesture. */ }
+  throw new Error('Paste a card file or its text, or use Choose file.');
+}
+
 function wireEvents() {
+  element('paste-card').addEventListener('click', () => { void openCard(readClipboardCard()); });
+  document.addEventListener('paste', event => {
+    if (ui.onboarding.hidden || logDialog.open) return;
+    const files = event.clipboardData?.files;
+    if (!files?.length) return; // Let text paste into the editable field normally.
+    event.preventDefault();
+    if (files.length === 1) void openCard(files[0]);
+    else {
+      state.sessionGen += 1;
+      setStatus(ui.onboardingStatus, 'Select one card file under 512 KiB.', 'error');
+    }
+  });
   ui.cardFile?.addEventListener('change', () => {
     const file = ui.cardFile.files?.[0];
     ui.cardFile.value = '';

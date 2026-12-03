@@ -127,6 +127,16 @@ const { createServer } = require('node:http');
     await field.waitFor();
     assert.ok(await entry.isHidden(), 'Change card dismisses a running transition');
 
+    await page.evaluate(code => {
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(new File([code], 'usercard.txt', { type: 'text/plain' }));
+      document.querySelector('#card-code').dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    }, demo);
+    await page.locator('#console').waitFor();
+    assert.match(await page.locator('#operator-extension').innerText(), /1001/);
+    await page.locator('#lock-profile-button').click();
+    await field.waitFor();
+
     const secret = Buffer.alloc(16, 1);
     let invitationRequests = 0;
     await page.route('https://trial.invalid/trial/*', route => { invitationRequests++; return route.abort(); });

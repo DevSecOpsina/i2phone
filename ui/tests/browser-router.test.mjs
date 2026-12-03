@@ -298,6 +298,28 @@ test('only a fresh snapshot digest signed by the card Destination can replace it
   assert.deepEqual(await publicRouterConfig(publicConfig, fetchManifest(manifest)), {
     transport: 'raw', snapshot_url: card.snapshotUrl, snapshot_sha256: sha256,
   });
+  const expired = issued - 86401;
+  const expiredMessage = new TextEncoder().encode(`I2PHONE-NETDB-V1\n${expired}\n${sha256}\n`);
+  const expiredSignature = await crypto.subtle.sign('Ed25519', privateKey, expiredMessage);
+  const expiredManifest = { issued: expired, sha256, signature: Buffer.from(expiredSignature).toString('base64url') };
+  await assert.rejects(publicRouterConfig(publicConfig, fetchManifest(expiredManifest)), /snapshot expired/);
+  assert.equal(await renewedSnapshotDigest(card, fetchManifest(expiredManifest)), original);
+
+  const archive = 'https://raw.githubusercontent.com/DevSecOpsina/i2phone/netdb/snapshot.tar.gz';
+  const commit = 'b'.repeat(40);
+  const pinned = archive.replace('/netdb/', '/' + commit + '/');
+  const edge = record => async url => {
+    if (String(url) === archive + '.json') return Response.json(expiredManifest);
+    if (String(url) === pinned + '.json') return Response.json(record);
+    assert.equal(String(url), 'https://api.github.com/repos/DevSecOpsina/i2phone/git/ref/heads/netdb');
+    return Response.json({ object: { type: 'commit', sha: commit } });
+  };
+  const deployed = { ...publicConfig, snapshot_url: archive };
+  assert.deepEqual(await publicRouterConfig(deployed, edge(manifest)), {
+    transport: 'raw', snapshot_url: pinned, snapshot_sha256: sha256,
+  });
+  await assert.rejects(publicRouterConfig(deployed, edge({ ...manifest, sha256: original })), /verification failed/);
+  await assert.rejects(publicRouterConfig(publicConfig, async () => new Response(null, { status: 503 })), /downloaded/);
   for (const invalid of [{ sha256: original }, { issued: issued - 86401 }, { signature: 'A'.repeat(86) }]) {
     assert.equal(await renewedSnapshotDigest(card, fetchManifest({ ...manifest, ...invalid })), original);
     await assert.rejects(publicRouterConfig(publicConfig, fetchManifest({ ...manifest, ...invalid })), /verification failed/);

@@ -20,7 +20,7 @@ import {
 import { bytesToHex, utf8Encode } from './encoding.js';
 import { publicBootstrap } from './public-bootstrap.js';
 import { createRawSocket } from './raw-socket.js';
-import { cardBootstrapError, YGG_PEER_UNAVAILABLE, YGG_START_FAILED } from './router-bootstrap.js';
+import { cardBootstrapError, WASM_UNAVAILABLE, isStartupReason } from './router-bootstrap.js';
 import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigured } from './browser-router.js';
 import { LiveTransport, TRANSPORT_LIVE, TRANSPORT_LOOPBACK } from './live-transport.js';
 import { loadWasmRouter } from './wasm-loader.js';
@@ -319,7 +319,21 @@ function ensureRouter(state, wasm, emit) {
   return state.routerStarting;
 }
 
+// Probe in the worker itself: site policy can expose WebAssembly but block compilation.
+function canCompileWasm() {
+  try {
+    new WebAssembly.Module(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function prepareRouter(state, emit) {
+  if (!canCompileWasm()) {
+    if (state.publicBootstrap) emit('transport', { mode: 'offline', reason: WASM_UNAVAILABLE });
+    return;
+  }
   if (!state.publicBootstrap) {
     void routerModule().catch(() => {});
     return;
@@ -332,7 +346,7 @@ function prepareRouter(state, emit) {
     emit('transport', { mode: 'router-ready' });
   }).catch(error => {
     if (generation !== state.connectGeneration || state.card) return;
-    const reason = [YGG_PEER_UNAVAILABLE, YGG_START_FAILED].includes(error.message) ? error.message : 'I2P bootstrap unavailable';
+    const reason = isStartupReason(error.message) ? error.message : 'I2P bootstrap unavailable';
     emit('transport', { mode: 'offline', reason });
     scheduleReconnect(state, emit, reason);
   });
@@ -349,6 +363,10 @@ export async function connectLive(state, emit, message = {}) {
   const generation = state.connectGeneration;
   const current = () => generation === state.connectGeneration;
   emit('transport', { mode: 'connecting', label: 'connecting to the 16-lane I2P gateway', phase: 'start', ready: 0, total: state.lanes });
+  if (!canCompileWasm()) {
+    connectionFailed(state, emit, WASM_UNAVAILABLE, message);
+    return false;
+  }
   let transport = null;
   try {
     let wasm = state.deps.wasm;
@@ -520,6 +538,11 @@ export function processMessage(state, message, emit) {
         state.live.sendSms(message.phone, message.body);
       } catch (error) {
         emit('sms-result', { accepted: false, detail: error.message });
+      }
+      return;
+    case 'peer-count':
+      if (typeof globalThis.i2phoneYggPeerCount === 'function') {
+        globalThis.i2phoneYggPeerCount().then(count => emit('peer-count', { count })).catch(() => {});
       }
       return;
     case 'prepare-router':

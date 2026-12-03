@@ -28,6 +28,7 @@
     <section id="onboarding" class="panel onboarding" aria-labelledby="onboarding-title">
       <div class="panel-heading">
         <h2 id="onboarding-title">Open your phone</h2>
+        <button class="launch-log" type="button" aria-haspopup="dialog">Startup log</button>
       </div>
 
       <div id="bootstrap-progress" class="network-progress" role="progressbar" aria-label="I2P router startup"
@@ -40,12 +41,15 @@
           <span class="field-label" id="drop-label">Virtual phone card file</span>
           <div id="card-drop-zone" class="drop-zone">
             <input type="file" id="card-file" name="cardFile" accept=".txt,text/plain" aria-labelledby="drop-label" aria-describedby="drop-help">
-            <p id="drop-help">Choose or drop <code>usercard.txt</code> to open your phone.</p>
+            <p id="drop-help">Choose, drop or paste <code>usercard.txt</code>.</p>
           </div>
         </div>
 
         <div class="field field-wide">
-          <label for="card-code">Or paste your card</label>
+          <div class="paste-heading">
+            <label for="card-code">Card from clipboard</label>
+            <button type="button" id="paste-card">Paste card</button>
+          </div>
           <textarea id="card-code" name="cardCode" rows="1" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="Card code or full card text" aria-describedby="card-code-help onboarding-status"></textarea>
           <p class="field-help" id="card-code-help">Your phone opens automatically.</p>
           <p id="onboarding-status" class="field-help status-line" role="status">Loading phone…</p>
@@ -176,7 +180,7 @@
                 </div>
 
                 <div class="button-row call-controls">
-                  <button type="button" id="call-button" class="button button-call" aria-label="Call" title="Call"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h4l2 5-3 2a15 15 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2C10 20 4 14 3 5a2 2 0 0 1 2-2Z"/></svg></button>
+                  <button type="button" id="call-button" class="button button-call" aria-label="Call" title="Call"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h4l2 5-3 2a15 15 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2C10 20 4 14 3 5a2 2 0 0 1 2-2Z"/></svg><span>Dial</span></button>
                   <button type="button" id="hangup-button" class="button button-hangup" disabled aria-label="Hang Up" title="Hang Up"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12q9-9 18 0v4l-5-1v-3a11 11 0 0 0-8 0v3l-5 1Z"/></svg></button>
                   <button type="button" id="mute-button" class="button button-secondary" aria-pressed="false" aria-label="Mute" title="Mute"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v4m-4 0h8"/><path class="mute-slash" d="m3 3 18 18"/></svg></button>
                   <button type="button" id="record-button" class="button button-secondary" aria-pressed="false" aria-label="Record call" title="Record call" disabled><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="12" cy="12" r="6"/></svg></button>
@@ -259,6 +263,7 @@
 
         <details class="tech-details">
           <summary>Connection details</summary>
+          <button class="launch-log" type="button" aria-haspopup="dialog">Startup log</button>
           <button type="button" id="details-hangup" class="button button-hangup">Hang up</button>
           <div class="tech-grid">
             <section class="panel" id="details-identity" aria-labelledby="identity-title">
@@ -309,6 +314,11 @@
     <p>100% local browser client. No signaling data leaves your device except through your own I2P tunnels.</p>
   </footer>
 
+  <dialog id="startup-log" aria-labelledby="startup-log-title">
+    <h2 id="startup-log-title">Startup log</h2>
+    <pre id="startup-log-lines"></pre>
+    <form method="dialog"><button type="button" id="copy-log">Copy log</button> <button>Close</button></form>
+  </dialog>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

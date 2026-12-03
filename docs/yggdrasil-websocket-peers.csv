@@ -1,0 +1,73 @@
+uri,in_current_list,http_101_from_either_probe,native_france,observed_node_key,honor_cromite_pages,source
+ws://129.80.167.244:23166/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://193.93.119.42:850/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://195.2.74.155:7993/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://195.58.51.167:7993/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://37.186.113.100:1516/,yes,observed,peered,2a038bfcc812ef82f0e4a936ccc065553b5beab0e566e2c48830eede873fdcc3,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://45.80.209.197:445/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://cm1.wwire.su:2233/,yes,observed,peered,96a9f0c657587028fbda47418fd92eae209140ac162ce42d13e79194d8a76866,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://dc.txlyre.website:13370/,yes,observed,peered,bf3e79ebc1dab05b775412f120155217a204d0092283c797f0bbdef3d9b39b7e,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://de.wwire.su:2233/,yes,not recorded,no peering observed,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://dmwp.suckmost.org:1984/,yes,observed,peered,c296fff1c7355eb20ea9042e11581d77ae5f8e396d37f66483b7d49515bf0614,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ekb.itrus.su:7994/,yes,observed,no peering observed,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ip4.01.ekb.ru.dioni.su:9004/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ip4.01.msk.ru.dioni.su:9004/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ip4.01.tom.ru.dioni.su:9004/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ip6.01.ekb.ru.dioni.su:9004/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ip6.01.msk.ru.dioni.su:9004/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://kursk.cleverfox.org:15016/,yes,observed,peered,000003111314f1f126ead159a78d43ff166181206c7c97f4813979302f3f8aef,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://kzn1.neonxp.ru:7993/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://mn.us.ygg.triplebit.org:9010/,yes,observed,peered,7ba7f026b5c577537c41170fc7fb6f29a78f94e87762b0c48c6171bb0cdc1c1c,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://mo.us.ygg.triplebit.org:9010/,yes,observed,peered,38adf11d2b2b1db9fa6b9ba59e96de996ca1dd818b6169ea79b3945f3c98c5a1,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://msk1.neonxp.ru:7993/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://mskaeza.i113d.ru:12634/,yes,observed,peered,f4b444ff21eaa642baa6a92adca70af99e74e1cb901b31c8a4a03b9aba4b7298,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://nuket0wn.mystora.su/,yes,not recorded,no peering observed,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://p2p-router.de:1340/?key=0000000087ee9949eeab56bd430ee8f324cad55abf3993ed9b9be63ce693e18a,no,observed,peered,0000000087ee9949eeab56bd430ee8f324cad55abf3993ed9b9be63ce693e18a,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ru2.cert.dev:7043/,yes,not recorded,no peering observed,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://scandic.us:2014/,yes,observed,peered,a4b0ff0aea271ddb4e4672e38539be39dbb623023d0090c899fef7bc7f79506d,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://server.i113d.ru:12634/,yes,not recorded,no peering observed,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://srv.itrus.su:7994/,yes,not recorded,no peering observed,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://sto01.yggdrasil.hosted-by.skhron.eu:8886/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://sto01.yggdrasil.hosted-by.skhron.eu:8886/?key=ce8cfa43b8c9e71c1fe31832b39403f23166f2bac12d52c755d9ac68f55da81c,yes,observed,peered,ce8cfa43b8c9e71c1fe31832b39403f23166f2bac12d52c755d9ac68f55da81c,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://vpn.itrus.su:7994/,yes,observed,peered,000000000482d7138006b81ff7633145825187808428a5196ca5410045080c60,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://vpn1.strcat.su:8080/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://vpn2.strcat.su:8080/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://waw01.yggdrasil.hosted-by.skhron.eu:8886/?key=030602cee88a761c68f5f14e1dad430f25238a703b69dc382321a38f833035b0,yes,observed,peered,030602cee88a761c68f5f14e1dad430f25238a703b69dc382321a38f833035b0,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://wwire.su:2233/,yes,observed,peered,fefffeffffc5c346c238caf6e58f5875844664a2fd6377daa41317bb073d48d7,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://yg-vlk.magicum.net:8080/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg-hel-1.wgos.org:45172/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg-kcmo.incognet.io:8886/,yes,observed,peered,5955fbccb9b478e39aea9fd19b383a74a5593212aa9402fb10795aa20faa981e,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg-nl.incognet.io:8886/,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg-pa.incognet.io:8886/,yes,observed,peered,a47f592e719be16c3e82bf7ee92390bc0583ad7897b19fc02cd9dcd5429be01a,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg-wa.incognet.io:8886/,yes,observed,peered,bf820207736bccc04e46e227296c6fbce49496e8694239694589a3b2de96a763,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg1.grin.hu:42443/,yes,observed,peered,0000000210f84b4832833706d215aa67c5044957e9bf7edd0fed8d3308a9c168,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg1.mk16.de:1340/?key=0000000087ee9949eeab56bd430ee8f324cad55abf3993ed9b9be63ce693e18a,yes,observed,peered,0000000087ee9949eeab56bd430ee8f324cad55abf3993ed9b9be63ce693e18a,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg2.mk16.de:1340/?key=000000d80a2d7b3126ea65c8c08fc751088c491a5cdd47eff11c86fa1e4644ae,yes,observed,peered,000000d80a2d7b3126ea65c8c08fc751088c491a5cdd47eff11c86fa1e4644ae,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg3.mk16.de:1340/?key=000003acdaf2a60e8de2f63c3e63b7e911d02380934f09ee5c83acb758f470c1,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg4.mk16.de:1340/?key=000000573433e11f23768b078bcdc10b42712a7b131d6d04b82042ffc0c97df0,yes,observed,peered,000000573433e11f23768b078bcdc10b42712a7b131d6d04b82042ffc0c97df0,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg5.mk16.de:1340/?key=0000009611ae5391dc0aceea9f3fa6a0dc1279f4306059339e84bfb8b74d2f9b,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg6.mk16.de:1340/?key=0000005e5ced06fd4d465bc651c5deb6d70cbe82d36efb68c0450268eaaa5384,yes,not recorded,no peering observed,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg7.mk16.de:1340/?key=000000086278b5f3ba1eb63acb5b7f6e406f04ce83990dee9c07f49011e375ae,no,not recorded,not tested,,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://ygg8.mk16.de:1340/?key=0000000b0683e38d8cb3085cfbf217edf0f0b2de76bb5ac7f02a94cd42a3fed9,yes,observed,peered,0000000b0683e38d8cb3085cfbf217edf0f0b2de76bb5ac7f02a94cd42a3fed9,mixed content,https://github.com/yggdrasil-network/public-peers
+ws://yggdrasil.undereu.net:37004/,no,observed,peered,62f9cb5511323d60b0f2e2acea8afd4de6d6f8fc3e8010bedc82868c16cc665c,mixed content,https://github.com/yggdrasil-network/public-peers
+wss://asia.deinfra.org/yws,no,not recorded,no peering observed,,mesh verified,https://github.com/cleverfox/yggdrasil-lite/blob/383c9b67cc53685f3bc228697ce0609be136a8e8/examples/wasm-chat/www/app.js#L9
+wss://assets.route172.de/api/request/media?key=00000000000da547036a01860a9e3a0476a525415801ec34f4e5b59fd6055b88,yes,not recorded,no peering observed,,timeout,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/russia.md
+wss://donotclickthis.link/api/v2/socket,yes,observed,peered,47a6a9afcc63fc74398ebe611fb45f36ea7e08f2390c6eb7e85ac69ab8659a40,upgrade failed,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/russia.md
+wss://home.flokli.io:6443/,no,not recorded,not tested,,upgrade failed,https://github.com/OtaNix-ry/otanix-2025-03-05/blob/1bbf658407286161ecc2e32a8eec3084b6e6ed0c/vms/yggi/configuration.nix#L16
+wss://leo.node.3dt.net:9005/,yes,not recorded,no peering observed,,upgrade failed,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/north-america/united-states.md
+wss://neo.node.3dt.net:9005/,no,not recorded,not tested,,not tested,https://github.com/yggdrasil-network/public-peers/commit/e969caa9ee9c6d93c7d1319abb9e0c2f2cbf4612
+wss://nx01.flokli.de/ygg,no,not recorded,not tested,,upgrade failed,https://github.com/arianvp/nixos-stuff/blob/66f2ad76efd11742b982189b8901e7bb5973abe0/modules/yggdrasil.nix#L22
+wss://p2p-router.de:1341/?key=0000000087ee9949eeab56bd430ee8f324cad55abf3993ed9b9be63ce693e18a,no,not recorded,not tested,,not tested,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ru.servers.sayori.dev/,no,not recorded,not tested,,upgrade failed,https://sayori.dev/
+wss://ygg-evn-1.wgos.org/,yes,observed,peered,2a038bfcc812ef82f0e4a936ccc065553b5beab0e566e2c48830eede873fdcc3,upgrade failed,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/armenia.md
+wss://ygg.being.pet/ygg,no,not recorded,not tested,,timeout,https://github.com/asciimoth/ygg/blob/91c5c2029c01fb68b86702628d65e45226a5ee22/web/index.html
+wss://ygg.ch.mvault.ru.net/,yes,not recorded,no peering observed,,upgrade failed,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/switzerland.md
+wss://ygg.cleverfox.org/yws,no,not recorded,not tested,,upgrade failed,https://github.com/cleverfox/yggdrasil-lite/blob/383c9b67cc53685f3bc228697ce0609be136a8e8/examples/wasm/www/index.html#L41
+wss://ygg.fi.mvault.ru.net/,yes,not recorded,no peering observed,,upgrade failed,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/finland.md
+wss://ygg.mvault.ru.net/,yes,not recorded,no peering observed,,upgrade failed,https://github.com/yggdrasil-network/public-peers/blob/b267a17b958d792fb9aa1a62b8815ea2dc4576fc/europe/russia.md
+wss://ygg2.mk16.de:1341/?key=000000d80a2d7b3126ea65c8c08fc751088c491a5cdd47eff11c86fa1e4644ae,no,not recorded,not tested,,not tested,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ygg3.mk16.de:1341/?key=000003acdaf2a60e8de2f63c3e63b7e911d02380934f09ee5c83acb758f470c1,no,not recorded,not tested,,not tested,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ygg4.mk16.de:1341/?key=000000573433e11f23768b078bcdc10b42712a7b131d6d04b82042ffc0c97df0,no,not recorded,not tested,,not tested,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ygg5.mk16.de:1341/?key=0000009611ae5391dc0aceea9f3fa6a0dc1279f4306059339e84bfb8b74d2f9b,no,not recorded,not tested,,not tested,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ygg6.mk16.de:1341/?key=0000005e5ced06fd4d465bc651c5deb6d70cbe82d36efb68c0450268eaaa5384,no,not recorded,not tested,,not tested,https://github.com/yggdrasil-network/public-peers/pull/661/files
+wss://ygg7.mk16.de:1341/?key=000000086278b5f3ba1eb63acb5b7f6e406f04ce83990dee9c07f49011e375ae,no,not recorded,not tested,,not tested,https://github.com/yggdrasil-network/public-peers/pull/661/files

@@ -24,6 +24,9 @@ test('unresponsive and failed workers report fixed, non-sensitive errors', async
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.deepEqual(failures, ['engine-timeout']);
   send(worker, { type: 'transport', phase: 'bootstrap', reason: 'secret-address' });
+  send(worker, { type: 'transport', mode: 'offline', reason: 'secret-address' });
+  send(worker, { type: 'transport', mode: 'offline', reason: 'Public I2P snapshot verification failed: snapshot expired.', reconnecting: true, retryInMs: 2000 });
+  assert.ok(logs.some(line => line.includes('snapshot expired. · retry in 2 s')));
   worker.dispatchEvent(new Event('error'));
   assert.deepEqual(failures, ['engine-timeout', 'engine-error']);
   assert.ok(logs.some(line => line.includes('phase: bootstrap')));
@@ -60,4 +63,28 @@ test('startup timeout and late worker response are visible without exposing work
   assert.equal(label.textContent, 'I2P peer authenticated');
   render({ mode: 'offline', reason: 'No Yggdrasil peer accepted the connection.', reconnecting: true, retryInMs: 4000 });
   assert.match(label.textContent, /No Yggdrasil peer.*Retry in 4 s/);
+});
+
+test('blocked WebAssembly reports the site setting before router startup and does not retry', async t => {
+  const { createWorkerState, processMessage, connectLive } = await import('../worker.js');
+  const { WASM_UNAVAILABLE } = await import('../router-bootstrap.js');
+  t.mock.method(WebAssembly, 'Module', function () { throw new Error('blocked'); });
+  const state = createWorkerState(null, undefined, { publicBootstrap: { transport: 'ygg' } });
+  const events = [];
+  const emit = (type, data) => { if (type === 'transport') events.push(data); };
+  processMessage(state, { type: 'prepare-router' }, emit);
+  assert.deepEqual(events, [{ mode: 'offline', reason: WASM_UNAVAILABLE }]);
+  state.card = { serverB32: 'test' };
+  assert.equal(await connectLive(state, emit), false);
+  assert.equal(events.at(-1).reason, WASM_UNAVAILABLE);
+  assert.equal(state.reconnectTimer, null);
+});
+
+test('the startup log records simultaneous peer counts only when they change', () => {
+  const worker = new EventTarget();
+  const logs = [];
+  const stop = observeWorker(worker, { active: () => true, onFailure() {}, logger: { info: text => logs.push(text) } });
+  for (const count of [0, 2, 2, 'private', -1, 1]) send(worker, { type: 'peer-count', count });
+  assert.deepEqual(logs.slice(1), [0, 2, 1].map(count => `[i2phone startup] direct Yggdrasil peers up: ${count}`));
+  stop();
 });

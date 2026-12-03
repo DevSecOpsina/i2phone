@@ -1,5 +1,5 @@
 // Each router milestone, authenticated lane and final REGISTERED reply counts once.
-import { YGG_PEER_UNAVAILABLE, YGG_START_FAILED } from './router-bootstrap.js';
+import { isStartupReason } from './router-bootstrap.js';
 
 const milestones = ['router', 'session', 'inbound', 'outbound', 'tunnels'];
 const phaseText = {
@@ -47,7 +47,7 @@ export function connectionProgress(bar, label, value, routerOnly = false) {
       completed.clear();
       lanes = 0;
       text = mode === 'expired' ? 'Trial finished' : 'I2P disconnected';
-      if ([YGG_PEER_UNAVAILABLE, YGG_START_FAILED].includes(reason)) {
+      if (isStartupReason(reason)) {
         text = reason;
         if (reconnecting && Number.isFinite(retryInMs)) text += ` Retry in ${Math.ceil(retryInMs / 1000)} s`;
       } else if (reconnecting && Number.isFinite(retryInMs)) text = `Retry scheduled · ${Math.ceil(retryInMs / 1000)} s delay`;

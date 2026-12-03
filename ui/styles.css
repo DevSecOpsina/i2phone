@@ -1,27 +1,23 @@
 :root {
   color-scheme: light;
-  --bg: #e3e3de;
+  --bg: #ededed;
   --panel: #ffffff;
-  --surface-subtle: #f3f3ef;
-  --ink: #0a0a0a;
-  --text: #0a0a0a;
+  --surface-subtle: #f8f8f8;
+  --ink: #353535;
+  --text: #353535;
   --muted: #4d525a;
   --line: #d5d8dc;
   --grey: #eceef0;
-  --call: #157347;
-  --danger: #c8102e;
+  --call: #abc638;
+  --danger: #b93632;
   --warning: #8a5a00;
   --gutter: clamp(.75rem, 3vw, 2rem);
   --panel-space: clamp(.85rem, min(3vw, 3svh), 1.75rem);
   --key-height: clamp(44px, 6.7svh, 68px);
-  --stripe: 5px;
-  --stripe-gap: 4px;
-  /* Three parallel black bars; the band is 3 stripes + 2 gaps thick. */
-  --band: calc(var(--stripe) * 3 + var(--stripe-gap) * 2);
-  --bars-x: repeating-linear-gradient(to bottom, var(--ink) 0 var(--stripe), transparent var(--stripe) calc(var(--stripe) + var(--stripe-gap)));
-  --bars-y: repeating-linear-gradient(to right, var(--ink) 0 var(--stripe), transparent var(--stripe) calc(var(--stripe) + var(--stripe-gap)));
-  --display: "Arial Narrow", "Roboto Condensed", "Helvetica Neue Condensed", "Liberation Sans Narrow", Impact, sans-serif;
-  font-family: "Helvetica Neue", Helvetica, Arial, ui-sans-serif, system-ui, sans-serif;
+  --accent: #e47719;
+  --accent-ink: #984909;
+  --display: Roboto, "Segoe UI", Arial, sans-serif;
+  font-family: var(--display);
   font-synthesis: none;
   line-height: 1.5;
 }
@@ -35,8 +31,6 @@ body {
   min-height: 100vh;
   min-height: 100svh;
   background-color: var(--bg);
-  background-image: radial-gradient(#bcbeb7 .7px, transparent .9px);
-  background-size: 12px 12px;
   color: var(--text);
   overflow-x: hidden;
 }
@@ -47,7 +41,7 @@ h1, h2, h3, h4, .eyebrow, .button, label, .field-label, .identity-facts dt, .lan
 .status-badge, .operator-badge, .recent-list button, .tech-details summary {
   font-family: var(--display);
   font-stretch: condensed;
-  text-transform: uppercase;
+  text-transform: none;
 }
 
 code, output, .mono, #target-number { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
@@ -85,14 +79,9 @@ code { padding: 0 0.25em; background: var(--grey); }
   outline-offset: 3px;
 }
 
-/* Header: white field closed by three horizontal track bars. */
 .site-header {
   background: var(--panel);
-  padding-bottom: calc(var(--band) + 0.5rem);
-  background-image: var(--bars-x);
-  background-size: 100% var(--band);
-  background-position: left bottom;
-  background-repeat: no-repeat;
+  border-bottom: 2px solid var(--accent);
 }
 
 .header-inner,
@@ -173,36 +162,13 @@ body.phone-open .page-shell { padding-top: 0.75rem; }
   padding: clamp(1rem, 2.5vw, 1.6rem);
 }
 
-/* Console panels carry a short triple-stripe tab on the top edge. */
-.console .panel::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 1.25rem;
-  width: var(--band);
-  height: 1.6rem;
-  background-image: var(--bars-y);
-}
-
-.console .panel > h3,
-.console .panel > .panel-heading { padding-right: 2.75rem; }
-
-/* Card frame: three vertical bars down the left side, like a track sleeve. */
 .onboarding {
   max-width: 49rem;
-  padding: var(--panel-space);
   margin-inline: auto;
-  padding-left: calc(var(--panel-space) + var(--band) + 0.9rem);
-}
-
-.onboarding::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0.9rem;
-  width: var(--band);
-  background-image: var(--bars-y);
+  padding: var(--panel-space);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  box-shadow: 0 3px 12px #00000013;
 }
 
 .panel-heading { display: grid; gap: 0.2rem; margin-bottom: 1rem; }
@@ -230,8 +196,8 @@ input, textarea, select {
   min-width: 0;
   min-height: 52px;
   padding: 0.7rem 0.8rem;
-  border: 2px solid var(--ink);
-  border-radius: 0;
+  border: 1px solid #aaa;
+  border-radius: 3px;
   background: var(--panel);
   color: var(--text);
   font: inherit;
@@ -258,7 +224,8 @@ textarea {
   display: grid;
   gap: 0.5rem;
   padding: 0.85rem;
-  border: 2px dashed var(--ink);
+  border: 1px dashed #aaa;
+  border-radius: 3px;
   background: var(--surface-subtle);
   cursor: pointer;
 }
@@ -277,13 +244,13 @@ textarea {
   min-height: 44px;
   margin-right: 0.4rem;
   padding: 0.55rem 0.8rem;
-  border: 2px solid var(--ink);
-  border-radius: 0;
+  border: 1px solid #94a940;
+  border-radius: 3px;
   font: inherit;
   font-weight: 700;
   cursor: pointer;
-  background-color: var(--ink);
-  color: var(--panel);
+  background-color: var(--call);
+  color: #263115;
 }
 
 .drop-zone p { color: var(--muted); font-size: 0.875rem; line-height: 1.4; }
@@ -293,15 +260,15 @@ textarea {
 .button {
   min-height: 52px;
   padding: 0.6rem 1.1rem;
-  border: 2px solid var(--ink);
-  border-radius: 0;
+  border: 1px solid #aaa;
+  border-radius: 3px;
   background: var(--panel);
   color: var(--ink);
   font: inherit;
   font-size: max(1rem, 1em);
   font-weight: 800;
   letter-spacing: 0.08em;
-  text-transform: uppercase;
+  text-transform: none;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
 }
@@ -442,7 +409,7 @@ textarea {
 .call-strip-timer {
   font-family: var(--display);
   letter-spacing: 0.08em;
-  text-transform: uppercase;
+  text-transform: none;
   font-size: 0.9rem;
   color: #b7ebc6;
 }
@@ -470,7 +437,6 @@ textarea {
   grid-auto-columns: minmax(0, 1fr);
   border-bottom: 2px solid var(--ink);
   background: var(--surface-subtle);
-  padding-right: calc(var(--band) + 1.8rem);
 }
 
 .zoiper-tabs [role="tab"] {
@@ -486,7 +452,7 @@ textarea {
   font-size: 0.95rem;
   font-weight: 800;
   letter-spacing: 0.08em;
-  text-transform: uppercase;
+  text-transform: none;
   cursor: pointer;
 }
 
@@ -575,8 +541,8 @@ textarea {
   min-height: var(--key-height);
   box-shadow: 0 2px 0 #c4c5be;
   padding: 0.35rem 0.25rem;
-  border: 2px solid var(--ink);
-  border-radius: 0;
+  border: 1px solid #aaa;
+  border-radius: 3px;
   background: var(--panel);
   color: var(--ink);
   font-family: var(--display);
@@ -788,7 +754,7 @@ input[type="range"]::-moz-range-thumb {
 
 .site-footer {
   padding-block: 1.1rem 2rem;
-  border-top: 2px solid var(--ink);
+  border-top: 1px solid var(--line);
   color: var(--muted);
   font-size: 0.82rem;
 }
@@ -804,8 +770,6 @@ input[type="range"]::-moz-range-thumb {
 }
 
 @media (max-width: 640px) {
-  :root { --stripe: 4px; --stripe-gap: 3px; }
-  .site-header { padding-bottom: calc(var(--band) + 0.25rem); }
   .header-inner { position: relative; display: block; padding-block: 0.75rem; }
   .brand-mark { position: absolute; top: 0.75rem; left: 0.2rem; width: 2.15rem; height: 2.15rem; }
   .site-header h1 { min-height: 2.15rem; padding-left: 2.9rem; font-size: 1.85rem; line-height: 2.15rem; }
@@ -813,8 +777,6 @@ input[type="range"]::-moz-range-thumb {
   body.phone-open .site-header .slogan { display: none; }
   .site-header .lead, body:not(.phone-open) .site-footer { display: none; }
   .page-shell { padding-block: 0.75rem; }
-  .onboarding { padding: var(--panel-space) var(--panel-space) var(--panel-space) calc(var(--panel-space) + var(--band) + .5rem); }
-  .onboarding::before { left: 0.45rem; }
   .onboarding .panel-heading { margin-bottom: 0.5rem; }
   .onboarding h2 { font-size: clamp(1.5rem, 6.5vw, 2rem); }
   .onboarding .field-grid { gap: 0.7rem; }
@@ -879,8 +841,6 @@ body:not(.phone-open) .page-shell { align-self: center; padding-block: clamp(.75
   body:not(.phone-open) .site-header .lead, body:not(.phone-open) .site-footer { display: block; }
 }
 @media (max-height: 740px) {
-  body:not(.phone-open) { --stripe: 3px; --stripe-gap: 2px; }
-  body:not(.phone-open) .site-header { padding-bottom: calc(var(--band) + .15rem); }
   body:not(.phone-open) .header-inner { display: flex; gap: .65rem; padding-block: .35rem; }
   body:not(.phone-open) .brand-mark { position: static; width: 2rem; height: 2rem; }
   body:not(.phone-open) .site-header h1 { min-height: 0; padding: 0; font-size: 1.6rem; line-height: 1.1; }

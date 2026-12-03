@@ -295,6 +295,7 @@ function ensureRouter(state, wasm, emit) {
   emit('transport', { mode: 'connecting', label: 'loading I2P router', phase: 'router-module' });
   const starting = (async () => {
     const module = state.deps.routerModule ?? await routerModule(wasm);
+    state.networkMetrics = module.public_network_metrics;
     if (generation === state.connectGeneration) {
       emit('transport', { mode: 'connecting', label: 'checking I2P bootstrap data', phase: 'bootstrap' });
     }
@@ -543,7 +544,13 @@ export function processMessage(state, message, emit) {
       }
       return;
     case 'peer-count':
-      if (typeof globalThis.i2phoneYggPeerCount === 'function') {
+      if (state.publicBootstrap?.transport === 'raw') {
+        let count = 0;
+        if (state.networkMetrics && (state.routerStarting || (state.router && !state.router.closed && !state.router.failure))) {
+          count = JSON.parse(state.networkMetrics()).gauges.ntcp2_connection_count ?? 0;
+        }
+        emit('peer-count', { count, transport: 'raw' });
+      } else if (typeof globalThis.i2phoneYggPeerCount === 'function') {
         globalThis.i2phoneYggPeerCount().then(count => emit('peer-count', { count })).catch(() => {});
       }
       return;

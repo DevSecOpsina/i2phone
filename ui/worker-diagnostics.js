@@ -29,7 +29,7 @@ export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, lo
     if (!active()) return;
     if (data?.type === 'peer-count' && Number.isSafeInteger(data.count) && data.count >= 0 && data.count !== lastPeerCount) {
       lastPeerCount = data.count;
-      log(`direct Yggdrasil peers up: ${data.count}`);
+      log(data.transport === 'raw' ? `active direct I2P links: ${data.count}` : `direct Yggdrasil peers up: ${data.count}`);
     }
     if (data?.type !== 'transport') return;
     awaiting = false;

@@ -158,18 +158,21 @@ const startupLogger = {
 };
 const peerLink = element('peer-link');
 const peerCaption = element('peer-caption');
+const rawDirect = publicBootstrap?.transport === 'raw';
+const tracksDirectPeers = rawDirect || publicBootstrap?.transport === 'ygg';
 function requestPeerCount() {
   if (!document.hidden) (state.worker ?? preparedWorker)?.postMessage({ type: 'peer-count' });
 }
 
-// The worker reports distinct remote identities with a completed handshake.
+// Display the transport measurement from this handset’s worker.
 function trackDirectPeers(worker) {
   let searching = false;
   let count = 0;
   function render() {
     const mode = count ? 'linked' : searching ? 'searching' : 'idle';
-    const caption = count ? `${count} direct ${count === 1 ? 'peer' : 'peers'} connected`
-      : searching ? '0 direct peers · Searching' : '0 direct peers connected';
+    const name = rawDirect ? 'I2P link' : 'direct peer';
+    const caption = count ? `${count} ${name}${count === 1 ? '' : 's'} connected`
+      : searching ? `0 ${name}s · Searching` : `0 ${name}s connected`;
     peerLink.dataset.state = mode;
     if (peerCaption.textContent !== caption) peerCaption.textContent = caption;
     peerLink.hidden = false;
@@ -183,7 +186,7 @@ function trackDirectPeers(worker) {
   });
   worker.addEventListener('message', ({ data }) => {
     if (worker !== (state.worker ?? preparedWorker)) return;
-    if (data.type === 'transport' && data.boot?.stage === 'ygg') {
+    if (data.type === 'transport' && data.boot?.stage === (rawDirect ? 'ntcp2' : 'ygg')) {
       searching = true;
       render();
       requestPeerCount();
@@ -201,7 +204,7 @@ for (const button of document.querySelectorAll('.launch-log')) {
     logOutput.textContent = startupLines.join('\n');
     element('copy-log').textContent = 'Copy log';
     logDialog.showModal();
-    if (publicBootstrap?.transport === 'ygg') requestPeerCount();
+    if (tracksDirectPeers) requestPeerCount();
     logOutput.scrollTop = logOutput.scrollHeight;
   });
 }
@@ -236,7 +239,7 @@ function stopPhoneWorker(worker) {
 }
 function createPhoneWorker() {
   const worker = new Worker(scriptURL('worker'), { type: 'module' });
-  if (publicBootstrap?.transport === 'ygg') {
+  if (tracksDirectPeers) {
     trackDirectPeers(worker);
     if (usesLocalPeerSockets(location) && publicBootstrap.ygg_peers?.some(peer => peer.startsWith('ws://'))) {
       localSockets.set(worker, attachLocalPeerSockets(worker, publicBootstrap.ygg_peers));
@@ -1041,7 +1044,7 @@ function wireEvents() {
 }
 
 wireEvents();
-if (publicBootstrap?.transport === 'ygg') {
+if (tracksDirectPeers) {
   setInterval(requestPeerCount, 3000);
   document.addEventListener('visibilitychange', requestPeerCount);
 }

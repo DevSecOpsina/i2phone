@@ -88,3 +88,19 @@ test('the startup log records simultaneous peer counts only when they change', (
   assert.deepEqual(logs.slice(1), [0, 2, 1].map(count => `[i2phone startup] direct Yggdrasil peers up: ${count}`));
   stop();
 });
+
+
+test('raw direct links use the live NTCP2 gauge and clear when the router closes', async () => {
+  const {createWorkerState, processMessage} = await import('../worker.js');
+  const state = createWorkerState(null, undefined, {publicBootstrap: {transport: 'raw'}});
+  state.networkMetrics = () => JSON.stringify({gauges: {ntcp2_connection_count: 8}, counters: {ntcp2_handshake_success_count: 21}});
+  const counts = [];
+  const poll = () => processMessage(state, {type: 'peer-count'}, (_, event) => counts.push(event));
+  poll();
+  state.router = {closed: false};
+  poll();
+  state.router.closed = true;
+  poll();
+  assert.deepEqual(counts.map(event => event.count), [0, 8, 0]);
+  assert.ok(counts.every(event => event.transport === 'raw'));
+});

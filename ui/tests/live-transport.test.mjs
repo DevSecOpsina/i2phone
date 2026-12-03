@@ -1378,3 +1378,19 @@ test('a failed Tor gateway releases its router and the scheduled retry registers
   assert.equal(laneTelemetry(setup.state).activeLanes, 16);
   assert.deepEqual(setup.primary.controls.map(item => item.message.type), ['REGISTER']);
 });
+
+test('an isolated app origin keeps its configured transport when Ygg cannot reach the gateway', async t => {
+  const wasm = await loadWasm(t);
+  if (!wasm) return;
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { protocol: 'isolated-app:' } });
+  t.after(() => {
+    if (descriptor) Object.defineProperty(globalThis, 'location', descriptor);
+    else delete globalThis.location;
+  });
+  const setup = await setupRouteFallback(t, wasm, { initial: { connectFails: true } });
+  assert.equal(await setup.connect(), false);
+  assert.equal(setup.primary.configs[0].transport, 'ygg');
+  assert.equal(setup.torStarts.length, 0);
+  assert.equal(setup.reserve.starts, 0);
+});

@@ -415,14 +415,14 @@ const { createServer } = require('node:http');
     const peerEvent = data => publicPage.evaluate(data => window.preparedPhone.dispatchEvent(
       new MessageEvent('message', { data })), data);
     await peerEvent({ type: 'transport', mode: 'connecting', boot: { stage: 'ygg', state: 'active' } });
-    await publicPage.getByText('Finding direct peers', { exact: true }).waitFor();
+    await publicPage.getByText('0 direct peers · Searching', { exact: true }).waitFor();
     await peerEvent({ type: 'peer-count', count: 2 });
     await publicPage.getByText('2 direct peers connected', { exact: true }).waitFor();
     await peerEvent({ type: 'peer-count', count: 1 });
     await publicPage.getByText('1 direct peer connected', { exact: true }).waitFor();
     await peerEvent({ type: 'transport', mode: 'offline' });
     await peerEvent({ type: 'peer-count', count: 0 });
-    await publicPage.getByText('No direct peers connected', { exact: true }).waitFor();
+    await publicPage.getByText('0 direct peers connected', { exact: true }).waitFor();
     await publicPage.close();
     console.log('Handset layout, contacts, mute and encrypted caller ID restore passed.');
   } finally { server.close(); await browser.close(); }

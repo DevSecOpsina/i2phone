@@ -93,6 +93,7 @@ async function runBrowser(requested) {
     assert.match(info.peer, /^wss:\/\/127\.0\.0\.1:\d+\/ygg$/);
     server = http.createServer((req, res) => {
       const files = {
+        '/local-peer-sockets.js': path.join(root, 'ui/local-peer-sockets.js'),
         '/ygg-wasm.js': path.join(root, 'ui/ygg-wasm.js'),
         '/test-ygg-worker.js': path.join(root, 'scripts/test-ygg-worker.js'),
         '/router/i2phone_router.js': path.join(routerPkg, 'i2phone_router.js'),
@@ -121,16 +122,21 @@ async function runBrowser(requested) {
         page.on('console', msg => { if (msg.type() === 'error') console.error(`${name}: ${msg.text()}`); });
         page.on('pageerror', err => console.error(`${name} pageerror: ${err}`));
         await page.goto(origin, {waitUntil:'load'});
-        const runWorker = bad => page.evaluate(({info, bad}) => new Promise((resolve, reject) => {
-          const worker = new Worker('/test-ygg-worker.js', {type:'module'});
-          const timer = setTimeout(() => { worker.terminate(); reject(Error('worker test timed out')); }, 150000);
-          worker.onerror = event => { clearTimeout(timer); worker.terminate(); reject(Error(event.message)); };
-          worker.onmessage = event => {
-            clearTimeout(timer); worker.terminate();
-            if (event.data.error) reject(Error(event.data.error)); else resolve(event.data);
-          };
-          worker.postMessage({...info, bad, snapshotUrl: `${location.origin}/${bad ? 'bad-snapshot.tar.gz' : 'snapshot.tar.gz'}`});
-        }), {info:{...info, snapshotFile:undefined, badSnapshotFile:undefined}, bad});
+        const runWorker = bad => page.evaluate(async ({info, bad}) => {
+          const { attachLocalPeerSockets } = await import('/local-peer-sockets.js');
+          return new Promise((resolve, reject) => {
+            const worker = new Worker('/test-ygg-worker.js', {type:'module'});
+            const closeSockets = attachLocalPeerSockets(worker, [info.plain.peer]);
+            const stop = () => { closeSockets(); worker.terminate(); };
+            const timer = setTimeout(() => { stop(); reject(Error('worker test timed out')); }, 150000);
+            worker.onerror = event => { clearTimeout(timer); stop(); reject(Error(event.message)); };
+            worker.onmessage = event => {
+              clearTimeout(timer); stop();
+              if (event.data.error) reject(Error(event.data.error)); else resolve(event.data);
+            };
+            worker.postMessage({...info, bad, snapshotUrl: `${location.origin}/${bad ? 'bad-snapshot.tar.gz' : 'snapshot.tar.gz'}`});
+          });
+        }, {info:{...info, snapshotFile:undefined, badSnapshotFile:undefined}, bad});
         if (ntcp2) assert.equal((await runWorker(true)).signatureRejected, true);
         const result = await runWorker(false);
         if (ntcp2) result.signatureRejected = true;

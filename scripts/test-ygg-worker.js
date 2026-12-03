@@ -1,5 +1,8 @@
 // Dedicated worker exercises the same context used by the production router.
-self.onmessage = async ({ data: { peer, endpoint, plain, ntcp2_endpoint, snapshotUrl, snapshotSha256, badSnapshotSha256, bad } }) => {
+import { useLocalPeerSockets } from './local-peer-sockets.js';
+self.onmessage = async ({ data, ports }) => {
+  if (data.type === 'local-peer-sockets') { useLocalPeerSockets(ports[0]); return; }
+  const { peer, endpoint, plain, ntcp2_endpoint, snapshotUrl, snapshotSha256, badSnapshotSha256, bad } = data;
   let carrier;
   try {
     const { startYggCarrier } = await import('/ygg-wasm.js');

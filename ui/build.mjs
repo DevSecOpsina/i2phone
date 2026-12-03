@@ -33,6 +33,7 @@ const ROOT_FILES = [
   'worker.js',
   'raw-socket.js',
   'ygg-wasm.js',
+  'local-peer-sockets.js',
   'audio-worklet.js',
   'protocol.js',
   'encoding.js',

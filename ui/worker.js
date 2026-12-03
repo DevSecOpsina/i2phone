@@ -19,6 +19,7 @@ import {
 } from './protocol.js';
 import { bytesToHex, utf8Encode } from './encoding.js';
 import { publicBootstrap } from './public-bootstrap.js';
+import { useLocalPeerSockets, usesLocalPeerSockets } from './local-peer-sockets.js';
 import { createRawSocket } from './raw-socket.js';
 import { cardBootstrapError, WASM_UNAVAILABLE, YGG_WSS_REQUIRED, isStartupReason } from './router-bootstrap.js';
 import { BrowserI2PRouter, loadBrowserRouterModule, routerConfigured } from './browser-router.js';
@@ -707,6 +708,10 @@ if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScop
   let state = createWorkerState(null);
   const emit = (type, payload) => self.postMessage({ type, ...payload });
   self.addEventListener('message', (event) => {
+    if (event.data?.type === 'local-peer-sockets') {
+      if (usesLocalPeerSockets(self.location) && event.ports[0]) useLocalPeerSockets(event.ports[0]);
+      return;
+    }
     if (event.data?.type === 'init' && state.card) {
       disconnectLive(state);
       state = createWorkerState(event.data.card, event.data.sessionId, {

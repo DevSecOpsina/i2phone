@@ -1,3 +1,4 @@
+import { attachLocalPeerSockets, usesLocalPeerSockets } from './local-peer-sockets.js';
 // Browser application shell: card onboarding, a Zoiper-style softphone, and
 // 16-lane telemetry. No password or PIN is ever shown to the user: the saved
 // card is sealed under a non-extractable WebCrypto key (see vault.js). All
@@ -165,15 +166,21 @@ function requestPeerCount() {
 function trackDirectPeers(worker) {
   let searching = false;
   let count = 0;
-  peerLink.hidden = true;
   function render() {
     const mode = count ? 'linked' : searching ? 'searching' : 'idle';
     const caption = count ? `${count} direct ${count === 1 ? 'peer' : 'peers'} connected`
-      : searching ? 'Finding direct peers' : 'No direct peers connected';
+      : searching ? '0 direct peers · Searching' : '0 direct peers connected';
     peerLink.dataset.state = mode;
     if (peerCaption.textContent !== caption) peerCaption.textContent = caption;
     peerLink.hidden = false;
   }
+  render();
+  worker.addEventListener('error', () => {
+    if (worker !== (state.worker ?? preparedWorker)) return;
+    count = 0;
+    searching = false;
+    render();
+  });
   worker.addEventListener('message', ({ data }) => {
     if (worker !== (state.worker ?? preparedWorker)) return;
     if (data.type === 'transport' && data.boot?.stage === 'ygg') {
@@ -182,10 +189,10 @@ function trackDirectPeers(worker) {
       requestPeerCount();
     } else if (data.type === 'peer-count' && Number.isSafeInteger(data.count) && data.count >= 0) {
       count = data.count;
-      if (count || !peerLink.hidden) render();
+      render();
     } else if (data.type === 'transport' && ['offline', 'expired', 'loopback'].includes(data.mode)) {
       searching = false;
-      if (!peerLink.hidden) render();
+      render();
     }
   });
 }
@@ -221,9 +228,20 @@ if (publicBootstrap?.transport === 'ygg' && Array.isArray(publicBootstrap.ygg_pe
   if (skipped) startupLogger.info(`[i2phone startup] ${skipped} public WS candidates skipped on this origin`);
 }
 
+const localSockets = new WeakMap();
+function stopPhoneWorker(worker) {
+  if (!worker) return;
+  localSockets.get(worker)?.();
+  worker.terminate();
+}
 function createPhoneWorker() {
   const worker = new Worker(scriptURL('worker'), { type: 'module' });
-  if (publicBootstrap?.transport === 'ygg') trackDirectPeers(worker);
+  if (publicBootstrap?.transport === 'ygg') {
+    trackDirectPeers(worker);
+    if (usesLocalPeerSockets(location) && publicBootstrap.ygg_peers?.some(peer => peer.startsWith('ws://'))) {
+      localSockets.set(worker, attachLocalPeerSockets(worker, publicBootstrap.ygg_peers));
+    }
+  }
   return worker;
 }
 
@@ -255,7 +273,7 @@ function preparePhoneWorker() {
     }
     preparedWorker.postMessage({ type: 'prepare-router' });
   } catch {
-    preparedWorker?.terminate();
+    stopPhoneWorker(preparedWorker);
     preparedWorker = null;
     startupLogger.info('[i2phone startup] phone engine could not be created');
     if (update) update({ mode: 'offline', phase: 'engine-error' });
@@ -263,7 +281,7 @@ function preparePhoneWorker() {
 }
 
 function startWorker(card) {
-  if (state.worker) state.worker.terminate();
+  stopPhoneWorker(state.worker);
   stopActiveDiagnostics?.();
   stopPreparedDiagnostics?.();
   stopPreparedDiagnostics = null;
@@ -998,7 +1016,7 @@ function wireEvents() {
     state.sessionGen += 1;
     const removalGen = state.sessionGen;
     hangUp();
-    state.worker?.terminate();
+    stopPhoneWorker(state.worker);
     state.worker = null;
     Object.assign(state, { card: null, profileName: '', originCardEpoch: null, earlyMedia: false, answered: false, recordingRequested: false });
     renderRecentCalls();

@@ -440,3 +440,6 @@ body.phone-open:has(#hangup-button:not(:disabled)) .tech-details[open] #details-
   .onboarding .card-art { height: clamp(2rem, 21svh, 8rem); background-size: auto 100%; }
   .card-content { padding: .8rem 1.5rem; }
 }
+@media (max-width: 640px) and (max-height: 615px) {
+  .onboarding:has(.peer-link:not([hidden])) .card-art { height: 2.1rem; }
+}

@@ -1,11 +1,27 @@
 import asyncio
 from contextlib import asynccontextmanager
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from server import i2phone_server as phone
 from server.tests.test_server_16lanes import FakePbx, connect, invite, setup_gateway
+
+
+@pytest.mark.parametrize("negotiated,available,expected", [
+    (True, [0, 2, 5], [2, 5]),
+    (True, [0, 2], [2]),
+    (True, [0], [0]),
+    (True, [2, 5], [2, 5]),
+    (False, [0, 2, 5], [0, 2]),
+])
+def test_gateway_audio_keeps_negotiated_control_stream_available(negotiated, available, expected):
+    lanes = {i: phone.Lane(None) for i in available}
+    session = SimpleNamespace(lanes=lanes, call_control=negotiated, call=SimpleNamespace(redundant=True))
+    phone.Session.audio(session, 0, 0, 0, bytes(160))
+    assert [i for i, lane in lanes.items() if lane.audio_queue] == expected
+    assert all(lanes[i].audio_queue[0][1] == i for i in expected)
 
 
 @asynccontextmanager

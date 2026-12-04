@@ -474,6 +474,8 @@ class Session:
         if not self.lanes:
             return
         ids = sorted(self.lanes)
+        if self.call_control and len(ids) > 1 and ids[0] == 0:
+            ids = ids[1:]
         primary = seq % len(ids)
         targets = [ids[primary]]
         if self.call and self.call.redundant and len(ids) >= 2:

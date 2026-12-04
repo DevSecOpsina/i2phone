@@ -1,0 +1,66 @@
+--- a/src/network.rs
++++ b/src/network.rs
+@@ -858,17 +858,17 @@
+             .as_mut()
+             .ok_or_else(|| "stream closed".to_string())?;
+ 
+-        let len_bytes = (bytes.len() as u32).to_be_bytes();
++        // The in-process SAM pipe exposes each write as a separate read to the
++        // Streaming packetizer. Keep a short phone frame in one I2P packet.
++        let mut frame = Vec::with_capacity(4 + bytes.len());
++        frame.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
++        frame.extend_from_slice(bytes);
+ 
+         let write_future = async {
+             writer
+-                .write_all(&len_bytes)
++                .write_all(&frame)
+                 .await
+-                .map_err(|e| format!("write length failed: {e}"))?;
+-            writer
+-                .write_all(bytes)
+-                .await
+-                .map_err(|e| format!("write payload failed: {e}"))?;
++                .map_err(|e| format!("write frame failed: {e}"))?;
+             writer
+                 .flush()
+                 .await
+@@ -1039,9 +1039,8 @@
+     use wasm_bindgen_futures::JsFuture;
+     use wasm_bindgen_test::*;
+ 
+-    #[wasm_bindgen_test]
+-    async fn close_cancels_pending_read_and_releases_pipe_before_js_wrapper_is_freed() {
+-        let (mut peer, socket) = BrowserTcpStream::memory_pair();
++    fn stream_pair() -> (BrowserTcpStream, BrowserStream, CancellationSource, Arc<AtomicUsize>) {
++        let (peer, socket) = BrowserTcpStream::memory_pair();
+         let (reader, writer) = socket.split();
+         let network = CancellationSource::new();
+         let active = Arc::new(AtomicUsize::new(1));
+@@ -1060,6 +1059,26 @@
+                 },
+             }),
+         };
++        (peer, stream, network, active)
++    }
++
++    #[wasm_bindgen_test]
++    async fn phone_frames_reach_the_stream_packetizer_with_their_length_prefix() {
++        let (mut peer, stream, _network, _active) = stream_pair();
++        let mut received = [0u8; 512];
++        for marker in [0x29, 0xa9] {
++            let payload = [marker; 171];
++            JsFuture::from(stream.write_frame(&payload)).await.unwrap();
++            let n = peer.read(&mut received).await.unwrap();
++            assert_eq!(n, payload.len() + 4);
++            assert_eq!(&received[..4], &(payload.len() as u32).to_be_bytes());
++            assert_eq!(&received[4..n], &payload);
++        }
++    }
++
++    #[wasm_bindgen_test]
++    async fn close_cancels_pending_read_and_releases_pipe_before_js_wrapper_is_freed() {
++        let (mut peer, stream, _network, active) = stream_pair();
+         let pending = stream.read_frame();
+         TimeoutFuture::new(1).await;
+         stream.close();

@@ -8,7 +8,7 @@ REPOSITORY = "https://github.com/gluckdev/gipny-i2p.git"
 REVISION = "fafd5b9bcdfb0e3005752d975a786ad32e847be5"
 ROUTER_PATCHES = (
     "ygg-transport.patch", "phone-pool.patch", "phone-routing.patch", "sam-streams.patch",
-    "hybrid-transport.patch", "hybrid-inbound.patch", "hybrid-outbound.patch",
+    "hybrid-transport.patch", "hybrid-inbound.patch", "hybrid-outbound.patch", "phone-frames.patch",
 )
 
 

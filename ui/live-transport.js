@@ -694,6 +694,8 @@ export class LiveTransport {
     const payload = new Uint8Array(muLawPayload);
     if (payload.length !== FRAME_SAMPLES) return null;
     const writable = this.writableLanes();
+    // Once audio enters an ordered I2P stream, a later heartbeat cannot overtake it.
+    if (this.callControl && writable.length > 1 && writable[0] === 0) writable.shift();
     if (writable.length === 0) {
       this.engine.skip_audio_frame();
       return null;

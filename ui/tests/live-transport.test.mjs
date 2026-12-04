@@ -1558,6 +1558,24 @@ test('a remote hangup during control recovery ends the local call without replay
   assert.deepEqual(gateway.controls.map(e => e.message.type), ['REGISTER', 'INVITE']);
 });
 
+test('negotiated media keeps both audio copies off the control stream until it is the last writable lane', async t => {
+  const call = await liveCall(t, {resumeToken:'60'.repeat(32), callToken:'a0'.repeat(16), echo:false}, 'f');
+  if (!call) return;
+  const {live} = call.state;
+  const samples = new Uint8Array(160).fill(0x9c);
+  const primaries = new Set();
+  for (let i = 0; i < 30; i++) {
+    const {laneId, secondaryLane} = live.sendAudio(samples);
+    primaries.add(laneId);
+    assert.ok(secondaryLane > 0 && secondaryLane !== laneId);
+  }
+  assert.deepEqual([...primaries].sort((a, b) => a - b), Array.from({length:15}, (_, i) => i + 1));
+  for (const lane of live.lanes.slice(1)) lane.backlog = 16385;
+  const last = live.sendAudio(samples);
+  assert.equal(last.laneId, 0);
+  assert.equal(last.secondaryLane, null);
+});
+
 test('a silent primary stream cannot delay a scoped hangup through authenticated media', async t => {
   const call = await liveCall(t, {resumeToken:'61'.repeat(32), callToken:'a1'.repeat(16)}, 'g');
   if (!call) return;

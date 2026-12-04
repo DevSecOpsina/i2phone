@@ -68,7 +68,7 @@ def auth(card, sid, lane, resume_token=None):
     return data
 
 
-async def connect(address, card, *, resume=None, control_address=None):
+async def connect(address, card, *, resume=None, control_address=None, call_control=False):
     sid = secrets.token_hex(16)
 
     async def lane(index):
@@ -78,9 +78,12 @@ async def connect(address, card, *, resume=None, control_address=None):
         return stream
     streams = await asyncio.gather(*(lane(i) for i in range(16)))
     options = {"control_resume_v1": True} if resume is not None else {}
+    if call_control:
+        options["call_control_v1"] = True
     await streams[0].write(message(dict(type="REGISTER", **options)))
     reply = await control(streams)
     assert reply["type"] == "REGISTERED"
+    assert (reply.get("call_control_v1") is True) == (call_control and resume is not None)
     if resume is not None:
         resume.update(sid=sid, token=reply["control_resume_v1"])
     return streams
@@ -956,17 +959,17 @@ def test_control_resume_preserves_sip_dialog_and_rtp_in_both_directions(tmp_path
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("ack_delivered", [True, False])
-def test_resume_claim_owns_the_grace_deadline_while_auth_ok_is_being_written(tmp_path, monkeypatch, ack_delivered):
+@pytest.mark.parametrize(("ack_delivered", "path_proof"), [(True, False), (False, False), (False, True)])
+def test_resume_claim_owns_the_grace_deadline_while_auth_ok_is_being_written(tmp_path, monkeypatch, ack_delivered, path_proof):
     from server import i2phone_server as phone
-    monkeypatch.setattr(phone, "CONTROL_GRACE", .1)
+    monkeypatch.setattr(phone, "CONTROL_GRACE", .3 if path_proof else .1)
 
     async def run():
         gateway, cards = setup_gateway(tmp_path)
         async with await asyncio.start_server(gateway.tcp, "127.0.0.1", 0) as listener:
             address = listener.sockets[0].getsockname()
             info = {}
-            lanes = await connect(address, cards[0], resume=info)
+            lanes = await connect(address, cards[0], resume=info, call_control=path_proof)
             session = gateway.sessions[info["sid"]]
             entered, release = asyncio.Event(), asyncio.Event()
             original = Tcp.write
@@ -980,6 +983,8 @@ def test_resume_claim_owns_the_grace_deadline_while_auth_ok_is_being_written(tmp
             monkeypatch.setattr(Tcp, "write", delayed_ack)
             try:
                 await lanes[0].write(message(invite("9196")))
+                if path_proof:
+                    assert (await control(lanes))["type"] == "CALL_CREATED"
                 assert (await control(lanes))["type"] == "RINGING"
                 assert (await control(lanes))["type"] == "ANSWER"
                 await lanes[0].close()
@@ -991,6 +996,11 @@ def test_resume_claim_owns_the_grace_deadline_while_auth_ok_is_being_written(tmp
                 lanes[0] = resumed
                 await resumed.write(message(auth(cards[0], info["sid"], 0, info["token"]), b""))
                 await asyncio.wait_for(entered.wait(), 1)
+                if path_proof:
+                    challenge = json.loads((await lanes[4].read())[1:])
+                    await asyncio.sleep(.15)
+                    await lanes[4].write(message({**challenge, "type": "PONG"}))
+                    assert json.loads((await lanes[4].read())[1:])["type"] == "CALL_PATH_OK"
                 await asyncio.sleep(max(0, original_deadline - asyncio.get_running_loop().time()) + .03)
                 assert session.control_grace is None and session.call and not session.closed
                 release.set()
@@ -1000,6 +1010,11 @@ def test_resume_claim_owns_the_grace_deadline_while_auth_ok_is_being_written(tmp
                 else:
                     with pytest.raises(asyncio.IncompleteReadError):
                         await resumed.read()
+                    if path_proof:
+                        assert not session.closed and session.control_grace.when() > original_deadline
+                        async with asyncio.timeout(1):
+                            while not session.closed:
+                                await asyncio.sleep(.01)
                     assert session.closed and info["sid"] not in gateway.sessions
             finally:
                 release.set()

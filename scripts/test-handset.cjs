@@ -38,6 +38,11 @@ const { createServer } = require('node:http');
             })));
           }
           if (msg.type === 'invite') window.testInvites = (window.testInvites || 0) + 1;
+          if (msg.type === 'bye') {
+            window.testLastBye = msg.callId;
+            if (!window.testHoldBye) queueMicrotask(() => this.dispatchEvent(new MessageEvent('message',
+              { data: { type: 'call-ended', callId: msg.callId, reason: 'hangup' } })));
+          }
           if (msg.type === 'connect') queueMicrotask(() => this.dispatchEvent(new MessageEvent('message',
             { data: { type: 'transport', mode: 'live', label: 'Live' } })));
         }
@@ -323,7 +328,22 @@ const { createServer } = require('node:http');
     await page.evaluate(() => window.allowTestMicrophone());
     await page.waitForFunction(() => window.testInvites === 1 || document.querySelector('#status-detail').textContent.startsWith('Call blocked:'));
     assert.equal(await page.evaluate(() => window.testInvites), 1, await page.locator('#status-detail').textContent());
+    await page.evaluate(() => { window.testHoldBye = true; });
     await page.locator('#hangup-button').click();
+    assert.equal(await page.locator('#call-status').textContent(), 'Ending call…');
+    assert.ok(await page.locator('#call-button').isDisabled());
+    await page.evaluate(() => {
+      const deliver = data => window.testPhoneWorker.dispatchEvent(new MessageEvent('message', { data }));
+      deliver({ type: 'call-ended', callId: 'an-older-call', reason: 'hangup' });
+      deliver({ type: 'connected', transport: 'live' });
+      deliver({ type: 'transport', mode: 'live', label: 'Live' });
+    });
+    assert.equal(await page.locator('#call-status').textContent(), 'Ending call…');
+    await page.evaluate(() => window.testPhoneWorker.dispatchEvent(new MessageEvent('message', {
+      data: { type: 'call-ended', callId: window.testLastBye, reason: 'hangup' },
+    })));
+    assert.equal(await page.locator('#call-status').textContent(), 'Ready');
+    assert.ok(await page.locator('#call-button').isEnabled());
     await page.reload();
     await page.locator('#console').waitFor();
     await page.locator('#target-number').fill('9196');

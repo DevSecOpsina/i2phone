@@ -200,16 +200,24 @@ function createGateway(card, script = {}) {
             else if (gateway.lanes.size === 16) control('REGISTERED', {
               operator_extension: card.operatorExtension, lanes: 16, free_sms: true, trial: gateway.script.trial === true,
               ...(gateway.script.resumeToken && message.control_resume_v1 ? {control_resume_v1: gateway.script.resumeToken} : {}),
+              ...(gateway.script.callToken && message.call_control_v1 ? {call_control_v1: true} : {}),
             });
             else control('ERROR', { reason: 'REGISTER requires 16 authenticated lanes' });
           } else if (message.type === 'SMS_SEND') {
             control('SMS_RESULT', { accepted: false, detail: 'Out of quota' });
           } else if (message.type === 'INVITE') {
-            gateway.callState = {call_id: message.call_id, answered: gateway.script.autoAnswer, early_media: gateway.script.earlyMedia};
+            const reference = gateway.script.callToken ? {call_token: gateway.script.callToken} : {};
+            gateway.callState = {call_id: message.call_id, ...reference, answered: gateway.script.autoAnswer, early_media: gateway.script.earlyMedia};
             gateway.redundant = message.redundant_lanes === true;
             gateway.echoed.clear();
-            control('RINGING', { call_id: message.call_id, early_media: gateway.script.earlyMedia });
-            if (gateway.script.autoAnswer) control('ANSWER', { call_id: message.call_id });
+            if (gateway.script.holdProgress) continue;
+            if (gateway.script.callToken) control('CALL_CREATED', {call_id: message.call_id, ...reference});
+            control('RINGING', { call_id: message.call_id, ...reference, early_media: gateway.script.earlyMedia });
+            if (gateway.script.autoAnswer) control('ANSWER', { call_id: message.call_id, ...reference });
+          } else if (message.type === 'BYE' && message.call_token && !gateway.script.holdByeAck) {
+            const active = message.call_token === gateway.callState?.call_token && message.call_id === gateway.callState?.call_id;
+            if (active) { gateway.callState = null; gateway.releases = (gateway.releases ?? 0) + 1; }
+            control('BYE_ACK', {call_id: message.call_id, call_token: message.call_token, status: active ? 'ended' : 'inactive'});
           }
         } else {
           gateway.audio.push({ laneId: this.laneId, wire });
@@ -353,7 +361,7 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
     assert.equal(auth.total_lanes, 16);
   }
   assert.equal(new Set(gateway.auths.map((auth) => auth.nonce_hex)).size, 16);
-  assert.deepEqual(gateway.controls, [{ laneId: 0, message: { type: 'REGISTER', control_resume_v1: true } }]);
+  assert.deepEqual(gateway.controls, [{ laneId: 0, message: { type: 'REGISTER', control_resume_v1: true, call_control_v1: true } }]);
   assert.equal(laneTelemetry(state).activeLanes, 16);
   assert.equal(laneTelemetry(state).transport, 'live');
   const progress = emitted.filter((entry) => entry.type === 'transport' && entry.payload.mode === 'connecting');
@@ -590,7 +598,8 @@ async function liveCall(t, script, sid) {
   assert.equal(await state.connecting, true);
   const invite = buildInvite({ callId: `call-${sid}`, targetNumber: '049301234567', verifiedCallerId: '+15550100000' });
   processMessage(state, { type: 'invite', payload: invite }, emit);
-  await until(() => of('call-progress').length >= (gateway.script.autoAnswer ? 2 : 1), 'call progress');
+  if (gateway.script.holdProgress) await until(() => gateway.callState?.call_id === invite.call_id, 'INVITE received');
+  else await until(() => of('call-progress').length >= (gateway.script.autoAnswer ? 2 : 1), 'call progress');
   const playedFrames = () => of('playback').flatMap((entry) => entry.payload.frames);
   return { gateway, state, emit, emitted, of, playedFrames, callId: invite.call_id };
 }
@@ -1547,4 +1556,169 @@ test('a remote hangup during control recovery ends the local call without replay
   await until(() => !state.callActive, 'reconciled remote hangup');
   assert.equal(state.transport, 'live');
   assert.deepEqual(gateway.controls.map(e => e.message.type), ['REGISTER', 'INVITE']);
+});
+
+test('a silent primary stream cannot delay a scoped hangup through authenticated media', async t => {
+  const call = await liveCall(t, {resumeToken:'61'.repeat(32), callToken:'a1'.repeat(16)}, 'g');
+  if (!call) return;
+  const {gateway, state, emit, of, callId} = call;
+  const primary = gateway.lanes.get(0);
+  const send = primary.send.bind(primary);
+  primary.send = frame => { if (parseControlFrame(frame).type !== 'BYE') send(frame); };
+  processMessage(state, {type:'bye',callId}, emit);
+  assert.equal(state.callActive, true);
+  assert.equal(state.answered, false, 'microphone and playout stop immediately');
+  assert.equal(of('call-ended').length, 0);
+  await until(() => !state.callActive, 'release via alternate lane');
+  const copies = gateway.controls.filter(x => x.message.type === 'BYE');
+  assert.equal(copies.length, 2);
+  assert.ok(copies.every(x => x.laneId !== 0 && x.message.call_token === 'a1'.repeat(16)));
+  assert.equal(gateway.releases, 1);
+  assert.equal(of('call-ended').length, 1);
+  assert.equal(of('call-ended')[0].payload.callId, callId);
+  assert.equal(state.transport, 'live');
+});
+
+test('only an acknowledgement for the active incarnation releases a pending hangup', async t => {
+  const call = await liveCall(t, {resumeToken:'62'.repeat(32), callToken:'a2'.repeat(16),holdByeAck:true}, 'h');
+  if (!call) return;
+  const {gateway, state, emit, of, callId} = call;
+  const reply = (type,fields) => gateway.lanes.get(3).reply(frame('\x01',{type,call_id:callId,...fields}));
+  // The same call ID could have belonged to an older SIP dialog.
+  reply('BYE',{call_token:'00'.repeat(16)});
+  processMessage(state,{type:'bye',callId:'different-call'},emit);
+  await tick(); await tick();
+  assert.ok(state.answered);
+  processMessage(state,{type:'bye',callId},emit);
+  processMessage(state,{type:'bye',callId},emit);
+  reply('BYE_ACK',{call_token:'00'.repeat(16),status:'ended'});
+  reply('BYE_ACK',{call_id:'different-call',call_token:'a2'.repeat(16),status:'ended'});
+  reply('BYE_ACK',{call_token:'a2'.repeat(16),status:'unknown'});
+  await tick();await tick();
+  assert.equal(state.callActive,true);
+  assert.equal(gateway.controls.filter(e=>e.message.type==='BYE').length,3);
+  reply('BYE_ACK',{call_token:'a2'.repeat(16),status:'inactive'});
+  await until(()=>!state.callActive,'confirmed exact call');
+  reply('BYE_ACK',{call_token:'a2'.repeat(16),status:'ended'});
+  await tick();
+  assert.equal(of('call-ended').length,1);
+});
+
+test('repeated verified media round trips retain a call beyond the primary recovery window', async t => {
+  const token='c2'.repeat(16);
+  const call=await liveCall(t,{resumeToken:'63'.repeat(32),callToken:token},'i');
+  if (!call) return;
+  const {gateway,state,of,callId}=call, live=state.live;
+  gateway.script.connectFails=true;
+  clearTimeout(live.controlTimer);
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  t.mock.method(performance,'now',()=>Date.now());
+  gateway.drop(0);
+  await tick(); await tick();
+  assert.equal(live.authenticated.has(0),false);
+  const control=(id,type,nonce,tok=token)=>live.control(id,frame('\x01',{type,purpose:'call_control_v1',call_id:callId,call_token:tok,nonce}));
+  const start=Date.now();
+  for(let i=1;i<=4;i++) {
+    t.mock.timers.tick(4_500);
+    const nonce=i.toString(16).padStart(32,'0');
+    control(3,'PING',nonce);
+    t.mock.timers.tick(15_500);
+    const before=live.controlGrace.until;
+    control(4,'CALL_PATH_OK',nonce);
+    control(3,'CALL_PATH_OK',nonce,'ff'.repeat(16));
+    assert.equal(live.controlGrace.until,before,'proof must match the challenged socket and call');
+    control(3,'CALL_PATH_OK',nonce);
+    assert.equal(live.controlGrace.until,Date.now()+30_000);
+    t.mock.timers.tick(1);
+    control(3,'PING',nonce);
+    control(3,'CALL_PATH_OK',nonce);
+    assert.equal(live.controlGrace.until,Date.now()+29_999,'a consumed proof cannot refresh the lease');
+    assert.ok(state.answered);
+  }
+  assert.ok(Date.now()-start>60_000);
+  t.mock.timers.tick(29_998);
+  assert.ok(state.answered);
+  t.mock.timers.tick(1);
+  assert.equal(live.closed,true);
+  assert.equal(of('call-ended').length,1);
+});
+
+test('remote hangup on a media stream releases the exact call while lane zero is detached', async t => {
+  const token = 'a5'.repeat(16);
+  const call = await liveCall(t, {resumeToken: '65'.repeat(32), callToken: token}, 'k');
+  if (!call) return;
+  const {gateway, state, callId, of} = call;
+  const live = state.live;
+  gateway.script.connectFails = true;
+  gateway.drop(0);
+  await until(() => !live.authenticated.has(0), 'primary stream closed');
+  const remoteBye = callToken => gateway.lanes.get(5).reply(frame('\x01', {
+    type: 'BYE', call_id: callId, call_token: callToken, reason: 'remote hangup',
+  }));
+  remoteBye('ff'.repeat(16));
+  await tick();
+  assert.ok(state.callActive);
+  remoteBye(token);
+  await until(() => !state.callActive, 'remote hangup over media');
+  assert.ok(live.closed);
+  assert.equal(of('call-ended').length, 1);
+  assert.equal(of('call-ended')[0].payload.callId, callId);
+  assert.equal(of('call-ended')[0].payload.reason, 'remote hangup');
+});
+
+test('cancelling before ringing waits for the call token before sending BYE on media', async t => {
+  const token = 'a6'.repeat(16);
+  const call = await liveCall(t, {resumeToken: '66'.repeat(32), callToken: token, holdProgress: true}, 'l');
+  if (!call) return;
+  const {gateway, state, callId, of, emit} = call;
+  const byeFrames = () => gateway.controls.filter(entry => entry.message.type === 'BYE');
+  processMessage(state, {type: 'bye', callId}, emit);
+  await until(() => byeFrames().length === 1, 'ordered cancellation');
+  assert.equal(byeFrames()[0].laneId, 0);
+  assert.equal(byeFrames()[0].message.call_token, undefined);
+  clearTimeout(state.live.call.ending.timer);
+  state.live.sendHangup(state.live.call);
+  await tick();
+  assert.equal(byeFrames().length, 1, 'unscoped cancellation is sent once');
+  gateway.lanes.get(0).reply(frame('\x01', {type: 'CALL_CREATED', call_id: callId, call_token: token}));
+  await until(() => !state.callActive, 'confirmed scoped release');
+  assert.ok(byeFrames().some(({laneId, message}) => laneId > 0 && message.call_token === token));
+  assert.equal(of('call-progress').length, 0);
+  assert.equal(of('call-ended').length, 1);
+});
+
+test('SIP rejection before ringing releases the negotiated call without starting audio', async t => {
+  const token = 'a7'.repeat(16);
+  const call = await liveCall(t, {resumeToken: '67'.repeat(32), callToken: token, holdProgress: true}, 'm');
+  if (!call) return;
+  const {gateway, state, callId, of} = call;
+  const reply = (type, callToken) => gateway.lanes.get(0).reply(frame('\x01', {
+    type, call_id: callId, call_token: callToken, reason: 'rejected',
+  }));
+  reply('BYE', 'ff'.repeat(16));
+  reply('CALL_CREATED', token);
+  reply('BYE', token);
+  await until(() => !state.callActive, 'SIP rejected before provisional response');
+  assert.equal(of('call-progress').length, 0);
+  assert.equal(of('call-ended').length, 1);
+  assert.equal(of('call-ended')[0].payload.reason, 'rejected');
+});
+
+test('an unconfirmed hangup tries other lanes within a fixed deadline and reports the timeout', async t => {
+  const call=await liveCall(t,{resumeToken:'64'.repeat(32),callToken:'a4'.repeat(16),holdByeAck:true},'j');
+  if (!call) return;
+  const {state,emit,callId,of,gateway}=call,live=state.live;
+  clearTimeout(live.controlTimer);
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  t.mock.method(performance,'now',()=>Date.now());
+  processMessage(state,{type:'bye',callId},emit);
+  for(const ms of [500,1000,2000,3000,3000,3000,2499]){
+    t.mock.timers.tick(ms);await tick();
+    assert.equal(live.closed,false);
+  }
+  assert.ok(new Set(gateway.controls.filter(e=>e.message.type==='BYE').map(e=>e.laneId)).size>6);
+  t.mock.timers.tick(1);await tick();
+  assert.equal(live.closed,true);
+  assert.equal(of('call-ended').length,1);
+  assert.match(of('call-ended')[0].payload.reason,/Hangup confirmation timed out/);
 });

@@ -30,6 +30,7 @@ REGISTRATION_PROBE_TIMEOUT = 15
 CONTROL_GRACE = 30
 CONTROL_PING_INTERVAL = 4
 CONTROL_PONG_TIMEOUT = 10
+CALL_PATH_INTERVAL = 10
 AUDIO = struct.Struct("!BBIIB")
 
 
@@ -161,6 +162,7 @@ class Lane:
     def __init__(self, transport):
         self.transport = transport
         self.challenge = None
+        self.path_challenge = None
         self.answered = None
         self.control_queue = deque()
         self.audio_queue = deque()
@@ -228,6 +230,7 @@ def tone_payload(codec, seq):
 class Call:
     def __init__(self, owner, cid, target, codec, peer, redundant=False, window_ms=450):
         self.owner, self.cid, self.target, self.codec, self.peer = owner, cid, target, codec, peer
+        self.token = secrets.token_hex(16)
         self.redundant, self.window_ms = redundant, window_ms
         # early_media opens only the SIP to browser direction. answered opens
         # the microphone path and DTMF.
@@ -299,10 +302,16 @@ class Call:
         for member in (self.owner, self.peer):
             if member and member.call is self:
                 member.call = None
+                member.stop_path_probes()
                 # Audio of the retired call must not trail into the next one.
-                for lane in member.lanes.values():
+                bye = dict(call_id=self.cid, reason=reason)
+                if member.call_control:
+                    bye["call_token"] = self.token
+                for index, lane in member.lanes.items():
                     lane.purge_audio()
-                member.control("BYE", call_id=self.cid, reason=reason)
+                    if index and member.call_control:
+                        lane.put(message(dict(type="BYE", **bye)))
+                member.control("BYE", **bye)
                 if member.ext in self.exhausted:
                     asyncio.create_task(member.close())
 
@@ -313,7 +322,11 @@ class Session:
         self.lanes = {}
         self.registration_probe = None
         self.resume_token = None
+        self.call_control = False
         self.control_grace = None
+        self.path_timer = None
+        self.proven_lane = None
+        self.proven_at = 0
         self.expiring = False
         self.registered = False
         self.sip = self.call = None
@@ -327,12 +340,88 @@ class Session:
 
     def control(self, kind, **fields):
         if 0 in self.lanes:
+            if self.call_control and self.call and kind in ("CALL_CREATED", "INVITE", "RINGING", "ANSWER"):
+                fields["call_token"] = self.call.token
             self.lanes[0].put(message(dict(type=kind, **fields)))
 
     def call_state(self):
         if not self.call:
             return None
-        return dict(call_id=self.call.cid, answered=self.call.answered, early_media=self.call.early_media)
+        state = dict(call_id=self.call.cid, answered=self.call.answered, early_media=self.call.early_media)
+        if self.call_control:
+            state["call_token"] = self.call.token
+        return state
+
+    def stop_path_probes(self):
+        if self.path_timer is not None:
+            self.path_timer.cancel()
+            self.path_timer = None
+        self.proven_lane = None
+        for lane in self.lanes.values():
+            lane.path_challenge = None
+
+    def control_deadline(self):
+        if self.control_grace is not None:
+            return self.control_grace.when()
+        # A replacement owns the deadline until its AUTH_OK write succeeds.
+        control = self.lanes.get(0)
+        return control.resume_deadline if control else None
+
+    def probe_path(self, lane):
+        if not self.call_control or not self.call or self.control_deadline() is None:
+            return
+        now = asyncio.get_running_loop().time()
+        # One outstanding proof per lane. A slow but live path can complete its round trip.
+        if not lane.path_challenge or now - lane.path_challenge[1] >= CONTROL_GRACE:
+            lane.path_challenge = (secrets.token_hex(16), now)
+        nonce, _issued = lane.path_challenge
+        lane.put(message(dict(type="PING", purpose="call_control_v1", call_id=self.call.cid,
+                              call_token=self.call.token, nonce=nonce)))
+
+    def probe_paths(self):
+        self.path_timer = None
+        if not self.call_control or not self.call or self.control_deadline() is None:
+            return
+        loop = asyncio.get_running_loop()
+        if self.proven_lane in self.lanes.values() and loop.time() - self.proven_at < 2 * CALL_PATH_INTERVAL:
+            self.probe_path(self.proven_lane)
+        else:
+            for index, lane in self.lanes.items():
+                if index:
+                    self.probe_path(lane)
+        self.path_timer = loop.call_later(CALL_PATH_INTERVAL, self.probe_paths)
+
+    def confirm_path(self, lane, msg):
+        deadline, call = self.control_deadline(), self.call
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        if (deadline is None or not call or not lane.path_challenge or now >= deadline
+                or now - lane.path_challenge[1] >= CONTROL_GRACE
+                or msg.get("purpose") != "call_control_v1" or msg.get("nonce") != lane.path_challenge[0]
+                or msg.get("call_id") != call.cid or msg.get("call_token") != call.token):
+            return
+        lane.path_challenge = None
+        self.proven_lane, self.proven_at = lane, now
+        if self.control_grace is not None:
+            self.control_grace.cancel()
+            self.control_grace = loop.call_at(now + CONTROL_GRACE, self.expire_control)
+        else:
+            self.lanes[0].resume_deadline = now + CONTROL_GRACE
+        lane.put(message(dict(type="CALL_PATH_OK", call_id=call.cid, call_token=call.token, nonce=msg["nonce"])))
+
+    async def scoped_bye(self, lane, msg):
+        cid, token = msg.get("call_id"), msg.get("call_token")
+        if (not isinstance(cid, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", cid)
+                or not isinstance(token, str) or not re.fullmatch(r"[0-9a-f]{32}", token)):
+            raise ValueError("invalid call reference")
+        call = self.call
+        ended = bool(call and call.cid == cid and secrets.compare_digest(call.token, token))
+        if ended:
+            call.end()
+        # Report the local call state. A duplicate always describes the same incarnation.
+        lane.put(message(dict(type="BYE_ACK", call_id=cid, call_token=token, status="ended" if ended else "inactive")))
+        if ended and self.sip and call.dialog:
+            await self.sip.hangup(call.dialog)
 
     async def watch_control(self, lane):
         # A half-open stream may report neither EOF nor backpressure. Only an
@@ -371,8 +460,13 @@ class Session:
                 await self.close()
             else:
                 self.control_grace = loop.call_at(lane.resume_deadline, self.expire_control)
+                if self.path_timer is None:
+                    self.probe_paths()
         elif index == 0 and self.resume_token and self.registered and self.call:
-            self.control_grace = asyncio.get_running_loop().call_later(CONTROL_GRACE, self.expire_control)
+            loop = asyncio.get_running_loop()
+            self.control_grace = loop.call_later(CONTROL_GRACE, self.expire_control)
+            if self.call_control:
+                self.probe_paths()
         elif (index == 0 or not self.lanes) and self.control_grace is None:
             await self.close()
 
@@ -404,7 +498,7 @@ class Session:
         if call and call.dialog is dialog:
             call.end("FreeSWITCH hung up")
 
-    async def register(self, resume=False):
+    async def register(self, resume=False, call_control=False):
         if len(self.lanes) != LANES:
             raise ValueError("REGISTER requires 16 authenticated lanes")
         if self.record.get("trial"):
@@ -413,6 +507,8 @@ class Session:
         if self.registered:
             if self.resume_token:
                 capabilities["control_resume_v1"] = self.resume_token
+            if self.call_control:
+                capabilities["call_control_v1"] = True
             self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True, **capabilities)
             return
         if self.ext in self.gateway.registering:
@@ -436,6 +532,9 @@ class Session:
             if resume:
                 self.resume_token = secrets.token_hex(32)
                 capabilities["control_resume_v1"] = self.resume_token
+                if call_control:
+                    self.call_control = True
+                    capabilities["call_control_v1"] = True
             self.deadline.cancel()
             self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True, **capabilities)
         except BaseException:
@@ -499,7 +598,7 @@ class Session:
                 if msg.get("nonce") == nonce and not answered.done():
                     answered.set_result(True)
         elif kind == "REGISTER":
-            await self.register(msg.get("control_resume_v1") is True)
+            await self.register(msg.get("control_resume_v1") is True, msg.get("call_control_v1") is True)
         elif not self.registered:
             raise ValueError("REGISTER required")
         elif kind == "SMS_SEND":
@@ -534,9 +633,12 @@ class Session:
                 if member and member.record.get("trial"):
                     self.gateway.trials.check(member.ext)
             call = self.call = Call(self, cid, target, codec, peer, redundant, self.gateway.reorder_window_ms)
+            if self.call_control:
+                # A SIP rejection or a local cancel can finish before provisional ringing.
+                self.control("CALL_CREATED", call_id=cid)
             if peer:
                 peer.call = call
-                peer.control("INVITE", **{k: v for k, v in msg.items() if k not in ("type", "from_extension")},
+                peer.control("INVITE", **{k: v for k, v in msg.items() if k not in ("type", "from_extension", "call_token")},
                              from_extension=self.ext)
                 self.control("RINGING", call_id=cid, early_media=False)
             elif target in ("9196", "9197"):
@@ -586,6 +688,7 @@ class Session:
             return
         self.closed = True
         self.resume_token = None
+        self.stop_path_probes()
         if self.registration_probe and not self.registration_probe[1].done():
             self.registration_probe[1].set_result(False)
         self.deadline.cancel()
@@ -686,14 +789,17 @@ class Gateway:
                 if session.closed:
                     return
                 lane.resume_deadline = None
+                session.stop_path_probes()
                 for data_index, existing in session.lanes.items():
                     if data_index != 0:
                         existing.replaceable = True
+            elif index:
+                session.probe_path(lane)
 
             async def consume():
                 while True:
                     body = await transport.read()
-                    if session.closed or session.lanes.get(index) is not lane:
+                    if session.closed or session.expiring or session.lanes.get(index) is not lane:
                         return
                     if body[0] == 1 and index == 0:
                         try:
@@ -703,15 +809,24 @@ class Gateway:
                             if (msg.get("type") == "PONG" and msg.get("purpose") == "control_resume_v1"
                                     and lane.challenge is not None and msg.get("nonce") == lane.challenge):
                                 lane.answered.set()
-                            await session.handle(msg)
+                            if session.call_control and msg.get("type") == "BYE" and "call_token" in msg:
+                                await session.scoped_bye(lane, msg)
+                            else:
+                                await session.handle(msg)
                         except (ValueError, TypeError, KeyError, asyncio.TimeoutError, OSError) as exc:
                             session.control("ERROR", reason=str(exc))
                     elif body[0] == 1:
                         msg = json.loads(body[1:])
-                        if not isinstance(msg, dict) or msg.get("type") not in ("PING", "PONG"):
+                        if not isinstance(msg, dict):
                             raise ValueError("unexpected frame on lane")
-                        if msg["type"] == "PING":
+                        if msg.get("type") == "PING":
                             lane.put(message(dict(type="PONG", **{k: v for k, v in msg.items() if k != "type"})))
+                        elif msg.get("type") == "PONG":
+                            session.confirm_path(lane, msg)
+                        elif session.call_control and msg.get("type") == "BYE":
+                            await session.scoped_bye(lane, msg)
+                        else:
+                            raise ValueError("unexpected frame on lane")
                     elif body[0] == 2 and len(body) == AUDIO.size + 160:
                         _, stripe, seq, stamp, codec = AUDIO.unpack_from(body)
                         if stripe != index or codec not in (0, 1):

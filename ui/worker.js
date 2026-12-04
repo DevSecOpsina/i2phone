@@ -173,10 +173,11 @@ function startPlayout(state, emit) {
 }
 
 function endLiveCall(state, emit, reason) {
+  const callId = state.callId;
   stopLiveMedia(state);
   state.callActive = false;
   state.callId = '';
-  emit('call-ended', { reason });
+  emit('call-ended', { reason, callId });
   broadcast(state, emit, 'telemetry');
 }
 
@@ -228,7 +229,7 @@ function connectionFailed(state, emit, reason, message = {}) {
   const requiresLive = state.trial || state.publicBootstrap || state.card?.bootstrapMode === 'public';
   const mode = expired ? 'expired' : requiresLive ? 'offline' : 'loopback';
   stopLiveMedia(state);
-  const hadCall = state.callActive;
+  const callId = state.callActive ? state.callId : '';
   state.live = null;
   if (expired) disconnectLive(state);
   state.transport = mode;
@@ -238,7 +239,7 @@ function connectionFailed(state, emit, reason, message = {}) {
   for (const stats of state.laneStats) Object.assign(stats, { frames: 0, bytes: 0, jitterFill: 0, state: 'idle' });
   const label = { loopback: TRANSPORT_LOOPBACK, offline: 'I2P disconnected', expired: 'Trial finished' }[mode];
   emit('transport', { mode, label, reason });
-  if (hadCall) emit('call-ended', { reason });
+  if (callId) emit('call-ended', { reason, callId });
   if (state.loopback) connectLoopback(state, emit, message);
   broadcast(state, emit, 'telemetry');
 }
@@ -425,7 +426,7 @@ export async function connectLive(state, emit, message = {}, retryGatewayViaTor 
       onLaneRestored: () => current() && broadcast(state, emit, 'telemetry'),
       onClosed: (reason) => {
         if (!current()) return;
-        const messageReason = `gateway connection lost: ${reason}`;
+        const messageReason = reason === 'Hangup confirmation timed out.' ? reason : `gateway connection lost: ${reason}`;
         connectionFailed(state, emit, messageReason);
         scheduleReconnect(state, emit, messageReason);
       },
@@ -520,6 +521,7 @@ function processLiveMessage(state, message, emit) {
     switch (message.type) {
       case 'invite': {
         const invite = message.payload;
+        if (state.callActive) throw new Error('A call is already in progress.');
         // The call exists before the INVITE leaves, so a fast RINGING or
         // ERROR from the gateway is matched to it.
         state.callActive = true;
@@ -545,10 +547,11 @@ function processLiveMessage(state, message, emit) {
         live.dtmf(message.callId || state.callId, String(message.digit));
         return true;
       case 'bye':
-        if (state.callActive) {
-          live.bye(message.callId || state.callId);
-          endLiveCall(state, emit, 'hangup');
-        }
+        if (message.callId && state.callActive && message.callId !== state.callId) return true;
+        if (!state.callActive) {
+          emit('call-ended', { reason: 'hangup', callId: message.callId });
+        } else if (live.bye(state.callId)) stopLiveMedia(state);
+        else endLiveCall(state, emit, 'hangup');
         return true;
       case 'audio': {
         // The microphone opens with the answer, never during early media.
@@ -570,6 +573,11 @@ function sendControl(state, emit, message) {
   const frame = buildControlFrame(message);
   emit('control-frame', { frame, message });
   return message;
+}
+
+function optionalRouteCounts(yggField, torField, ygg, tor) {
+  if (![ygg, tor].every(n => Number.isSafeInteger(n) && n >= 0)) return {};
+  return { [yggField]: ygg, [torField]: tor };
 }
 
 export function processMessage(state, message, emit) {
@@ -606,7 +614,15 @@ export function processMessage(state, message, emit) {
             const paths = Number(yggLinks > 0) + Number(torLinks > 0);
             const yggLeases = gauges.client_advertised_lease_ygg_count ?? 0;
             const torLeases = gauges.client_advertised_lease_tor_count ?? 0;
-            emit('peer-count', { transport, paths, count, i2pLinks: yggLinks + torLinks, yggLinks, torLinks, yggLeases, torLeases });
+            emit('peer-count', {
+              transport, paths, count, i2pLinks: yggLinks + torLinks, yggLinks, torLinks, yggLeases, torLeases,
+              ...optionalRouteCounts('yggOutbound', 'torOutbound',
+                gauges.client_usable_outbound_ygg_count, gauges.client_usable_outbound_tor_count),
+              ...optionalRouteCounts('yggOutboundNeighbors', 'torOutboundNeighbors',
+                gauges.client_usable_outbound_ygg_neighbor_count, gauges.client_usable_outbound_tor_neighbor_count),
+              ...optionalRouteCounts('yggLeaseNeighbors', 'torLeaseNeighbors',
+                gauges.client_advertised_lease_ygg_neighbor_count, gauges.client_advertised_lease_tor_neighbor_count),
+            });
           } else emit('peer-count', { count, i2pLinks });
           const now = performance.now();
           if (count === 0 && (lostPeers || message.retryIfOffline === true) && running

@@ -94,6 +94,7 @@ export const state = {
   activeTarget: '',
   laneElements: [],
   callId: '',
+  endingCallId: '',
   callStartedAt: 0,
   callTimer: null,
   // Early media plays before ANSWER; DTMF and the microphone wait for ANSWER.
@@ -283,7 +284,7 @@ export function renderTelemetry(telemetry) {
 let hadActiveCall = false;
 let restoreCallerAfterCall = false;
 export function syncCallControls() {
-  const unavailable = ['connecting', 'offline', 'expired'].includes(ui.transportMode?.dataset.mode);
+  const unavailable = Boolean(state.endingCallId) || ['connecting', 'offline', 'expired'].includes(ui.transportMode?.dataset.mode);
   const inCall = Boolean(state.callId);
   // Make room for call controls; the user may reopen Caller ID at any time.
   if (inCall && !hadActiveCall && globalThis.matchMedia?.('(max-width: 640px) and (max-height: 880px)').matches) {

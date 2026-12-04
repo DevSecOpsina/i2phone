@@ -54,6 +54,7 @@ const publicErrors = new Set([
   'Microphone processor failed', 'Microphone processor did not start',
   'Audio output did not start. Check the audio device and try again.',
   'DTMF tones are available after the call is answered',
+  'Hangup confirmation timed out.',
   'Select a single contact file under 1 MB.', 'Select one card file under 512 KiB.',
   'Paste a card file or its text, or use Choose file.',
   'Enter an international number starting with +.', 'Enter a message of up to 160 characters.',
@@ -372,8 +373,10 @@ function startWorker(card) {
           setCompactStatus('Connecting');
           setStatusDetail('');
         } else if (message.mode === 'live') {
-          if (!state.callId) setCompactStatus('Ready');
-          setStatusDetail('');
+          if (!state.callId && !state.endingCallId) {
+            setCompactStatus('Ready');
+            setStatusDetail('');
+          }
         } else if (message.mode === 'expired') {
           setCompactStatus('Trial finished', 'error');
           setStatusDetail('All three trial calls have been used.', 'error');
@@ -381,6 +384,7 @@ function startWorker(card) {
           if (!state.callId) setCompactStatus(message.reconnecting ? 'Reconnecting...' : 'Offline', 'error');
           setStatusDetail(
             message.reason === 'Offline preview card' ? 'Demo card. Choose Change card and open a live phone card.'
+              : message.reason === 'Hangup confirmation timed out.' ? message.reason
               : message.reason === missingPublicBootstrap ? startupNotice(publicBootstrap, typeof globalThis.TCPSocket === 'function')
               : isStartupReason(message.reason) ? message.reason
               : message.reconnecting ? 'Reconnecting to I2P.' : 'I2P connection unavailable.',
@@ -394,11 +398,14 @@ function startWorker(card) {
             ui.smsSend.disabled = !message.freeSms;
             if (!message.freeSms) ui.smsStatus.textContent = 'This gateway does not offer free SMS.';
           }
-          setCompactStatus('Ready');
-          setStatusDetail('');
+          if (!state.callId && !state.endingCallId) {
+            setCompactStatus('Ready');
+            setStatusDetail('');
+          }
         }
         break;
       case 'invite-sent':
+        if (state.endingCallId) break;
         setCompactStatus('Connecting...');
         setStatusDetail(`Calling ${ui.targetNumber.value.trim()}.`);
         syncCallStrip();
@@ -409,6 +416,7 @@ function startWorker(card) {
         }
         break;
       case 'call-progress': {
+        if (state.endingCallId) break;
         const view = callProgressView(message);
         state.earlyMedia = view.earlyMedia;
         state.answered = view.answered;
@@ -432,6 +440,7 @@ function startWorker(card) {
         break;
       }
       case 'call-ended':
+        if (message.callId && message.callId !== (state.endingCallId || state.callId)) break;
         resetCallControls();
         setStatusDetail(publicErrorText(message.reason, 'Call ended.'));
         break;
@@ -462,6 +471,7 @@ function renderTransport(message) {
 }
 
 function resetCallControls() {
+  state.endingCallId = '';
   stopRingback();
   stopAudio();
   clearCallTimer();
@@ -693,13 +703,22 @@ async function restoreStoredSession() {
 
 function hangUp() {
   outgoingVoice.cancel();
-  if (state.callId) state.worker?.postMessage({ type: 'bye', callId: state.callId });
+  if (state.endingCallId) return;
+  const callId = state.callId;
+  if (callId) state.worker?.postMessage({ type: 'bye', callId });
   resetCallControls();
+  if (callId && state.worker && ui.transportMode?.dataset.mode === 'live') {
+    state.endingCallId = callId;
+    setCompactStatus('Ending call…');
+    setStatusDetail('Waiting for the gateway.');
+    syncCallControls();
+    return;
+  }
   setStatusDetail('Call ended.');
 }
 
 async function placeCall() {
-  if (state.callId) return;
+  if (state.callId || state.endingCallId) return;
   if (['expired', 'offline'].includes(ui.transportMode?.dataset.mode)) return;
   if (ui.transportMode?.dataset.mode === 'connecting') {
     setStatusDetail('Still connecting to the phone network. Please wait until Ready.');
@@ -721,7 +740,7 @@ async function placeCall() {
       lanes: LANE_COUNT,
     });
     const choice = await outgoingVoice.choose();
-    if (!choice || state.sessionGen !== sessionGen || state.callId ||
+    if (!choice || state.sessionGen !== sessionGen || state.callId || state.endingCallId ||
         ['expired', 'offline', 'connecting'].includes(ui.transportMode?.dataset.mode)) return;
     callId = invite.call_id;
     state.callId = invite.call_id;
@@ -1058,6 +1077,7 @@ function wireEvents() {
     hangUp();
     stopPhoneWorker(state.worker);
     state.worker = null;
+    resetCallControls();
     Object.assign(state, { card: null, profileName: '', originCardEpoch: null, earlyMedia: false, answered: false, recordingRequested: false });
     renderRecentCalls();
     ui.console.hidden = true;

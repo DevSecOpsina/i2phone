@@ -1,0 +1,886 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -131,10 +131,10 @@
+         let route = if ipv6 { DirectRoute::Ygg } else { DirectRoute::Raw };
+         crate::socket::hybrid_mode() && route.ready() && active_count(route) < 2
+     }
+-    fn both_carriers_connected() -> bool {
++    fn carrier_connected(ipv6: bool) -> bool {
+         use crate::socket::{active_count, DirectRoute};
+-        crate::socket::hybrid_mode() && [DirectRoute::Raw, DirectRoute::Ygg]
+-            .iter().all(|route| route.ready() && active_count(*route) > 0)
++        let route = if ipv6 { DirectRoute::Ygg } else { DirectRoute::Raw };
++        crate::socket::hybrid_mode() && route.ready() && active_count(route) > 0
+     }
+     fn reserve_carrier_slot() -> bool {
+         use crate::socket::DirectRoute;
+@@ -146,15 +146,18 @@
+     fn inbound_carrier(id: emissary_core::primitives::TunnelId) -> Option<(bool, bool)> {
+         crate::socket::inbound_carrier(id)
+     }
+-    fn advertised_inbound(ygg: usize, tor: usize) { crate::metrics::advertised_inbound(ygg, tor); }
++    fn advertised_inbound(ygg: usize, tor: usize, neighbors: [usize; 2]) { crate::metrics::advertised_inbound(ygg, tor, neighbors); }
+     fn track_client_outbound(id: emissary_core::primitives::TunnelId, hop: Option<&emissary_core::primitives::RouterId>) {
+         crate::socket::track_outbound(id, hop);
+     }
+     fn outbound_available(id: emissary_core::primitives::TunnelId) -> bool {
+         crate::socket::outbound_available(id)
+     }
++    fn carrier_host(id: &emissary_core::primitives::RouterId) -> Option<std::net::IpAddr> {
++        crate::socket::carrier_host(id)
++    }
+     fn active_carrier_ipv6(id: &emissary_core::primitives::RouterId) -> Option<bool> {
+-        crate::socket::active_carrier(id).map(|route| route == crate::socket::DirectRoute::Ygg)
++        crate::socket::active_carrier(id).filter(|route| route.ready()).map(|route| route == crate::socket::DirectRoute::Ygg)
+     }
+     fn carrier_peer_priority(router: &emissary_core::primitives::RouterInfo, prefer_ipv6: bool) -> u8 {
+         crate::socket::carrier_priority(router, prefer_ipv6)
+@@ -163,7 +166,7 @@
+         use crate::socket::DirectRoute;
+         if !crate::socket::hybrid_mode() { return None; }
+         let route = DirectRoute::for_hybrid(address)?;
+-        crate::socket::record_carrier(id, route, opened);
++        crate::socket::record_carrier(id, route, address.ip(), opened);
+         Some(match route {
+             DirectRoute::Raw => "ntcp2_tor_connection_count",
+             DirectRoute::Ygg => "ntcp2_ygg_connection_count",
+--- a/src/metrics.rs
++++ b/src/metrics.rs
+@@ -39,13 +39,23 @@
+ }
+ 
+ pub fn metrics_snapshot() -> MetricsSnapshot {
+-    CURRENT.with(|current| current.borrow().lock().unwrap().clone())
++    let mut snapshot = CURRENT.with(|current| current.borrow().lock().unwrap().clone());
++    if crate::socket::hybrid_mode() {
++        let ([tor, ygg], [tor_peers, ygg_peers]) = crate::socket::usable_outbound();
++        snapshot.gauges.insert("client_usable_outbound_tor_neighbor_count", tor_peers);
++        snapshot.gauges.insert("client_usable_outbound_ygg_neighbor_count", ygg_peers);
++        snapshot.gauges.insert("client_usable_outbound_ygg_count", ygg);
++        snapshot.gauges.insert("client_usable_outbound_tor_count", tor);
++    }
++    snapshot
+ }
+ 
+-pub(crate) fn advertised_inbound(ygg: usize, tor: usize) {
++pub(crate) fn advertised_inbound(ygg: usize, tor: usize, neighbors: [usize; 2]) {
+     CURRENT.with(|current| {
+         let state = current.borrow();
+         let mut snapshot = state.lock().unwrap();
++        snapshot.gauges.insert("client_advertised_lease_tor_neighbor_count", neighbors[0] as u64);
++        snapshot.gauges.insert("client_advertised_lease_ygg_neighbor_count", neighbors[1] as u64);
+         snapshot.gauges.insert("client_advertised_lease_ygg_count", ygg as u64);
+         snapshot.gauges.insert("client_advertised_lease_tor_count", tor as u64);
+     });
+--- a/src/router.rs
++++ b/src/router.rs
+@@ -327,6 +327,18 @@
+         assert!(!BrowserRuntime::outbound_available(tunnel));
+         js_sys::Reflect::delete_property(&global, &"i2phoneHybridTorReady".into()).unwrap();
+         assert!(BrowserRuntime::outbound_available(tunnel));
++        assert_eq!(crate::metrics::metrics_snapshot().gauge("client_usable_outbound_tor_count"), 1);
++        let second = emissary_core::primitives::TunnelId::from(5);
++        BrowserRuntime::track_client_outbound(second, Some(&id));
++        assert_eq!(crate::metrics::metrics_snapshot().gauge("client_usable_outbound_tor_count"), 2);
++        assert_eq!(crate::metrics::metrics_snapshot().gauge("client_usable_outbound_tor_neighbor_count"), 1);
++        BrowserRuntime::track_client_outbound(second, None);
++        BrowserRuntime::ntcp2_carrier_gauge(&id, peer, false);
++        // The carrier itself is still up, but this tunnel lost its particular first hop.
++        assert!(!BrowserRuntime::outbound_available(tunnel));
++        assert_eq!(crate::metrics::metrics_snapshot().gauge("client_usable_outbound_tor_count"), 0);
++        BrowserRuntime::ntcp2_carrier_gauge(&id, peer, true);
++        assert!(BrowserRuntime::outbound_available(tunnel));
+         BrowserRuntime::track_client_outbound(tunnel, None);
+         BrowserRuntime::ntcp2_carrier_gauge(&id, peer, false);
+         assert_eq!(BrowserRuntime::carrier_peer_priority(&ri, true), 1);
+--- a/src/socket.rs
++++ b/src/socket.rs
+@@ -40,9 +40,9 @@
+     // Accepted sessions only. RouterInfos may advertise more than one family.
+     static INBOUND_CARRIERS: RefCell<std::collections::HashMap<emissary_core::primitives::TunnelId, (emissary_core::primitives::RouterId, DirectRoute)>> =
+         RefCell::new(std::collections::HashMap::new());
+-    static OUTBOUND_CARRIERS: RefCell<std::collections::HashMap<emissary_core::primitives::TunnelId, (emissary_core::primitives::RouterId, DirectRoute)>> =
++    static OUTBOUND_CARRIERS: RefCell<std::collections::HashMap<emissary_core::primitives::TunnelId, emissary_core::primitives::RouterId>> =
+         RefCell::new(std::collections::HashMap::new());
+-    static ACTIVE_CARRIERS: RefCell<std::collections::HashMap<emissary_core::primitives::RouterId, DirectRoute>> =
++    static ACTIVE_CARRIERS: RefCell<std::collections::HashMap<emissary_core::primitives::RouterId, (DirectRoute, std::net::IpAddr)>> =
+         RefCell::new(std::collections::HashMap::new());
+     static HYBRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+     static YGG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+@@ -98,31 +98,59 @@
+     if !hybrid_mode() { return; }
+     OUTBOUND_CARRIERS.with(|tunnels| {
+         let mut tunnels = tunnels.borrow_mut();
+-        if let Some((hop, route)) = hop.and_then(|hop| active_carrier(hop).map(|route| (hop, route))) {
+-            tunnels.insert(id, (hop.clone(), route));
++        if let Some(hop) = hop {
++            tunnels.insert(id, hop.clone());
+         } else {
+             tunnels.remove(&id);
+         }
+     });
+ }
+ 
++fn live_route(hop: &emissary_core::primitives::RouterId) -> Option<DirectRoute> {
++    active_carrier(hop).filter(|route| route.ready())
++}
++
+ pub(crate) fn outbound_available(id: emissary_core::primitives::TunnelId) -> bool {
+     !hybrid_mode() || OUTBOUND_CARRIERS.with(|tunnels| {
+-        tunnels.borrow().get(&id).is_none_or(|(hop, built)| active_carrier(hop).unwrap_or(*built).ready())
++        tunnels.borrow().get(&id).is_none_or(|hop| live_route(hop).is_some())
+     })
+ }
+ 
++pub(crate) fn usable_outbound() -> ([u64; 2], [u64; 2]) {
++    OUTBOUND_CARRIERS.with(|tunnels| ACTIVE_CARRIERS.with(|active| {
++        let active = active.borrow();
++        let mut counts = [0; 2];
++        let mut hosts = [std::collections::HashSet::new(), std::collections::HashSet::new()];
++        for hop in tunnels.borrow().values() {
++            if let Some((route, host)) = active.get(hop).filter(|(route, _)| route.ready()) {
++                let family = usize::from(*route == DirectRoute::Ygg);
++                counts[family] += 1;
++                hosts[family].insert(*host);
++            }
++        }
++        (counts, hosts.map(|family| family.len() as u64))
++    }))
++}
++
+ pub(crate) fn active_count(route: DirectRoute) -> usize {
+-    ACTIVE_CARRIERS.with(|peers| peers.borrow().values().filter(|carrier| **carrier == route).count())
++    ACTIVE_CARRIERS.with(|peers| peers.borrow().values().filter(|(carrier, _)| *carrier == route).count())
+ }
+ 
+ pub(crate) fn active_carrier(id: &emissary_core::primitives::RouterId) -> Option<DirectRoute> {
+-    ACTIVE_CARRIERS.with(|peers| peers.borrow().get(id).copied())
+-}
+-
+-pub(crate) fn record_carrier(id: &emissary_core::primitives::RouterId, route: DirectRoute, opened: bool) {
++    ACTIVE_CARRIERS.with(|peers| peers.borrow().get(id).map(|(route, _)| *route))
++}
++
++pub(crate) fn carrier_host(id: &emissary_core::primitives::RouterId) -> Option<std::net::IpAddr> {
+     ACTIVE_CARRIERS.with(|peers| {
+-        if opened { peers.borrow_mut().insert(id.clone(), route); }
++        let peers = peers.borrow();
++        let (route, host) = peers.get(id)?;
++        route.ready().then_some(*host)
++    })
++}
++
++pub(crate) fn record_carrier(id: &emissary_core::primitives::RouterId, route: DirectRoute, host: std::net::IpAddr, opened: bool) {
++    ACTIVE_CARRIERS.with(|peers| {
++        if opened { peers.borrow_mut().insert(id.clone(), (route, host)); }
+         else { peers.borrow_mut().remove(id); }
+     });
+ }
+--- a/upstream/emissary/emissary-core/src/destination/routing_path.rs
++++ b/upstream/emissary/emissary-core/src/destination/routing_path.rs
+@@ -979,9 +979,8 @@
+         // A local carrier loss says nothing about the remote inbound lease.
+         // Move only our outbound path while retaining the Streaming connection.
+         if self.routing_path.as_ref().is_some_and(|path| !R::outbound_available(path.outbound)) {
+-            if let Some(outbound) = self.select_outbound_tunnel() {
+-                if let Some(path) = self.routing_path.as_mut() { path.outbound = outbound; }
+-            }
++            let outbound = self.select_outbound_tunnel()?;
++            if let Some(path) = self.routing_path.as_mut() { path.outbound = outbound; }
+         }
+         match &self.routing_path {
+             Some(routing_path) => Some(routing_path.clone()),
+@@ -995,6 +994,11 @@
+     ///
+     /// Returns `None` if there are either no inbound or no outbound tunnels.
+     pub fn recreate_routing_path(&mut self) -> Option<RoutingPath> {
++        // A lost local link is enough to explain the timeout. Keep the remote
++        // lease while waiting for a usable local outbound to retransmit over.
++        if self.routing_path.as_ref().is_some_and(|path| !R::outbound_available(path.outbound)) {
++            return self.routing_path();
++        }
+         let Some(RoutingPath {
+             inbound, outbound, ..
+         }) = &self.routing_path
+@@ -1261,6 +1265,32 @@
+     use futures::StreamExt;
+ 
+     #[tokio::test(start_paused = true)]
++    async fn cached_outbound_waits_for_a_replacement_after_carrier_loss() {
++        let remote = DestinationId::from([5; 32]);
++        let old = TunnelId::from(41);
++        let mut manager = RoutingPathManager::<MockRuntime>::new(
++            DestinationId::from([1; 32]), vec![old],
++        );
++        manager.spread_streams_across_tunnels();
++        manager.register_leases(&remote, Ok(vec![Lease {
++            router_id: RouterId::from([9; 32]), tunnel_id: TunnelId::from(80),
++            expires: MockRuntime::time_since_epoch() + Duration::from_secs(480),
++        }]));
++        let mut handle = manager.handle(remote);
++        let original = handle.routing_path().unwrap();
++        crate::runtime::mock::OFFLINE_OUTBOUND.scope(old, async {
++            assert!(handle.routing_path().is_none(), "cached dead outbound must not carry data");
++            assert!(handle.recreate_routing_path().is_none());
++            let spare = TunnelId::from(42);
++            manager.register_outbound_tunnel_built(spare);
++            assert!((&mut handle).now_or_never().is_none());
++            let recovered = handle.recreate_routing_path().unwrap();
++            assert_eq!(recovered.outbound, spare);
++            assert_eq!(recovered.inbound, original.inbound);
++        }).await;
++    }
++
++    #[tokio::test(start_paused = true)]
+     async fn active_handle_moves_off_lost_local_carrier_with_unchanged_remote_lease() {
+         let remote = DestinationId::from([7; 32]);
+         let mut manager = RoutingPathManager::<MockRuntime>::new(
+--- a/upstream/emissary/emissary-core/src/runtime/mock.rs
++++ b/upstream/emissary/emissary-core/src/runtime/mock.rs
+@@ -370,12 +370,29 @@
+ }
+ 
+ tokio::task_local! {
++    pub(crate) static POOL_CARRIER_MASK: std::cell::Cell<u8>;
+     pub(crate) static OFFLINE_OUTBOUND: crate::primitives::TunnelId;
+     pub(crate) static INBOUND_CARRIER_MASK: std::cell::Cell<u8>;
+ }
+ 
+ impl Runtime for MockRuntime {
+-    fn diversify_one_hop() -> bool { INBOUND_CARRIER_MASK.try_with(|_| ()).is_ok() }
++    fn diversify_one_hop() -> bool {
++        INBOUND_CARRIER_MASK.try_with(|_| ()).is_ok() || POOL_CARRIER_MASK.try_with(|_| ()).is_ok()
++    }
++    fn carrier_connected(ipv6: bool) -> bool {
++        POOL_CARRIER_MASK.try_with(|mask| mask.get() & if ipv6 { 2 } else { 1 } != 0).unwrap_or(false)
++    }
++    fn carrier_host(id: &crate::primitives::RouterId) -> Option<core::net::IpAddr> {
++        Self::active_carrier_ipv6(id).map(|ygg| {
++            if ygg { core::net::IpAddr::from([0x0200u16, 0, 0, 0, 0, 0, 0, 1]) }
++            else if id == &crate::primitives::RouterId::from([5; 32]) { [10, 0, 0, 5].into() }
++            else { [10, 0, 0, 4].into() }
++        })
++    }
++    fn active_carrier_ipv6(id: &crate::primitives::RouterId) -> Option<bool> {
++        let ipv6 = id == &crate::primitives::RouterId::from([6; 32]);
++        Self::carrier_connected(ipv6).then_some(ipv6)
++    }
+     fn inbound_carrier(id: crate::primitives::TunnelId) -> Option<(bool, bool)> {
+         let ygg = u32::from(id) == 7;
+         INBOUND_CARRIER_MASK.try_with(|mask| (ygg, mask.get() & if ygg { 2 } else { 1 } != 0)).ok()
+--- a/upstream/emissary/emissary-core/src/runtime/mod.rs
++++ b/upstream/emissary/emissary-core/src/runtime/mod.rs
+@@ -180,13 +180,14 @@
+     fn diversify_one_hop() -> bool { false }
+     fn reserve_carrier_slot() -> bool { false }
+     fn warm_carrier(_ipv6: bool) -> bool { false }
+-    fn both_carriers_connected() -> bool { false }
++    fn carrier_connected(_ipv6: bool) -> bool { false }
+     fn track_client_inbound(_id: crate::primitives::TunnelId, _hop: Option<&crate::primitives::RouterId>) {}
+     /// Family and observed reachability of a local one-hop inbound tunnel.
+     fn inbound_carrier(_id: crate::primitives::TunnelId) -> Option<(bool, bool)> { None }
+-    fn advertised_inbound(_ygg: usize, _tor: usize) {}
++    fn advertised_inbound(_ygg: usize, _tor: usize, _neighbors: [usize; 2]) {}
+     fn track_client_outbound(_id: crate::primitives::TunnelId, _hop: Option<&crate::primitives::RouterId>) {}
+     fn outbound_available(_id: crate::primitives::TunnelId) -> bool { true }
++    fn carrier_host(_id: &crate::primitives::RouterId) -> Option<core::net::IpAddr> { None }
+     fn active_carrier_ipv6(_id: &crate::primitives::RouterId) -> Option<bool> { None }
+     /// 2: authenticated live link; 1: an eligible signed address; 0: unsuitable.
+     fn carrier_peer_priority(_router: &crate::primitives::RouterInfo, _prefer_ipv6: bool) -> u8 { 0 }
+--- a/upstream/emissary/emissary-core/src/sam/session.rs
++++ b/upstream/emissary/emissary-core/src/sam/session.rs
+@@ -43,7 +43,7 @@
+ 
+ use bytes::{BufMut, Bytes, BytesMut};
+ use futures::StreamExt;
+-use hashbrown::HashMap;
++use hashbrown::{HashMap, HashSet};
+ use thingbuf::mpsc::{Receiver, Sender};
+ 
+ use alloc::{
+@@ -79,31 +79,48 @@
+ // so a temporary lack of carrier information cannot create an empty LeaseSet.
+ fn local_leases<R: Runtime>(leases: Vec<Lease>) -> Vec<Lease> {
+     if !R::diversify_one_hop() { return advertised_leases(leases); }
+-    let selected = select_carrier_leases(leases, |lease| R::inbound_carrier(lease.tunnel_id));
++    let selected = select_carrier_leases(leases, |lease| R::inbound_carrier(lease.tunnel_id), |lease| R::carrier_host(&lease.router_id));
+     let (mut ygg, mut tor) = (0, 0);
++    let mut hosts = [HashSet::new(), HashSet::new()];
+     for lease in &selected {
++        if let Some(host) = R::carrier_host(&lease.router_id) {
++            hosts[usize::from(host.is_ipv6())].insert(host);
++        }
+         match R::inbound_carrier(lease.tunnel_id) {
+             Some((true, true)) => ygg += 1,
+             Some((false, true)) => tor += 1,
+             _ => {}
+         }
+     }
+-    R::advertised_inbound(ygg, tor);
++    R::advertised_inbound(ygg, tor, hosts.map(|peers| peers.len()));
+     selected
+ }
+ 
+-fn select_carrier_leases(mut leases: Vec<Lease>, carrier: impl Fn(&Lease) -> Option<(bool, bool)>) -> Vec<Lease> {
++fn select_carrier_leases(mut leases: Vec<Lease>, carrier: impl Fn(&Lease) -> Option<(bool, bool)>,
++    host: impl Fn(&Lease) -> Option<core::net::IpAddr>) -> Vec<Lease> {
+     if !leases.iter().any(|lease| matches!(carrier(lease), Some((_, true)))) {
+         return advertised_leases(leases);
+     }
+     leases.retain(|lease| matches!(carrier(lease), Some((_, true))));
+     leases.sort_unstable_by_key(|lease| (core::cmp::Reverse(lease.expires), u32::from(lease.tunnel_id)));
+     if leases.len() > 16 {
+-        let first = carrier(&leases[0]);
+-        if let Some(other) = leases.iter().position(|lease| carrier(lease) != first) {
+-            if other >= 16 { leases.swap(15, other); }
+-        }
+-        leases.truncate(16);
++        // Protect the freshest lease on up to two independent live hosts per
++        // family before filling the remaining slots in expiration order.
++        let mut hosts = [HashSet::new(), HashSet::new()];
++        let mut reserved = HashSet::new();
++        for lease in &leases {
++            if let (Some((ipv6, true)), Some(host)) = (carrier(lease), host(lease)) {
++                let family = &mut hosts[usize::from(ipv6)];
++                if family.len() < 2 && family.insert(host) { reserved.insert(lease.tunnel_id); }
++            }
++        }
++        let mut free = 16 - reserved.len();
++        leases.retain(|lease| {
++            if reserved.contains(&lease.tunnel_id) { return true; }
++            if free == 0 { return false; }
++            free -= 1;
++            true
++        });
+     }
+     leases
+ }
+@@ -1485,16 +1502,37 @@
+             expires: Duration::from_secs(600 + i as u64),
+         }).collect::<Vec<_>>();
+         // The only Tor lease is also the oldest and would ordinarily be dropped.
+-        let both = super::select_carrier_leases(leases.clone(), |lease| Some((u32::from(lease.tunnel_id) > 0, true)));
++        let host = |lease: &Lease| Some(core::net::IpAddr::from([10, 0, 0, u32::from(lease.tunnel_id) as u8]));
++        let both = super::select_carrier_leases(leases.clone(), |lease| Some((u32::from(lease.tunnel_id) > 0, true)), host);
+         assert_eq!(both.len(), 16);
+         assert!(both.iter().any(|lease| u32::from(lease.tunnel_id) == 0));
+         let tor = super::select_carrier_leases(leases.clone(), |lease| {
+             let ygg = u32::from(lease.tunnel_id) > 0;
+             Some((ygg, !ygg))
+-        });
++        }, host);
+         assert_eq!(tor.len(), 1);
+         assert_eq!(tor[0].tunnel_id, TunnelId::from(0));
+-        assert_eq!(super::select_carrier_leases(leases, |_| None).len(), 16);
++        assert_eq!(super::select_carrier_leases(leases, |_| None, host).len(), 16);
++    }
++
++    #[test]
++    fn full_lease_set_preserves_a_second_independent_host_in_each_direction_back() {
++        use crate::primitives::{RouterId, TunnelId};
++        let leases = (0u32..20).map(|id| Lease {
++            tunnel_id: TunnelId::from(id), router_id: RouterId::from([id as u8; 32]),
++            expires: Duration::from_secs(600 + id as u64),
++        }).collect::<Vec<_>>();
++        let family = |lease: &Lease| Some((u32::from(lease.tunnel_id) >= 3, true));
++        let host = |lease: &Lease| {
++            let id = u32::from(lease.tunnel_id);
++            // Leases 1 and 2 use the same local host, so 0 is needed too.
++            Some(core::net::IpAddr::from([10, 0, 0, if id == 1 { 2 } else { id as u8 }]))
++        };
++        let selected = super::select_carrier_leases(leases, family, host);
++        assert_eq!(selected.len(), 16);
++        let tor_hosts: HashSet<_> = selected.iter().filter(|lease| family(lease) == Some((false, true)))
++            .filter_map(host).collect();
++        assert_eq!(tor_hosts.len(), 2);
+     }
+ 
+     #[test]
+--- a/upstream/emissary/emissary-core/src/tunnel/hop/outbound.rs
++++ b/upstream/emissary/emissary-core/src/tunnel/hop/outbound.rs
+@@ -65,6 +65,10 @@
+ }
+ 
+ impl<R: Runtime> OutboundTunnel<R> {
++    pub(crate) fn available_for_delivery(&self) -> bool {
++        !R::diversify_one_hop() || self.hops.len() != 1 || R::active_carrier_ipv6(&self.hops[0].router).is_some()
++    }
++
+     /// Send `message` to `router`
+     pub fn send_to_router(
+         &self,
+--- a/upstream/emissary/emissary-core/src/tunnel/pool/mod.rs
++++ b/upstream/emissary/emissary-core/src/tunnel/pool/mod.rs
+@@ -101,6 +101,17 @@
+ ///
+ /// How often tunnels of the pool are tested.
+ const TUNNEL_TEST_INTERVAL: Duration = Duration::from_secs(15);
++
++// Resolve an explicit route again when the queued message is dequeued. Local
++// carrier state can change between streaming selecting a path and pool delivery.
++fn delivery_tunnel<T>(
++    tunnels: &HashMap<TunnelId, T>, preferred: Option<TunnelId>, available: impl Fn(&T) -> bool,
++) -> Option<(TunnelId, &T)> {
++    if let Some((id, tunnel)) = preferred.and_then(|id| tunnels.get_key_value(&id)) {
++        if available(tunnel) { return Some((*id, tunnel)); }
++    }
++    tunnels.iter().find(|(_, tunnel)| available(tunnel)).map(|(id, tunnel)| (*id, tunnel))
++}
+ 
+ /// Tunnel pool configuration.
+ #[derive(Debug, Clone)]
+@@ -342,7 +353,7 @@
+     /// Each active tunnel gets tested once every 10 seconds by selecting a pair of random tunnels
+     /// and sending a test message to the outbound tunnel and receiving the message back via the
+     /// paired inbound tunnels.
+-    fn maintain_pool(&mut self) {
++    fn maintain_pool(&mut self, scheduled: bool) {
+         tracing::trace!(
+             target: LOG_TARGET,
+             name = %self.config.name,
+@@ -354,28 +365,26 @@
+         );
+ 
+         let regular = self.calculate_outbound_build_count();
+-        // If a second carrier appears after all slots have filled, make one
+-        // replacement before allowing the old, still healthy tunnels to expire.
+-        let replacement = (regular == 0 && self.config.num_outbound_hops == 1
+-            && self.outbound.len() == self.config.num_outbound && self.pending_outbound.len() == 0
+-            && R::both_carriers_connected()).then(|| self.selector.missing_carrier(false)).flatten();
+-        for _ in 0..regular + usize::from(replacement.is_some()) {
++        // An absent carrier can join or become the only usable carrier. Allow one
++        // repair per scheduled tick and at most two extra tunnels during overlap.
++        let extra_allowed = scheduled && regular == 0 && self.pending_outbound.len() == 0
++            && self.outbound.len() <= self.config.num_outbound + 1;
++        let mut reserve = (self.config.num_outbound_hops == 1 && R::diversify_one_hop()
++            && (extra_allowed || regular > 0 && self.outbound.len() + 1 >= self.config.num_outbound))
++            .then(|| self.selector.repair_carrier_hop(false)).flatten();
++        let attempts = regular + usize::from(extra_allowed && reserve.is_some());
++        for _ in 0..attempts {
+             // attempt to select hops for the outbound tunnel
+             //
+             // if there aren't enough available hops, the tunnel build is skipped
+             let count = self.config.num_outbound_hops;
+-            let preferred = if count == 1 && R::diversify_one_hop() {
+-                // Aim the last available slot at the missing carrier when
+-                // the other warmed up and filled this pool first.
+-                let missing = (self.outbound.len() + 1 >= self.config.num_outbound)
+-                    .then(|| self.selector.missing_carrier(false)).flatten();
+-                let ipv6 = replacement.or(missing).unwrap_or(self.next_ipv6_outbound);
++            let preferred = reserve.take().or_else(|| {
++                if count != 1 || !R::diversify_one_hop() { return None; }
++                let ipv6 = self.next_ipv6_outbound;
+                 self.next_ipv6_outbound = !ipv6;
+                 self.selector.select_carrier_hop(ipv6)
+-            } else { None };
+-            let Some(hops) = preferred.or_else(|| {
+-                if replacement.is_some() { None } else { self.selector.select_hops(count) }
+-            }) else {
++            });
++            let Some(hops) = preferred.or_else(|| self.selector.select_hops(count)) else {
+                 tracing::warn!(
+                     target: LOG_TARGET,
+                     name = %self.config.name,
+@@ -599,12 +608,15 @@
+ 
+         // build one or more inbound tunnels
+         let regular = self.calculate_inbound_build_count();
+-        // If a second carrier appears after all slots have filled, make one
+-        // replacement before allowing the old, still healthy tunnels to expire.
+-        let replacement = (regular == 0 && self.config.num_inbound_hops == 1
+-            && self.inbound.len() == self.config.num_inbound && self.pending_inbound.len() == 0
+-            && R::both_carriers_connected()).then(|| self.selector.missing_carrier(true)).flatten();
+-        for _ in 0..regular + usize::from(replacement.is_some()) {
++        // An absent carrier can join or become the only usable carrier. Allow one
++        // repair per scheduled tick and at most two extra tunnels during overlap.
++        let extra_allowed = scheduled && regular == 0 && self.pending_inbound.len() == 0
++            && self.inbound.len() <= self.config.num_inbound + 1;
++        let mut reserve = (self.config.num_inbound_hops == 1 && R::diversify_one_hop()
++            && (extra_allowed || regular > 0 && self.inbound.len() + 1 >= self.config.num_inbound))
++            .then(|| self.selector.repair_carrier_hop(true)).flatten();
++        let attempts = regular + usize::from(extra_allowed && reserve.is_some());
++        for _ in 0..attempts {
+             // tunnel that's used to deliver the tunnel build request message
+             //
+             // if it's `None`, a fake 0-hop outbound tunnel is used
+@@ -612,18 +624,13 @@
+ 
+             // select hops for the tunnel
+             let count = self.config.num_inbound_hops;
+-            let preferred = if count == 1 && R::diversify_one_hop() {
+-                // Aim the last available slot at the missing carrier when
+-                // the other warmed up and filled this pool first.
+-                let missing = (self.inbound.len() + 1 >= self.config.num_inbound)
+-                    .then(|| self.selector.missing_carrier(true)).flatten();
+-                let ipv6 = replacement.or(missing).unwrap_or(self.next_ipv6_inbound);
++            let preferred = reserve.take().or_else(|| {
++                if count != 1 || !R::diversify_one_hop() { return None; }
++                let ipv6 = self.next_ipv6_inbound;
+                 self.next_ipv6_inbound = !ipv6;
+                 self.selector.select_carrier_hop(ipv6)
+-            } else { None };
+-            let Some(hops) = preferred.or_else(|| {
+-                if replacement.is_some() { None } else { self.selector.select_hops(count) }
+-            }) else {
++            });
++            let Some(hops) = preferred.or_else(|| self.selector.select_hops(count)) else {
+                 tracing::warn!(
+                     target: LOG_TARGET,
+                     name = %self.config.name,
+@@ -1155,8 +1162,9 @@
+                         tunnel_id,
+                         message,
+                     } => {
+-                        // TODO: needs to be fairer
+-                        let Some((outbound_gateway, tunnel)) = self.outbound.iter().next() else {
++                        let Some((outbound_gateway, tunnel)) =
++                            delivery_tunnel(&self.outbound, None, OutboundTunnel::available_for_delivery)
++                        else {
+                             tracing::warn!(
+                                 target: LOG_TARGET,
+                                 name = %self.config.name,
+@@ -1198,42 +1206,11 @@
+                         outbound_tunnel,
+                         message,
+                     } => {
+-                        let (outbound_gateway, tunnel) = match outbound_tunnel {
+-                            None => match self.outbound.iter().next() {
+-                                Some((obgw_tunnel_id, tunnel)) => (*obgw_tunnel_id, tunnel),
+-                                None => {
+-                                    tracing::warn!(
+-                                        target: LOG_TARGET,
+-                                        name = %self.config.name,
+-                                        "failed to send tunnel message, no outbound tunnel available",
+-                                    );
+-                                    continue;
+-                                }
+-                            },
+-                            Some(obgw_tunnel_id) => match self.outbound.get(&obgw_tunnel_id) {
+-                                Some(tunnel) => (obgw_tunnel_id, tunnel),
+-                                None => {
+-                                    tracing::warn!(
+-                                        target: LOG_TARGET,
+-                                        ?obgw_tunnel_id,
+-                                        "outbound tunnel specified by routing path doesn't exist",
+-                                    );
+-                                    debug_assert!(false);
+-
+-                                    let Some((outbound_gateway, tunnel)) =
+-                                        self.outbound.iter().next()
+-                                    else {
+-                                        tracing::warn!(
+-                                            target: LOG_TARGET,
+-                                            name = %self.config.name,
+-                                            "failed to send tunnel message, no outbound tunnel available",
+-                                        );
+-                                        continue;
+-                                    };
+-
+-                                    (*outbound_gateway, tunnel)
+-                                }
+-                            },
++                        let Some((outbound_gateway, tunnel)) =
++                            delivery_tunnel(&self.outbound, outbound_tunnel, OutboundTunnel::available_for_delivery)
++                        else {
++                            tracing::debug!(target: LOG_TARGET, name = %self.config.name, "no available outbound tunnel");
++                            continue;
+                         };
+ 
+                         let (router_id, messages) = tunnel.send_to_router(router_id, message);
+@@ -1263,42 +1240,11 @@
+                         outbound_tunnel,
+                         message,
+                     } => {
+-                        let (outbound_gateway, tunnel) = match outbound_tunnel {
+-                            None => match self.outbound.iter().next() {
+-                                Some((obgw_tunnel_id, tunnel)) => (*obgw_tunnel_id, tunnel),
+-                                None => {
+-                                    tracing::warn!(
+-                                        target: LOG_TARGET,
+-                                        name = %self.config.name,
+-                                        "failed to send tunnel message, no outbound tunnel available",
+-                                    );
+-                                    continue;
+-                                }
+-                            },
+-                            Some(obgw_tunnel_id) => match self.outbound.get(&obgw_tunnel_id) {
+-                                Some(tunnel) => (obgw_tunnel_id, tunnel),
+-                                None => {
+-                                    tracing::warn!(
+-                                        target: LOG_TARGET,
+-                                        ?obgw_tunnel_id,
+-                                        "outbound tunnel specified by routing path doesn't exist",
+-                                    );
+-                                    debug_assert!(false);
+-
+-                                    let Some((outbound_gateway, tunnel)) =
+-                                        self.outbound.iter().next()
+-                                    else {
+-                                        tracing::warn!(
+-                                            target: LOG_TARGET,
+-                                            name = %self.config.name,
+-                                            "failed to send tunnel message, no outbound tunnel available",
+-                                        );
+-                                        continue;
+-                                    };
+-
+-                                    (*outbound_gateway, tunnel)
+-                                }
+-                            },
++                        let Some((outbound_gateway, tunnel)) =
++                            delivery_tunnel(&self.outbound, outbound_tunnel, OutboundTunnel::available_for_delivery)
++                        else {
++                            tracing::debug!(target: LOG_TARGET, name = %self.config.name, "no available outbound tunnel");
++                            continue;
+                         };
+ 
+                         tracing::trace!(
+@@ -1513,9 +1459,9 @@
+                     let _ = self.maintenance_timer.poll_unpin(cx);
+                 }
+ 
+-                self.maintain_pool();
++                self.maintain_pool(true);
+             }
+-            Poll::Pending if num_failed_builds > 0 => self.maintain_pool(),
++            Poll::Pending if num_failed_builds > 0 => self.maintain_pool(false),
+             _ => {}
+         }
+ 
+@@ -1544,6 +1490,19 @@
+         },
+     };
+     use thingbuf::mpsc::{channel, with_recycle};
++
++    #[test]
++    fn queued_delivery_uses_an_available_tunnel_at_dispatch() {
++        let ygg = TunnelId::from(11);
++        let tor = TunnelId::from(12);
++        let tunnels = [(ygg, false), (tor, true)].into_iter().collect();
++        // Both a previously pinned route and an unpinned garlic message survive.
++        for preferred in [None, Some(ygg), Some(tor)] {
++            assert_eq!(delivery_tunnel(&tunnels, preferred, |live| *live).unwrap().0, tor);
++        }
++        assert!(delivery_tunnel(&tunnels, Some(ygg), |_| false).is_none());
++        assert_eq!(delivery_tunnel(&tunnels, Some(ygg), |_| true).unwrap().0, ygg);
++    }
+ 
+     #[tokio::test(start_paused = true)]
+     async fn build_outbound_exploratory_tunnel() {
+--- a/upstream/emissary/emissary-core/src/tunnel/pool/selector.rs
++++ b/upstream/emissary/emissary-core/src/tunnel/pool/selector.rs
+@@ -120,19 +120,48 @@
+ /// This trait has two implementations: [`ExploratorySelector`] for exploratory tunnel pools and
+ /// [`ClientSelector`] for client tunnel pools.
+ pub trait HopSelector: Send + Unpin {
+-    /// Family missing from an otherwise single-carrier one-hop pool.
+-    fn missing_carrier(&self, _inbound: bool) -> Option<bool> { None }
++    /// Repair only with an already connected, eligible neighbour on a new host.
++    fn repair_carrier_hop(&self, _inbound: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> { None }
+     /// The directly adjacent hop of a one-hop tunnel can use a second carrier.
+     fn select_carrier_hop(&self, _ipv6: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> { None }
+     fn select_hops(&self, num_hops: usize) -> Option<Vec<(Bytes, StaticPublicKey)>>;
+ }
+ 
+-fn missing_family<'a, R: Runtime>(hops: impl Iterator<Item = &'a HashSet<RouterId>>) -> Option<bool> {
+-    let mut active = hops.filter_map(|hops| {
+-        (hops.len() == 1).then(|| hops.iter().next().and_then(R::active_carrier_ipv6)).flatten()
+-    });
+-    let first = active.next()?;
+-    active.all(|family| family == first).then_some(!first)
++// Prefer an entirely missing family, then a second independent host in each
++// direction. The callback returns None if every other connected host is ineligible.
++fn carrier_reserve<'a, R: Runtime, T>(
++    paths: impl Iterator<Item = &'a HashSet<RouterId>>,
++    mut choose: impl FnMut(bool, &HashSet<core::net::IpAddr>) -> Option<T>,
++) -> Option<T> {
++    let mut represented = [HashSet::new(), HashSet::new()];
++    for path in paths.filter(|path| path.len() == 1) {
++        if let Some((family, host)) = path.iter().next().and_then(|id| {
++            Some((R::active_carrier_ipv6(id)?, R::carrier_host(id)?))
++        }) {
++            represented[usize::from(family)].insert(host);
++        }
++    }
++    for goal in 1..=2 {
++        for ipv6 in [true, false] {
++            let hosts = &represented[usize::from(ipv6)];
++            if hosts.len() + 1 == goal && R::carrier_connected(ipv6) {
++                if let Some(hop) = choose(ipv6, hosts) { return Some(hop); }
++            }
++        }
++    }
++    None
++}
++
++// Build requests and their replies need a surviving tunnel too. Other runtimes
++// and multi-hop pools preserve the existing candidate set.
++fn available_build_path<R: Runtime>(hops: &HashSet<RouterId>) -> bool {
++    !R::diversify_one_hop() || hops.len() != 1 || hops.iter().any(|id| R::active_carrier_ipv6(id).is_some())
++}
++
++fn random_available<R: Runtime, I: Iterator + Clone>(mut paths: I) -> Option<I::Item> {
++    let count = paths.clone().count();
++    if count == 0 { return None; }
++    paths.nth(R::rng().next_u32() as usize % count)
+ }
+ 
+ /// Tunnel/hop selector for the exploratory tunnel pool.
+@@ -185,16 +214,19 @@
+         }
+     }
+ 
+-    fn carrier_hop(&self, ipv6: bool, client: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> {
++    fn carrier_hop(&self, ipv6: bool, client: bool, other_than: Option<&HashSet<core::net::IpAddr>>) -> Option<Vec<(Bytes, StaticPublicKey)>> {
+         // Preserve profile, participation and subnet selection. An established
+         // neighbour carries more weight than an address that has never connected.
+         for priority in [2, 1] {
++            // Repair attempts may only add an independently connected host.
++            if priority == 1 && other_than.is_some() { break; }
+             let buckets = if client { [Bucket::Fast, Bucket::Standard, Bucket::Untracked] }
+                 else { [Bucket::Standard, Bucket::Fast, Bucket::Untracked] };
+             for bucket in buckets {
+                 let ids = self.profile_storage.get_router_ids(bucket, |id, router, profile| {
+                     !profile.is_failing::<R>() && router.is_reachable() && router.is_usable()
+                         && self.can_participate(id) && R::carrier_peer_priority(router, ipv6) == priority
++                        && other_than.is_none_or(|used| R::carrier_host(id).is_some_and(|host| !used.contains(&host)))
+                 });
+                 let groups = self.group_by_subnet(ids);
+                 if groups.is_empty() { continue; }
+@@ -310,28 +342,14 @@
+ impl<R: Runtime> TunnelSelector for ExploratorySelector<R> {
+     fn select_outbound_tunnel(&self) -> Option<(TunnelId, &TunnelPoolContextHandle)> {
+         let inner = self.outbound.read();
+-        if inner.is_empty() {
+-            return None;
+-        }
+-
+-        inner
+-            .keys()
+-            .cycle()
+-            .nth((R::rng().next_u32() as usize) % inner.len())
+-            .map(|tunnel_id| (*tunnel_id, &self.handle))
++        let paths = inner.iter().filter(|(_, hops)| available_build_path::<R>(hops));
++        random_available::<R, _>(paths).map(|(id, _)| (*id, &self.handle))
+     }
+ 
+     fn select_inbound_tunnel(&self) -> Option<(TunnelId, RouterId, &TunnelPoolContextHandle)> {
+         let inner = self.inbound.read();
+-        if inner.is_empty() {
+-            return None;
+-        }
+-
+-        inner
+-            .iter()
+-            .cycle()
+-            .nth((R::rng().next_u32() as usize) % inner.len())
+-            .map(|(tunnel_id, (router_id, _))| (*tunnel_id, router_id.clone(), &self.handle))
++        let paths = inner.iter().filter(|(_, (_, hops))| available_build_path::<R>(hops));
++        random_available::<R, _>(paths).map(|(id, (router, _))| (*id, router.clone(), &self.handle))
+     }
+ 
+     fn add_outbound_tunnel(&mut self, tunnel_id: TunnelId, hops: HashSet<RouterId>) {
+@@ -439,12 +457,13 @@
+ }
+ 
+ impl<R: Runtime> HopSelector for ExploratorySelector<R> {
+-    fn missing_carrier(&self, inbound: bool) -> Option<bool> {
+-        if inbound { missing_family::<R>(self.inbound.read().values().map(|(_, hops)| hops)) }
+-        else { missing_family::<R>(self.outbound.read().values()) }
++    fn repair_carrier_hop(&self, inbound: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> {
++        let choose = |ipv6, hosts: &HashSet<core::net::IpAddr>| self.carrier_hop(ipv6, false, Some(hosts));
++        if inbound { carrier_reserve::<R, _>(self.inbound.read().values().map(|(_, hops)| hops), choose) }
++        else { carrier_reserve::<R, _>(self.outbound.read().values(), choose) }
+     }
+     fn select_carrier_hop(&self, ipv6: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> {
+-        self.carrier_hop(ipv6, false)
++        self.carrier_hop(ipv6, false, None)
+     }
+ 
+     // TODO: refactor
+@@ -738,27 +757,15 @@
+ 
+ impl<R: Runtime> TunnelSelector for ClientSelector<R> {
+     fn select_outbound_tunnel(&self) -> Option<(TunnelId, &TunnelPoolContextHandle)> {
+-        if self.outbound.is_empty() {
+-            return self.exploratory.select_outbound_tunnel();
+-        }
+-
+-        self.outbound
+-            .keys()
+-            .cycle()
+-            .nth((R::rng().next_u32() as usize) % self.outbound.len())
+-            .map(|tunnel_id| (*tunnel_id, &self.handle))
++        let paths = self.outbound.iter().filter(|(_, hops)| available_build_path::<R>(hops));
++        random_available::<R, _>(paths).map(|(id, _)| (*id, &self.handle))
++            .or_else(|| self.exploratory.select_outbound_tunnel())
+     }
+ 
+     fn select_inbound_tunnel(&self) -> Option<(TunnelId, RouterId, &TunnelPoolContextHandle)> {
+-        if self.inbound.is_empty() {
+-            return self.exploratory.select_inbound_tunnel();
+-        }
+-
+-        self.inbound
+-            .iter()
+-            .cycle()
+-            .nth((R::rng().next_u32() as usize) % self.inbound.len())
+-            .map(|(tunnel_id, (router_id, _))| (*tunnel_id, router_id.clone(), &self.handle))
++        let paths = self.inbound.iter().filter(|(_, (_, hops))| available_build_path::<R>(hops));
++        random_available::<R, _>(paths).map(|(id, (router, _))| (*id, router.clone(), &self.handle))
++            .or_else(|| self.exploratory.select_inbound_tunnel())
+     }
+ 
+     fn add_outbound_tunnel(&mut self, tunnel_id: TunnelId, hops: HashSet<RouterId>) {
+@@ -854,12 +861,13 @@
+ }
+ 
+ impl<R: Runtime> HopSelector for ClientSelector<R> {
+-    fn missing_carrier(&self, inbound: bool) -> Option<bool> {
+-        if inbound { missing_family::<R>(self.inbound.values().map(|(_, hops)| hops)) }
+-        else { missing_family::<R>(self.outbound.values()) }
++    fn repair_carrier_hop(&self, inbound: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> {
++        let choose = |ipv6, hosts: &HashSet<core::net::IpAddr>| self.exploratory.carrier_hop(ipv6, true, Some(hosts));
++        if inbound { carrier_reserve::<R, _>(self.inbound.values().map(|(_, hops)| hops), choose) }
++        else { carrier_reserve::<R, _>(self.outbound.values(), choose) }
+     }
+     fn select_carrier_hop(&self, ipv6: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> {
+-        self.exploratory.carrier_hop(ipv6, true)
++        self.exploratory.carrier_hop(ipv6, true, None)
+     }
+ 
+     fn select_hops(&self, num_hops: usize) -> Option<Vec<(Bytes, StaticPublicKey)>> {
+@@ -1130,6 +1138,33 @@
+         runtime::mock::MockRuntime,
+         tunnel::pool::TunnelPoolBuildParameters,
+     };
++
++    #[tokio::test]
++    async fn single_surviving_carrier_repairs_a_full_pool_and_carries_build_replies() {
++        use crate::runtime::mock::POOL_CARRIER_MASK;
++        let ygg: HashSet<_> = [RouterId::from([6; 32])].into_iter().collect();
++        let first = RouterId::from([4; 32]);
++        let second = RouterId::from([5; 32]);
++        let same_host = RouterId::from([7; 32]);
++        let tor: HashSet<_> = [first.clone()].into_iter().collect();
++        let spare: HashSet<_> = [second.clone()].into_iter().collect();
++        POOL_CARRIER_MASK.scope(std::cell::Cell::new(1), async {
++            let select = |paths: &[&HashSet<RouterId>], peers: &[RouterId]| {
++                carrier_reserve::<MockRuntime, _>(paths.iter().copied(), |ipv6, hosts| {
++                    peers.iter().find(|peer| MockRuntime::active_carrier_ipv6(peer) == Some(ipv6)
++                        && MockRuntime::carrier_host(peer).is_some_and(|host| !hosts.contains(&host))).cloned()
++                })
++            };
++            assert_eq!(select(&[&ygg; 16], &[first.clone()]), Some(first.clone()));
++            assert!(!available_build_path::<MockRuntime>(&ygg));
++            assert!(available_build_path::<MockRuntime>(&tor));
++            assert_eq!(select(&[&tor; 16], &[first.clone(), same_host.clone()]), None);
++            assert_eq!(select(&[&ygg, &tor], &[first.clone(), same_host, second.clone()]), Some(second.clone()));
++            assert_eq!(select(&[&tor, &spare], &[first.clone(), second]), None);
++            POOL_CARRIER_MASK.with(|mask| mask.set(0));
++            assert_eq!(select(&[&ygg; 16], &[first]), None);
++        }).await;
++    }
+ 
+     #[tokio::test]
+     async fn not_enough_routers_for_exploratory_tunnel() {

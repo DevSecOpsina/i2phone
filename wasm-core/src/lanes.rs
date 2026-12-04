@@ -403,6 +403,10 @@ impl SoftphoneEngine {
         self.control(json!({"type":"REGISTER", "control_resume_v1":true}))
             .map_err(js_err)
     }
+    pub fn register_with_call_control(&self) -> Result<Vec<u8>, JsValue> {
+        self.control(json!({"type":"REGISTER", "control_resume_v1":true, "call_control_v1":true}))
+            .map_err(js_err)
+    }
     pub fn accept_auth_ok(&mut self, lane_id: u8, frame: &[u8]) -> Result<(), JsValue> {
         self.accept(lane_id, frame).map_err(js_err)
     }
@@ -559,6 +563,27 @@ mod tests {
             );
             assert!(engine.accept(id, &ack(&engine, (id + 1) % 16)).is_err());
             engine.accept(id, &ack(&engine, id)).unwrap();
+        }
+    }
+
+    #[test]
+    fn call_control_registration_only_advertises_features_the_caller_requested() {
+        let engine = connected();
+        for (wire, resume, control) in [
+            (engine.register().unwrap(), None, None),
+            (engine.register_resumable().unwrap(), Some(true), None),
+            (
+                engine.register_with_call_control().unwrap(),
+                Some(true),
+                Some(true),
+            ),
+        ] {
+            let body = payload(&wire).unwrap();
+            assert_eq!(body[0], 1);
+            let msg: Value = serde_json::from_slice(&body[1..]).unwrap();
+            assert_eq!(msg["type"], "REGISTER");
+            assert_eq!(msg["control_resume_v1"].as_bool(), resume);
+            assert_eq!(msg["call_control_v1"].as_bool(), control);
         }
     }
 

@@ -166,25 +166,31 @@ test('hybrid paths require live carriers and authenticated NTCP2, with separate 
   t.after(() => { delete globalThis.i2phoneYggPeerCount; delete globalThis.i2phoneHybridTorReady; });
   const counts = [];
   const leases = [];
+  const outbound = [];
   const poll = () => processMessage(state, { type: 'peer-count' }, (type, data) => {
     if (type === 'peer-count') {
       counts.push([data.paths, data.count, data.yggLinks, data.torLinks, data.i2pLinks]);
       leases.push([data.yggLeases, data.torLeases]);
+      outbound.push(Object.hasOwn(data, 'yggOutbound') ? [data.yggOutbound, data.torOutbound] : null);
     }
   });
   await poll();
   gauges.ntcp2_ygg_connection_count = 4;
+  gauges.client_usable_outbound_ygg_count = 3;
   await poll();
   gauges.ntcp2_tor_connection_count = 9;
   gauges.client_advertised_lease_ygg_count = 2;
+  gauges.client_usable_outbound_tor_count = 0;
   await poll();
   neighbors = 0; // The Rust Ygg gauge may outlive the last WSS connection.
   gauges.client_advertised_lease_tor_count = 1;
+  gauges.client_usable_outbound_tor_count = 2;
   await poll();
   globalThis.i2phoneHybridTorReady = false;
   await poll();
   assert.deepEqual(counts, [[0,2,0,0,0], [1,2,4,0,4], [2,2,4,9,13], [1,0,0,9,9], [0,0,0,0,0]]);
   assert.deepEqual(leases, [[0,0], [0,0], [2,0], [2,1], [2,1]]);
+  assert.deepEqual(outbound, [null, null, [3,0], [3,2], [3,2]]);
 });
 
 test('startup log records inbound lease changes independently of authenticated paths', () => {
@@ -193,10 +199,56 @@ test('startup log records inbound lease changes independently of authenticated p
   const stop = observeWorker(worker, { active: () => true, logger: { info: value => logs.push(value) } });
   const event = { type: 'peer-count', transport: 'hybrid', paths: 2, count: 1, yggLinks: 2, torLinks: 3, yggLeases: 1 };
   for (const torLeases of [0, 0, 1, 'private']) send(worker, { ...event, torLeases });
+  for (const torOutbound of [undefined, 0, 0, 3, 'private']) send(worker, { ...event, yggOutbound: 1, torOutbound });
   stop();
   assert.deepEqual(logs.slice(1), [
     '[i2phone startup] 2/2 paths, 1 Ygg peer, NTCP2 via Ygg/Tor: 2/3',
     '[i2phone startup] Advertised inbound leases via Ygg/Tor: 1/0',
     '[i2phone startup] Advertised inbound leases via Ygg/Tor: 1/1',
+    '[i2phone startup] Usable outbound tunnels via Ygg/Tor: 1/0',
+    '[i2phone startup] Usable outbound tunnels via Ygg/Tor: 1/3',
   ]);
+});
+
+test('first-hop counts appear in the startup log only when a WASM route pair is available and changes', async t => {
+  const { createWorkerState, processMessage } = await import('../worker.js');
+  const state = createWorkerState(null, undefined, { hybridRoutes: true, publicBootstrap: { transport: 'ygg' } });
+  state.router = { networkTransport: 'hybrid' };
+  const gauges = { client_usable_outbound_ygg_count: 3, client_usable_outbound_tor_count: 8 };
+  state.networkMetrics = () => JSON.stringify({ gauges });
+  const worker = new EventTarget();
+  const logs = [];
+  t.after(observeWorker(worker, { active: () => true, logger: { info: line => logs.push(line) } }));
+  const poll = async () => {
+    let data;
+    await processMessage(state, { type: 'peer-count' }, (type, payload) => {
+      data = payload;
+      send(worker, {type, ...payload});
+    });
+    return data;
+  };
+  // Older routers only report tunnel counts. A missing neighbor count is unknown.
+  const older = await poll();
+  assert.ok(['yggLeaseNeighbors', 'torLeaseNeighbors', 'yggOutboundNeighbors', 'torOutboundNeighbors']
+    .every(field => !Object.hasOwn(older, field)));
+  gauges.client_usable_outbound_ygg_neighbor_count = 1;
+  gauges.client_usable_outbound_tor_neighbor_count = 'private';
+  gauges.client_advertised_lease_ygg_neighbor_count = 2;
+  assert.ok(!Object.hasOwn(await poll(), 'torOutboundNeighbors'));
+  gauges.client_usable_outbound_tor_neighbor_count = 4;
+  await poll();
+  gauges.client_advertised_lease_tor_neighbor_count = 0;
+  await poll();
+  await poll();
+  gauges.client_advertised_lease_ygg_neighbor_count = 1;
+  await poll();
+  gauges.client_usable_outbound_ygg_neighbor_count = 0;
+  await poll();
+  assert.deepEqual(logs.filter(line => line.includes('first-hop')), [
+    '[i2phone startup] Distinct first-hop IPs for usable outbound tunnels via Ygg/Tor: 1/4',
+    '[i2phone startup] Distinct first-hop IPs for advertised inbound leases via Ygg/Tor: 2/0',
+    '[i2phone startup] Distinct first-hop IPs for advertised inbound leases via Ygg/Tor: 1/0',
+    '[i2phone startup] Distinct first-hop IPs for usable outbound tunnels via Ygg/Tor: 0/4',
+  ]);
+  assert.ok(logs.every(line => !line.includes('private')));
 });

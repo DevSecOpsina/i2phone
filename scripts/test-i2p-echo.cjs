@@ -46,8 +46,9 @@ async function main() {
     executablePath: process.env.CHROME_BIN || '/usr/bin/google-chrome',
     args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
   });
+  let page;
   try {
-    const page = await browser.newPage({ permissions: ['microphone'], serviceWorkers: 'block' });
+    page = await browser.newPage({ permissions: ['microphone'], serviceWorkers: 'block' });
     if (cutYgg) {
       await page.addInitScript(instrumentYggSockets);
       await page.context().route(new URL('worker.js', url).href, async route => {
@@ -79,9 +80,16 @@ async function main() {
               }
             }
             if (data.type === 'peer-count' && data.transport === 'hybrid') {
-              Object.assign(probe, { paths: data.paths, yggLinks: data.yggLinks, torLinks: data.torLinks });
+              Object.assign(probe, { paths: data.paths, yggLinks: data.yggLinks, torLinks: data.torLinks,
+                yggLeases: data.yggLeases, torLeases: data.torLeases,
+                yggOutbound: data.yggOutbound, torOutbound: data.torOutbound,
+                yggLeaseNeighbors: data.yggLeaseNeighbors, torLeaseNeighbors: data.torLeaseNeighbors,
+                yggOutboundNeighbors: data.yggOutboundNeighbors, torOutboundNeighbors: data.torOutboundNeighbors });
             }
-            if (data.type === 'call-ended') probe.ended++;
+            if (data.type === 'call-ended') {
+              probe.ended++;
+              probe.hungUp = data.reason === 'hangup';
+            }
             if (data.type === 'telemetry') window.echoProbe.lanes = data.activeLanes;
             if (data.type === 'transport') {
               if (data.mode === 'live' && probe.mode !== 'live') probe.registrationCount++;
@@ -158,9 +166,24 @@ async function main() {
     const result = await page.evaluate(() => window.echoProbe);
     assert.equal(result.mode, 'live');
     if (!cutYgg) assert.equal(result.lanes, 16);
+    const hangupAt = Date.now();
     await page.locator('#hangup-button').click();
-    await page.waitForFunction(() => document.querySelector('#call-status').textContent === 'Ready');
-    console.log('9196 answered over 16 live I2P streams;', result.receivedFrames, 'audio frames played; call released.');
+    await page.waitForFunction(before => window.echoProbe.ended > before, result.ended);
+    assert.ok(await page.evaluate(() => window.echoProbe.hungUp), 'The handset must finish the requested hangup');
+    console.log(`9196 answered over 16 live I2P streams. Played ${result.receivedFrames} audio frames. Handset finished hangup after ${Date.now() - hangupAt} ms.`);
+  } catch (error) {
+    // Keep diagnostics free of addresses, cards, session tokens and dialled numbers.
+    const state = await page?.evaluate(() => {
+      if (!window.echoProbe) return null;
+      const { mode, stage, paths, lanes, yggLinks, torLinks, yggLeases, torLeases,
+        yggOutbound, torOutbound, yggLeaseNeighbors, torLeaseNeighbors, yggOutboundNeighbors,
+        torOutboundNeighbors, firstMarker, secondMarker, registrationCount, ended, afterCut } = window.echoProbe;
+      return { mode, stage, paths, lanes, yggLinks, torLinks, yggLeases, torLeases,
+        yggOutbound, torOutbound, yggLeaseNeighbors, torLeaseNeighbors, yggOutboundNeighbors,
+        torOutboundNeighbors, firstMarker, secondMarker, registrationCount, ended, afterCut };
+    }).catch(() => null);
+    if (state) console.error('Echo test state', JSON.stringify(state));
+    throw error;
   } finally {
     await browser.close();
   }

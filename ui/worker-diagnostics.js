@@ -19,9 +19,16 @@ export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, lo
   let lastPeerCount;
   let lastTransport;
   let lastPaths;
-  let lastLeases;
+  const lastRouteCounts = new Map();
   let lastMeshI2pLinks;
   const log = (event) => logger.info(`[i2phone startup] ${event}`);
+  const logRouteCounts = (label, ygg, tor) => {
+    if (![ygg, tor].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+    const counts = `${ygg}/${tor}`;
+    if (lastRouteCounts.get(label) === counts) return;
+    lastRouteCounts.set(label, counts);
+    log(`${label} via Ygg/Tor: ${counts}`);
+  };
   log('waiting for phone engine');
   const timer = setTimeout(() => {
     if (awaiting && active()) {
@@ -39,11 +46,10 @@ export function observeWorker(worker, { active, onFailure, timeoutMs = 20000, lo
       const summary = `${data.paths}/2 paths, ${data.count} Ygg ${data.count === 1 ? 'peer' : 'peers'}, NTCP2 via Ygg/Tor: ${data.yggLinks}/${data.torLinks}`;
       if (summary !== lastPaths) log(summary);
       lastPaths = summary;
-      if ([data.yggLeases, data.torLeases].every(n => Number.isSafeInteger(n) && n >= 0)) {
-        const leases = `${data.yggLeases}/${data.torLeases}`;
-        if (leases !== lastLeases) log(`Advertised inbound leases via Ygg/Tor: ${leases}`);
-        lastLeases = leases;
-      }
+      logRouteCounts('Advertised inbound leases', data.yggLeases, data.torLeases);
+      logRouteCounts('Usable outbound tunnels', data.yggOutbound, data.torOutbound);
+      logRouteCounts('Distinct first-hop IPs for advertised inbound leases', data.yggLeaseNeighbors, data.torLeaseNeighbors);
+      logRouteCounts('Distinct first-hop IPs for usable outbound tunnels', data.yggOutboundNeighbors, data.torOutboundNeighbors);
       return;
     }
     if (data?.type === 'peer-retry') log('retrying direct Yggdrasil peers');

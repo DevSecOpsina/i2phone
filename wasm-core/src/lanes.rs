@@ -70,6 +70,7 @@ struct Jitter {
     newest: Option<u32>,
     reordered: u64,
     skipped: u64,
+    discontinuity: bool,
     dropped: u64,
 }
 
@@ -129,6 +130,10 @@ impl Jitter {
             self.next = nearest;
         }
         let packet = self.queued.remove(&self.next)?;
+        self.discontinuity = self.recent.back().is_some_and(|(seq, (stamp, _, _))| {
+            self.next != seq.wrapping_add(1)
+                || packet.timestamp != stamp.wrapping_add(FRAME_SAMPLES as u32)
+        });
         if self.recent.len() == RECENT_FRAMES {
             self.recent.pop_front();
         }
@@ -496,6 +501,10 @@ impl SoftphoneEngine {
         self.jitter
             .pull(Instant::now())
             .map_or_else(Vec::new, |p| p.codec.decode(&p.payload))
+    }
+    /// Whether the last nonempty pull followed a sequence or sample-clock gap.
+    pub fn playout_discontinuity(&self) -> bool {
+        self.jitter.discontinuity
     }
     pub fn telemetry_json(&self) -> String {
         json!({"lanes":self.lanes, "active_lanes":self.lanes.iter().filter(|l| l.state == State::Active).count(),

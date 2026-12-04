@@ -154,9 +154,10 @@ function stopLiveMedia(state) {
 // with the timer so a recovered lane cannot flood the speaker queue.
 function playLiveAudio(state, emit) {
   if (!state.live || !state.playoutTimer || state.playoutBudget === 0) return;
-  const frames = state.live.drainAudio(state.playoutBudget);
+  const discontinuities = [];
+  const frames = state.live.drainAudio(state.playoutBudget, discontinuities);
   state.playoutBudget -= frames.length;
-  if (frames.length > 0) emit('playback', { frames });
+  if (frames.length > 0) emit('playback', { frames, discontinuities });
 }
 
 // Idempotent: early media starts playout and the later ANSWER keeps it,

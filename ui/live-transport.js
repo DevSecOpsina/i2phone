@@ -721,11 +721,12 @@ export class LiveTransport {
   }
 
   // Returns up to limit frames the engine jitter buffer is ready to play, in order.
-  drainAudio(limit = Infinity) {
+  drainAudio(limit = Infinity, discontinuities) {
     const frames = [];
     while (frames.length < limit) {
       const samples = this.engine.pull_audio();
       if (samples.length === 0) break;
+      if (discontinuities && this.engine.playout_discontinuity()) discontinuities.push(frames.length);
       frames.push(samples);
     }
     return frames;

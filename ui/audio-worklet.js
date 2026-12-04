@@ -7,6 +7,8 @@ const TARGET_RATE = 8000;
 const FRAME_SAMPLES = 160;
 // 640 ms of playback: room for the burst released when a stalled lane recovers.
 const PLAYBACK_FRAMES = 32;
+// Blend only at a known loss or queue jump, over 3 ms on the 8 kHz clock.
+const SPLICE_SAMPLES = 24;
 const STARTUP_FRAMES = 2;
 const RECOVERY_FRAMES = 3;
 // A second packet more than half a frame late warrants another frame in reserve.
@@ -77,6 +79,14 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
     this.primingFrames = STARTUP_FRAMES;
     this.waitedSamples = 0;
     this.droppedFrames = 0;
+    this.underruns = 0;
+    this.mediaGaps = 0;
+    this.reportedFaults = 0;
+    this.qualitySamples = 0;
+    this.lastOutput = 0;
+    this.spliceStart = 0;
+    this.spliceRemaining = 0;
+    this.resumeSplice = false;
     this.port.onmessage = (event) => {
       const message = event.data;
       if (message?.type === 'mute') this.muted = Boolean(message.muted);
@@ -85,19 +95,25 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
         this.playbackOffset = 0;
         this.primingFrames = STARTUP_FRAMES;
         this.waitedSamples = 0;
+        this.lastOutput = 0;
+        this.spliceRemaining = 0;
+        this.resumeSplice = false;
         this.playPhase = 1;
         this.prevSample = 0;
         this.currSample = 0;
       }
       if (message?.type === 'playback') {
-        for (const frame of message.frames ?? []) this.enqueue(frame);
+        const frames = message.frames ?? [];
+        for (let i = 0; i < frames.length; i++) {
+          this.enqueue(frames[i], message.discontinuities?.includes(i));
+        }
       }
     };
     this.port.postMessage?.({ type: 'ready' });
   }
 
   // Live frames are Float32 PCM from the Rust engine; loopback frames are mu-law bytes.
-  enqueue(frame) {
+  enqueue(frame, afterGap = false) {
     let samples = frame;
     if (!(frame instanceof Float32Array)) {
       samples = new Float32Array(frame.length);
@@ -108,12 +124,13 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
       this.primingFrames = RECOVERY_FRAMES;
     }
     if (this.playback.length === PLAYBACK_FRAMES) {
-      // Overflow drops the whole oldest frame, never a slice of one.
+      // Catch up to the retained audio even if the discarded head was partly played.
+      if (!this.primingFrames) this.resumeSplice = true;
       this.playback.shift();
       this.playbackOffset = 0;
       this.droppedFrames += 1;
     }
-    this.playback.push(samples);
+    this.playback.push({ samples, afterGap });
   }
 
   pushCaptureSample(sample) {
@@ -137,28 +154,53 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
     }
   }
 
+  startSplice() {
+    this.spliceStart = this.lastOutput;
+    this.spliceRemaining = SPLICE_SAMPLES;
+  }
+
+  outputSample(sample) {
+    if (this.spliceRemaining) {
+      this.spliceRemaining--;
+      sample += (this.spliceStart - sample) * (this.spliceRemaining / SPLICE_SAMPLES);
+    }
+    this.lastOutput = sample;
+    return sample;
+  }
+
   nextPlaybackSample() {
     const current = this.playback[0];
     if (current === undefined) {
-      if (!this.primingFrames) this.primingFrames = RECOVERY_FRAMES;
+      if (!this.primingFrames) {
+        this.primingFrames = RECOVERY_FRAMES;
+        this.underruns++;
+        this.startSplice();
+        this.resumeSplice = true;
+      }
       this.waitedSamples = 0;
-      return 0;
+      return this.outputSample(0);
     }
     if (this.primingFrames) {
       // A short talkspurt can end before it fills the prebuffer.
       if (this.playback.length < this.primingFrames && this.waitedSamples < this.primingFrames * FRAME_SAMPLES) {
         this.waitedSamples += 1;
-        return 0;
+        return this.outputSample(0);
       }
       this.primingFrames = 0;
     }
-    const sample = current[this.playbackOffset];
+    const afterGap = this.playbackOffset === 0 && current.afterGap;
+    if (afterGap) this.mediaGaps++;
+    if (this.resumeSplice || afterGap) {
+      this.startSplice();
+      this.resumeSplice = false;
+    }
+    const sample = current.samples[this.playbackOffset];
     this.playbackOffset += 1;
-    if (this.playbackOffset === current.length) {
+    if (this.playbackOffset === current.samples.length) {
       this.playback.shift();
       this.playbackOffset = 0;
     }
-    return sample;
+    return this.outputSample(sample);
   }
 
   process(inputs, outputs) {
@@ -211,6 +253,18 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
           if (abs > this.spkPeak) this.spkPeak = abs;
           for (let ch = 0; ch < channelCount; ch += 1) outChannels[ch][i] = sample;
         }
+      }
+    }
+    this.qualitySamples += primaryOut?.length ?? 0;
+    if (this.qualitySamples >= 3 * this.nativeRate) {
+      this.qualitySamples = 0;
+      const faults = this.underruns + this.droppedFrames + this.mediaGaps;
+      if (faults !== this.reportedFaults) {
+        this.reportedFaults = faults;
+        this.port.postMessage({
+          type: 'playout-stats', rate: this.nativeRate, underruns: this.underruns,
+          discarded: this.droppedFrames, gaps: this.mediaGaps,
+        });
       }
     }
     this.meterSamples += primaryOut?.length ?? input?.length ?? 128;

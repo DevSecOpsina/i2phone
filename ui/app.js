@@ -447,7 +447,9 @@ function startWorker(card) {
       case 'playback':
         stopRingback();
         if (state.audioContext?.state === 'suspended') state.audioContext.resume().catch(() => {});
-        if (state.audioNode) state.audioNode.port.postMessage({ type: 'playback', frames: message.frames });
+        if (state.audioNode) state.audioNode.port.postMessage({
+          type: 'playback', frames: message.frames, discontinuities: message.discontinuities,
+        });
         break;
       case 'error':
         setStatusDetail(publicErrorText(message.reason, 'Phone request failed.'), 'error');
@@ -760,7 +762,7 @@ async function placeCall() {
     syncCallControls();
     // Starting audio can wait on a microphone prompt. If the card was changed
     // or the call was dropped meanwhile, this INVITE is not sent at all.
-    if (!await sendInviteWhenAudioReady(state, invite, () => startAudio(choice === 'masked'))) {
+    if (!await sendInviteWhenAudioReady(state, invite, () => startAudio(choice === 'masked', startupLogger))) {
       if (sessionGen === state.sessionGen && state.callId === invite.call_id) resetCallControls();
       // The microphone may have opened after the old session was torn down.
       else if (!state.card) await shutdownAudio();

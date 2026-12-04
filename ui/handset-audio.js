@@ -228,7 +228,7 @@ function loadVoiceModule() {
   return voiceModulePromise;
 }
 
-export async function startAudio(masked) {
+export async function startAudio(masked, logger = console) {
   const ctx = ensureAudioContext();
   const call = state.callId;
   setStatusDetail(masked ? 'Loading voice mask…' : 'Preparing call audio…');
@@ -264,6 +264,12 @@ export async function startAudio(masked) {
         if (data.type === 'audio') {
           state.worker?.postMessage({ type: 'audio', payload: data.payload, timestampSamples: data.timestampSamples });
         } else if (data.type === 'levels') updateMeters(data.mic, data.spk);
+        else if (data.type === 'playout-stats') {
+          const { rate, underruns, discarded, gaps } = data;
+          if ([rate, underruns, discarded, gaps].every(n => Number.isSafeInteger(n) && n >= 0)) {
+            logger.info(`[i2phone audio] ${rate} Hz · underruns ${underruns} · discarded frames ${discarded} · media gaps ${gaps}`);
+          }
+        }
       }
     };
   });

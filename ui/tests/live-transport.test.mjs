@@ -1155,6 +1155,21 @@ test('contiguous voice reaches the speaker on arrival and recovered bursts stay 
   await until(() => playedFrames().length === 12, 'paced catch-up');
 });
 
+test('playback marks just the first frame after a timestamp or sequence gap', async t => {
+  const call = await liveCall(t, { echo: false }, '9');
+  if (!call) return;
+  const { state, of, playedFrames } = call;
+  for (const [seq, stamp] of [[0, 0xffffff60], [1, 0], [2, 800], [4, 1120], [5, 1280]]) {
+    const wire = audioWire(0, seq, 0x90);
+    wire.writeUInt32BE(stamp, 10);
+    state.live.receive(0, wire);
+  }
+  await until(() => playedFrames().length === 5, 'playout past missing frame');
+  const gaps = of('playback').flatMap(({ payload }) =>
+    payload.frames.map((_, i) => payload.discontinuities.includes(i)));
+  assert.deepEqual(gaps, [false, false, true, true, false]);
+});
+
 test('free SMS travels on the registered control lane and reports a provider refusal', async (t) => {
   const wasm = await loadWasm(t);
   if (!wasm) return;

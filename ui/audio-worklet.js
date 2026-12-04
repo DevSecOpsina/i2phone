@@ -7,7 +7,7 @@ const TARGET_RATE = 8000;
 const FRAME_SAMPLES = 160;
 // 640 ms of playback: room for the burst released when a stalled lane recovers.
 const PLAYBACK_FRAMES = 32;
-// Blend only at a known loss or queue jump, over 3 ms on the 8 kHz clock.
+// Blend for 3 ms at stream onset and after known losses or queue jumps.
 const SPLICE_SAMPLES = 24;
 const STARTUP_FRAMES = 2;
 const RECOVERY_FRAMES = 3;
@@ -86,7 +86,7 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
     this.lastOutput = 0;
     this.spliceStart = 0;
     this.spliceRemaining = 0;
-    this.resumeSplice = false;
+    this.resumeSplice = true;
     this.port.onmessage = (event) => {
       const message = event.data;
       if (message?.type === 'mute') this.muted = Boolean(message.muted);
@@ -97,7 +97,7 @@ class I2PhoneAudioProcessor extends AudioWorkletProcessor {
         this.waitedSamples = 0;
         this.lastOutput = 0;
         this.spliceRemaining = 0;
-        this.resumeSplice = false;
+        this.resumeSplice = true;
         this.playPhase = 1;
         this.prevSample = 0;
         this.currSample = 0;

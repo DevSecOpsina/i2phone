@@ -33,6 +33,14 @@ function assertSplice(output, from, to) {
   }
 }
 
+function assertFadeIn(heard, expected) {
+  assert.equal(heard.length, expected.length);
+  for (let i = 0; i < 24; i++) {
+    assert.ok(Math.abs(heard[i] - expected[i] * (i + 1) / 24) < 1e-6);
+  }
+  assert.deepEqual(heard.slice(24), expected.slice(24));
+}
+
 test('start and clear prime on two on-time packets; underflow restores the extra frame', () => {
   const node = new Processor({});
   const first = pcm(.25), second = pcm(.5);
@@ -40,7 +48,7 @@ test('start and clear prime on two on-time packets; underflow restores the extra
     deliver(node, [first]);
     assert.ok(render(node, 160).every(sample => sample === 0));
     deliver(node, [second]);
-    assert.deepEqual(render(node, 320), Float32Array.from([...first, ...second]));
+    assertFadeIn(render(node, 320), Float32Array.from([...first, ...second]));
     assertSplice(render(node, 24), .5, 0);
     deliver(node, [first, second]);
     assert.ok(render(node, 160).every(sample => sample === 0));
@@ -52,7 +60,7 @@ test('start and clear prime on two on-time packets; underflow restores the extra
   }
   deliver(node, [first]);
   assert.ok(render(node, 320).every(sample => sample === 0));
-  assert.deepEqual(render(node, 160), first, 'a single initial packet starts after 40 ms');
+  assertFadeIn(render(node, 160), first);
 });
 
 test('bursty startup plays every PCM sample continuously from the first audible quantum', () => {
@@ -70,7 +78,7 @@ test('bursty startup plays every PCM sample continuously from the first audible 
   }
   const first = 3 * 128;
   assert.ok(heard.slice(0, first).every(sample => sample === 0));
-  assert.deepEqual(heard.slice(first, first + expected.length), expected);
+  assertFadeIn(heard.slice(first, first + expected.length), expected);
   const tail = heard.slice(first + expected.length);
   assertSplice(tail, expected.at(-1), 0);
   assert.ok(tail.slice(24).every(sample => sample === 0));
@@ -79,7 +87,7 @@ test('bursty startup plays every PCM sample continuously from the first audible 
 test('underflow reprimes, short talkspurts eventually play, and clearing discards pending audio', () => {
   const node = new Processor({});
   deliver(node, [pcm(.25), pcm(.25), pcm(.25)]);
-  assert.ok(render(node, 480).every(sample => sample === .25));
+  assertFadeIn(render(node, 480), new Float32Array(480).fill(.25));
   const stall = render(node, 1600);
   assertSplice(stall, .25, 0);
   assert.ok(stall.slice(24).every(sample => sample === 0), '200 ms network stall');
@@ -102,7 +110,7 @@ test('underflow reprimes, short talkspurts eventually play, and clearing discard
   deliver(node, [pcm(-.5)]);
   assert.ok(render(node).every(sample => sample === 0));
   deliver(node, [pcm(-.5), pcm(-.5)]);
-  assert.ok(render(node, 480).every(sample => sample === -.5));
+  assertFadeIn(render(node, 480), new Float32Array(480).fill(-.5));
 });
 
 for (const nativeRate of [44100, 48000]) {
@@ -121,8 +129,8 @@ for (const nativeRate of [44100, 48000]) {
     const first = heard.findIndex(sample => sample > .25);
     const last = heard.findLastIndex(sample => sample > .25);
     assert.ok(first >= .048 * nativeRate && first < .052 * nativeRate);
-    // The post-speech fade reaches half volume 1.5 ms after the last frame.
-    assert.ok(Math.abs((last - first + 1) - .1815 * nativeRate) < .0002 * nativeRate);
+    // The onset and tail each cross half volume at the midpoint of the blend.
+    assert.ok(Math.abs((last - first + 1) - .18 * nativeRate) < .0002 * nativeRate);
     assert.ok(heard.slice(first, last + 1).every(sample => sample > .25));
   });
 }
@@ -152,7 +160,7 @@ test('only the marked frame in a batch blends across a lost packet', () => {
   deliver(node, batch, [2]);
   const heard = render(node, 640);
   const clean = Float32Array.from(batch.flatMap(frame => [...frame]));
-  assert.deepEqual(heard.slice(0, 320), clean.slice(0, 320));
+  assertFadeIn(heard.slice(0, 320), clean.slice(0, 320));
   assert.ok(Math.abs(clean[320] - clean[319]) > .5, 'the fixture contains a hard click');
   for (let i = 320; i < 344; i++) assert.ok(Math.abs(heard[i] - heard[i - 1]) < .12);
   assert.deepEqual(heard.slice(343), clean.slice(343));

@@ -406,6 +406,11 @@ body.phone-open:has(#hangup-button:not(:disabled)) .tech-details[open] #details-
 .peer-signal {
   flex: none; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor;
 }
+.peer-copy { display: grid; min-width: 0; }
+#peer-detail { color: var(--muted); font-size: .72rem; }
+.peer-link[data-state="partial"] .peer-signal,
+.peer-link[data-state="partial"] #peer-caption { color: var(--warning); }
+.peer-link[data-state="linked"] .peer-copy:has(#peer-detail:not([hidden])) #peer-caption { color: var(--success-ink); }
 .peer-link[data-state="searching"] .peer-signal { color: var(--accent); }
 .peer-link[data-state="linked"] .peer-signal { color: var(--call); }
 .peer-link[data-state="linked"] { color: var(--ink); }

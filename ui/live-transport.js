@@ -17,6 +17,10 @@ const MAX_LANE_BACKLOG = 16384;
 const STALLED_WRITE_MS = 120;
 const PROBE_SPACING_MS = 750;
 const PROBE_TIMEOUT_MS = 10_000;
+const CONTROL_SILENCE_MS = 16_000;
+// The receiver detects a half-open stream within 14 s, then holds the call for 30 s.
+const CONTROL_RECOVERY_MS = 46_000;
+const CONTROL_AUTH_TIMEOUT_MS = 14_000;
 const OPEN_ATTEMPTS = 3;
 const RETRY_BASE_MS = 250;
 const RETRY_MAX_MS = 30_000;
@@ -27,6 +31,10 @@ const INITIAL_AUTH_TIMEOUT_MS = 20_000;
 // A stream connect can take up to LANE_CONNECT_TIMEOUT_MS, so one retry fits.
 const OPEN_TIMEOUT_MS = 2 * LANE_CONNECT_TIMEOUT_MS;
 const BIAS = 132;
+
+function probeNonce() {
+  return globalThis.crypto.getRandomValues(new Uint32Array(2)).join('-');
+}
 
 function writeStalled(slot, now) {
   return slot.backlog > 0 && slot.lastWriteProgress !== null && now - slot.lastWriteProgress >= STALLED_WRITE_MS;
@@ -109,6 +117,10 @@ export class LiveTransport {
     this.onLaneRestored = onLaneRestored ?? (() => {});
     this.onClosed = onClosed ?? (() => {});
     this.engine = null;
+    this.resumeToken = null;
+    this.call = null;
+    this.controlTimer = null;
+    this.controlGrace = null;
     // Per lane: { lane, reader, backlog, closed, lost } for the current stream.
     this.lanes = [];
     this.retryTimers = new Set();
@@ -220,10 +232,13 @@ export class LiveTransport {
             if (slot.deadline) clearTimeout(slot.deadline);
             slot.deadline = null;
             if (this.established) this.onLaneRestored(laneId);
-            else if (this.authenticated.size === LANE_COUNT) this.send(0, engineCall(() => this.engine.register()));
+            else if (this.authenticated.size === LANE_COUNT) this.send(0, engineCall(() =>
+              this.engine.register_resumable ? this.engine.register_resumable() : this.engine.register()));
           } else if (!this.established) {
             const message = this.control(laneId, frame);
             if (message?.type === 'REGISTERED') {
+              if (this.engine.resume_auth_frame && typeof message.control_resume_v1 === 'string'
+                  && /^[a-f0-9]{64}$/.test(message.control_resume_v1)) this.resumeToken = message.control_resume_v1;
               this.freeSms = message.free_sms === true;
               this.trial = message.trial === true;
               established();
@@ -249,11 +264,17 @@ export class LiveTransport {
         lost(error?.message || 'lane stream closed');
       }
     };
+    const recovery = laneId === 0 ? this.controlGrace : null;
+    // A fresh I2P stream can need a new LeaseSet before it can send its SYN.
+    // Keep the same dial alive until the overall recovery deadline.
+    const dialMs = recovery
+      ? Math.min(this.connectTimeoutMs, Math.max(1, Math.ceil(recovery.until - performance.now())))
+      : this.connectTimeoutMs;
     if (this.established) {
       // Bound both a stuck connect and a peer that never replies to AUTH.
-      slot.deadline = setTimeout(() => lost('lane recovery timed out'), this.connectTimeoutMs);
+      slot.deadline = setTimeout(() => lost('lane recovery timed out'), dialMs);
     }
-    Promise.resolve().then(() => this.router.connect(this.card.serverB32, this.port, this.connectTimeoutMs)).then((lane) => {
+    Promise.resolve().then(() => this.router.connect(this.card.serverB32, this.port, dialMs)).then((lane) => {
       if (!current()) {
         lane.close();
         return;
@@ -264,8 +285,13 @@ export class LiveTransport {
         sentAt = performance.now();
         if (!this.established) {
           slot.deadline = setTimeout(() => lost('lane authentication timed out'), this.initialAuthTimeoutMs);
+        } else if (recovery) {
+          clearTimeout(slot.deadline);
+          slot.deadline = setTimeout(() => lost('control authentication timed out'),
+            Math.min(CONTROL_AUTH_TIMEOUT_MS, this.connectTimeoutMs));
         }
-        this.write(laneId, slot, engineCall(() => this.engine.auth_frame(laneId)));
+        this.write(laneId, slot, engineCall(() => this.established && this.resumeToken
+          ? this.engine.resume_auth_frame(laneId, this.resumeToken) : this.engine.auth_frame(laneId)));
       } catch (error) {
         lost(error.message);
         return;
@@ -282,6 +308,7 @@ export class LiveTransport {
   releaseSlot(slot) {
     slot.closed = true;
     if (slot.deadline) clearTimeout(slot.deadline);
+    clearTimeout(slot.verifyTimer);
     slot.deadline = null;
     try {
       slot.lane?.close();
@@ -299,23 +326,77 @@ export class LiveTransport {
       throw new Error('gateway sent a malformed authentication reply');
     }
     if (reply.type !== 'AUTH_OK') throw new Error(`gateway rejected lane ${laneId}: ${reply.reason ?? reply.type}`);
+    const resuming = laneId === 0 && this.established && this.resumeToken;
+    if (resuming && (reply.control_resumed !== true || !Object.hasOwn(reply, 'call_state'))) {
+      throw new Error('gateway did not resume the registered session');
+    }
     engineCall(() => this.engine.accept_auth_ok(laneId, frame));
     this.lanes[laneId].rttMs = Math.max(0, Math.round(rttMs));
     engineCall(() => this.engine.set_lane_rtt(laneId, this.lanes[laneId].rttMs));
     this.authenticated.add(laneId);
+    if (resuming) {
+      clearTimeout(this.controlGrace.timer);
+      this.controlGrace = null;
+      this.reconcileCall(reply.call_state);
+      this.watchControl();
+      if (this.call) this.checkDataLanes();
+    }
     if (!this.established) this.onProgress(this.authenticated.size, LANE_COUNT);
+  }
+
+  watchControl() {
+    clearTimeout(this.controlTimer);
+    if (!this.resumeToken || !this.call || !this.authenticated.has(0)) return;
+    this.controlTimer = setTimeout(() => this.laneLost(0, 'control heartbeat expired'), CONTROL_SILENCE_MS);
+  }
+
+  reconcileCall(remote) {
+    const call = this.call;
+    if (!call) return;
+    if (remote?.call_id !== call.id) {
+      this.reportControl({type: 'BYE', call_id: call.id, reason: 'call ended during reconnection'});
+    } else if (call.hangup) {
+      // BYE is scoped to this exact call. No other user action is replayed.
+      this.bye(call.id);
+    } else if (remote.answered && !call.answered) {
+      this.reportControl({type: 'ANSWER', call_id: call.id});
+    } else if (!call.answered && remote.early_media && !call.earlyMedia) {
+      this.reportControl({type: 'RINGING', call_id: call.id, early_media: true});
+    }
+  }
+
+  checkDataLanes() {
+    // Keep carrying audio on the surviving lanes while testing for other
+    // half-open streams left behind by the same carrier failure.
+    for (const id of this.authenticated) {
+      if (id === 0) continue;
+      const slot = this.lanes[id];
+      clearTimeout(slot.verifyTimer);
+      slot.verifyNonce = probeNonce();
+      slot.verifyTimer = setTimeout(() => slot.lost('data lane did not recover'), PROBE_TIMEOUT_MS);
+      try {
+        this.send(id, buildControlFrame({type: 'PING', nonce: slot.verifyNonce}));
+      } catch (error) {
+        slot.lost(error.message);
+      }
+    }
   }
 
   control(laneId, frame) {
     if (frame[4] !== FRAME_KIND_CONTROL) return null;
     const message = JSON.parse(utf8Decode(frame.subarray(5)));
     if (message?.type === 'PING') {
+      if (laneId === 0 && message.purpose === 'control_resume_v1') this.watchControl();
       const { type: _type, ...fields } = message;
       this.send(laneId, buildControlFrame({ type: 'PONG', ...fields }));
       return null;
     }
     if (message?.type === 'PONG') {
       const slot = this.lanes[laneId];
+      if (slot?.verifyNonce && message.nonce === slot.verifyNonce) {
+        clearTimeout(slot.verifyTimer);
+        slot.verifyNonce = null;
+      }
       if (slot?.probe && message.nonce === slot.probe.nonce) {
         const elapsed = performance.now() - slot.probe.sentAt;
         slot.probe = null;
@@ -342,7 +423,19 @@ export class LiveTransport {
       return;
     }
     const message = this.control(laneId, frame);
-    if (message) this.onControl(message);
+    if (message) this.reportControl(message);
+  }
+
+  reportControl(message) {
+    if (this.call && message.call_id === this.call.id) {
+      if (message.type === 'ANSWER') this.call.answered = true;
+      if (message.type === 'RINGING' && message.early_media) this.call.earlyMedia = true;
+      if (message.type === 'BYE') {
+        this.call = null;
+        clearTimeout(this.controlTimer);
+      }
+    }
+    this.onControl(message);
   }
 
   laneLost(laneId, reason) {
@@ -350,11 +443,19 @@ export class LiveTransport {
     engineCall(() => this.engine.close_lane(laneId));
     const slot = this.lanes[laneId];
     if (slot) this.releaseSlot(slot);
-    // The gateway ends the whole session when the control lane drops.
-    if (laneId === 0) {
+    if (laneId === 0 && !(this.resumeToken && this.call)) {
       this.close();
       this.onClosed(reason);
     } else {
+      if (laneId === 0) {
+        clearTimeout(this.controlTimer);
+        const until = performance.now() + CONTROL_RECOVERY_MS;
+        const timer = setTimeout(() => {
+          this.close();
+          this.onClosed('control lane recovery expired');
+        }, CONTROL_RECOVERY_MS);
+        this.controlGrace = { until, timer };
+      }
       this.onLaneClosed(laneId, reason);
       this.scheduleLaneRetry(laneId, 1);
     }
@@ -362,7 +463,7 @@ export class LiveTransport {
 
   scheduleLaneRetry(laneId, attempt) {
     if (this.closed) return;
-    const delay = Math.min(RETRY_MAX_MS, this.retryBaseMs * 2 ** Math.min(attempt - 1, 8));
+    const delay = Math.min(laneId === 0 && this.controlGrace ? 2000 : RETRY_MAX_MS, this.retryBaseMs * 2 ** Math.min(attempt - 1, 8));
     const timer = setTimeout(() => {
       this.retryTimers.delete(timer);
       this.openLane(laneId, attempt, () => {}, () => {});
@@ -405,6 +506,8 @@ export class LiveTransport {
   invite(callId, targetNumber, verifiedCallerId) {
     this.setAcceptingAudio(false);
     this.send(0, engineCall(() => this.engine.invite(callId, targetNumber, verifiedCallerId)));
+    this.call = {id: callId, answered: false, earlyMedia: false, hangup: false};
+    this.watchControl();
   }
 
   dtmf(callId, digit) {
@@ -413,6 +516,10 @@ export class LiveTransport {
 
   bye(callId) {
     this.setAcceptingAudio(false);
+    if (this.resumeToken && this.call?.id === callId) {
+      this.call.hangup = true;
+      if (!this.authenticated.has(0)) return;
+    }
     this.send(0, engineCall(() => this.engine.bye(callId)));
   }
 
@@ -441,7 +548,7 @@ export class LiveTransport {
     this.probeLane = (id + 1) % LANE_COUNT;
     const slot = this.lanes[id];
     if (writeStalled(slot, now) || (slot.probe && now - slot.probe.sentAt < PROBE_TIMEOUT_MS)) return;
-    const nonce = globalThis.crypto.getRandomValues(new Uint32Array(2)).join('-');
+    const nonce = probeNonce();
     slot.probe = { nonce, sentAt: now };
     try {
       this.send(id, buildControlFrame({ type: 'PING', nonce }));
@@ -518,6 +625,11 @@ export class LiveTransport {
   close() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.controlTimer);
+    clearTimeout(this.controlGrace?.timer);
+    this.controlGrace = null;
+    this.resumeToken = null;
+    this.call = null;
     for (const timer of this.retryTimers) clearTimeout(timer);
     this.retryTimers.clear();
     for (const slot of this.lanes) {

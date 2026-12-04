@@ -213,22 +213,39 @@ impl SoftphoneEngine {
     }
 
     fn auth_at(&mut self, lane_id: u8, timestamp_ms: u64) -> Result<Vec<u8>, String> {
+        self.auth_with_token(lane_id, timestamp_ms, None)
+    }
+
+    fn auth_with_token(
+        &mut self,
+        lane_id: u8,
+        timestamp_ms: u64,
+        resume: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
         self.lane(lane_id)?;
         let nonce = hex::encode(random_array::<16>()?);
-        let signed = format!(
+        let mut signed = format!(
             "I2PHONE/1|{}|{lane_id}|{}|{timestamp_ms}|{nonce}",
             self.session_id, self.extension
         );
-        let frame = json_frame(
-            None,
-            &json!({
-                "type": "AUTH", "protocol": "I2PHONE/1", "session_id": self.session_id,
-                "lane_id": lane_id, "total_lanes": MAX_CONCURRENT_STREAMS,
-                "operator_extension": self.extension, "timestamp_ms": timestamp_ms, "nonce_hex": nonce,
-                "client_pubkey_hex": hex::encode(self.key.verifying_key().as_bytes()),
-                "signature_hex": hex::encode(self.key.sign(signed.as_bytes()).to_bytes()),
-            }),
-        );
+        if let Some(token) = resume {
+            if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("invalid control resume token".into());
+            }
+            signed.push_str("|RESUME1|");
+            signed.push_str(token);
+        }
+        let mut auth = json!({
+            "type": "AUTH", "protocol": "I2PHONE/1", "session_id": self.session_id,
+            "lane_id": lane_id, "total_lanes": MAX_CONCURRENT_STREAMS,
+            "operator_extension": self.extension, "timestamp_ms": timestamp_ms, "nonce_hex": nonce,
+            "client_pubkey_hex": hex::encode(self.key.verifying_key().as_bytes()),
+            "signature_hex": hex::encode(self.key.sign(signed.as_bytes()).to_bytes()),
+        });
+        if let Some(token) = resume {
+            auth["resume_token"] = json!(token);
+        }
+        let frame = json_frame(None, &auth);
         let lane = self.lane(lane_id)?;
         lane.state = State::Authenticating;
         lane.rtt_ms = None;
@@ -373,6 +390,18 @@ impl SoftphoneEngine {
             .map_err(|_| js_err("invalid system time".into()))?
             .as_millis();
         self.auth_at(lane_id, ms as u64).map_err(js_err)
+    }
+    pub fn resume_auth_frame(&mut self, lane_id: u8, token: &str) -> Result<Vec<u8>, JsValue> {
+        let ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| js_err("invalid system time".into()))?
+            .as_millis();
+        self.auth_with_token(lane_id, ms as u64, Some(token))
+            .map_err(js_err)
+    }
+    pub fn register_resumable(&self) -> Result<Vec<u8>, JsValue> {
+        self.control(json!({"type":"REGISTER", "control_resume_v1":true}))
+            .map_err(js_err)
     }
     pub fn accept_auth_ok(&mut self, lane_id: u8, frame: &[u8]) -> Result<(), JsValue> {
         self.accept(lane_id, frame).map_err(js_err)

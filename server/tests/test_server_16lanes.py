@@ -57,26 +57,32 @@ def test_cards(tmp_path):
         verified_header("123\r\nX-Bad: 1")
 
 
-def auth(card, sid, lane):
+def auth(card, sid, lane, resume_token=None):
     data = dict(type="AUTH", protocol="I2PHONE/1", session_id=sid, lane_id=lane, total_lanes=16,
                 operator_extension=card["operator_extension"], client_pubkey_hex=card["client_ed25519_pubkey_hex"],
                 timestamp_ms=time.time_ns() // 1000000, nonce_hex=secrets.token_hex(16))
+    if resume_token is not None:
+        data["resume_token"] = resume_token
     key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(card["client_ed25519_seed_hex"]))
     data["signature_hex"] = key.sign(auth_bytes(data)).hex()
     return data
 
 
-async def connect(address, card):
+async def connect(address, card, *, resume=None, control_address=None):
     sid = secrets.token_hex(16)
 
     async def lane(index):
-        stream = Tcp(*await asyncio.open_connection(*address))
+        stream = Tcp(*await asyncio.open_connection(*(control_address if index == 0 and control_address else address)))
         await stream.write(message(auth(card, sid, index), b""))
         assert json.loads(await stream.read()) == dict(type="AUTH_OK", server_b32=B32, session_id=sid, lane_id=index)
         return stream
     streams = await asyncio.gather(*(lane(i) for i in range(16)))
-    await streams[0].write(message(dict(type="REGISTER")))
-    assert (await control(streams))["type"] == "REGISTERED"
+    options = {"control_resume_v1": True} if resume is not None else {}
+    await streams[0].write(message(dict(type="REGISTER", **options)))
+    reply = await control(streams)
+    assert reply["type"] == "REGISTERED"
+    if resume is not None:
+        resume.update(sid=sid, token=reply["control_resume_v1"])
     return streams
 
 
@@ -821,4 +827,182 @@ def test_keepalive_ping_pong_on_all_lanes_and_rejects_other_control_on_nonzero_l
                 assert json.loads(reply0[1:]) == dict(type="PONG", lane_id=0, ts=99999)
             finally:
                 await asyncio.gather(*(lane.close() for lane in client), return_exceptions=True)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("outage", ["fin", "blackhole", "all-lanes"])
+def test_control_resume_preserves_sip_dialog_and_rtp_in_both_directions(tmp_path, monkeypatch, outage):
+    from server import i2phone_server as phone
+    monkeypatch.setattr(phone, "CONTROL_PING_INTERVAL", .05)
+    monkeypatch.setattr(phone, "CONTROL_PONG_TIMEOUT", .15)
+    monkeypatch.setattr(phone, "CONTROL_GRACE", .65)
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        pbx = FakePbx()
+        blocked = False
+        async with await asyncio.start_server(pbx.serve, "127.0.0.1", 0) as sip:
+            gateway, cards = setup_gateway(tmp_path, sip_peer=sip.sockets[0].getsockname(), sip_domain="pbx")
+            async with await asyncio.start_server(gateway.tcp, "127.0.0.1", 0) as listener:
+                address = listener.sockets[0].getsockname()
+
+                async def relay(reader, writer):
+                    upstream, remote = await asyncio.open_connection(*address)
+                    async def copy(src, dst):
+                        while data := await src.read(65536):
+                            if not blocked:
+                                dst.write(data)
+                                await dst.drain()
+                    tasks = [asyncio.create_task(copy(reader, remote)), asyncio.create_task(copy(upstream, writer))]
+                    try:
+                        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                        writer.close()
+                        remote.close()
+
+                async with await asyncio.start_server(relay, "127.0.0.1", 0) as entrance:
+                    info = {}
+                    lanes = await connect(address, cards[0], resume=info, control_address=entrance.sockets[0].getsockname())
+                    session = gateway.sessions[info["sid"]]
+                    async def open_with(proof):
+                        stream = Tcp(*await asyncio.open_connection(*address))
+                        await stream.write(message(proof, b""))
+                        return stream, json.loads(await asyncio.wait_for(stream.read(), 1))
+                    async def reject(proof):
+                        stream, reply = await open_with(proof)
+                        assert reply["type"] == "ERROR"
+                        await stream.close()
+                    async def await_grace():
+                        async with asyncio.timeout(2):
+                            while session.control_grace is None:
+                                await asyncio.sleep(.005)
+                    async def read_lane(index):
+                        while True:
+                            frame = await asyncio.wait_for(lanes[index].read(), 1)
+                            if frame[0] != 1:
+                                return frame
+                            msg = json.loads(frame[1:])
+                            if msg['type'] != 'PING':
+                                return msg
+                            await lanes[index].write(message({**msg, 'type': 'PONG'}))
+                    async def media(seq):
+                        marker = bytes([93 + seq]) * 160
+                        await lanes[1].write(AUDIO.pack(2, 1, seq, seq * 160, 0) + marker)
+                        packet, _ = await asyncio.wait_for(loop.sock_recvfrom(pbx.rtp, 512), 1)
+                        assert packet[12:] == marker
+                        back = bytes([156 + seq]) * 160
+                        peer_lane = sorted(session.lanes)[seq % len(session.lanes)]
+                        pbx.send_rtp(400 + seq, back)
+                        assert (await read_lane(peer_lane))[AUDIO.size:] == back
+                    try:
+                        await lanes[0].write(message(invite("030123456", call_id="continuity")))
+                        assert (await read_lane(0))["type"] == "RINGING"
+                        pbx.final(sdp=False)
+                        assert (await read_lane(0))["type"] == "ANSWER"
+                        sip_id, call = pbx.last, session.call
+                        before = (pbx.count("REGISTER"), pbx.count("INVITE"))
+                        await media(0)
+                        # Healthy control ownership cannot be duplicated, even with a fresh valid signature.
+                        await reject(auth(cards[0], info["sid"], 0, info["token"]))
+                        if outage == "all-lanes":
+                            await asyncio.gather(*(lane.close() for lane in lanes))
+                        elif outage == "fin":
+                            await lanes[0].close()
+                        else:
+                            blocked = True  # Keep both TCP sockets open and silently discard all control traffic.
+                        await await_grace()
+                        assert session.call is call and not call.ended
+                        if outage == "all-lanes":
+                            async with asyncio.timeout(2):
+                                while session.lanes:
+                                    await asyncio.sleep(.005)
+                            assert gateway.operators[session.ext] is session
+                        else:
+                            await media(1)
+                        bad = auth(cards[0], info["sid"], 0)
+                        bad["resume_token"] = info["token"]  # old transcript does not bind the token
+                        await reject(bad)
+                        await reject(auth(cards[0], info["sid"], 0, "f" * 64))
+                        await reject(auth(cards[1], info["sid"], 0, info["token"]))
+                        proof = auth(cards[0], info["sid"], 0, info["token"])
+                        restored, ack = await open_with(proof)
+                        assert ack["control_resumed"] and ack["session_id"] == info["sid"]
+                        assert ack["call_state"]["call_id"] == "continuity" and ack["call_state"]["answered"]
+                        await lanes[0].close()
+                        lanes[0] = restored
+                        await reject(proof)  # same signed nonce cannot take control again
+                        if outage == "all-lanes":
+                            for index in range(1, 16):
+                                lanes[index], ack = await open_with(auth(cards[0], info["sid"], index, info["token"]))
+                                assert ack["type"] == "AUTH_OK"
+                            await media(1)
+                        await media(2)
+                        assert session.call is call and pbx.last == sip_id
+                        assert (pbx.count("REGISTER"), pbx.count("INVITE")) == before
+                        assert pbx.count("BYE") == 0
+                        await restored.close()
+                        await await_grace()
+                        await pbx.seen("BYE", call_id=sip_id)
+                        assert session.closed and info["sid"] not in gateway.sessions and call.ended
+                        await reject(auth(cards[0], info["sid"], 0, info["token"]))
+                        assert not gateway.sessions and pbx.count("BYE") == 1
+                    finally:
+                        await asyncio.gather(*(lane.close() for lane in lanes))
+                        await session.close()
+                        pbx.rtp.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("ack_delivered", [True, False])
+def test_resume_claim_owns_the_grace_deadline_while_auth_ok_is_being_written(tmp_path, monkeypatch, ack_delivered):
+    from server import i2phone_server as phone
+    monkeypatch.setattr(phone, "CONTROL_GRACE", .1)
+
+    async def run():
+        gateway, cards = setup_gateway(tmp_path)
+        async with await asyncio.start_server(gateway.tcp, "127.0.0.1", 0) as listener:
+            address = listener.sockets[0].getsockname()
+            info = {}
+            lanes = await connect(address, cards[0], resume=info)
+            session = gateway.sessions[info["sid"]]
+            entered, release = asyncio.Event(), asyncio.Event()
+            original = Tcp.write
+            async def delayed_ack(stream, data):
+                if b'"control_resumed":true' in data:
+                    entered.set()
+                    await release.wait()
+                    if not ack_delivered:
+                        raise ConnectionResetError()
+                await original(stream, data)
+            monkeypatch.setattr(Tcp, "write", delayed_ack)
+            try:
+                await lanes[0].write(message(invite("9196")))
+                assert (await control(lanes))["type"] == "RINGING"
+                assert (await control(lanes))["type"] == "ANSWER"
+                await lanes[0].close()
+                async with asyncio.timeout(1):
+                    while session.control_grace is None:
+                        await asyncio.sleep(.001)
+                original_deadline = session.control_grace.when()
+                resumed = Tcp(*await asyncio.open_connection(*address))
+                lanes[0] = resumed
+                await resumed.write(message(auth(cards[0], info["sid"], 0, info["token"]), b""))
+                await asyncio.wait_for(entered.wait(), 1)
+                await asyncio.sleep(max(0, original_deadline - asyncio.get_running_loop().time()) + .03)
+                assert session.control_grace is None and session.call and not session.closed
+                release.set()
+                if ack_delivered:
+                    assert json.loads(await resumed.read())["control_resumed"]
+                    assert session.call.answered and not session.closed
+                else:
+                    with pytest.raises(asyncio.IncompleteReadError):
+                        await resumed.read()
+                    assert session.closed and info["sid"] not in gateway.sessions
+            finally:
+                release.set()
+                await session.close()
+                await asyncio.gather(*(lane.close() for lane in lanes))
     asyncio.run(run())

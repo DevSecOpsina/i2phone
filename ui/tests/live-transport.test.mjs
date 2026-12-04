@@ -172,16 +172,18 @@ function createGateway(card, script = {}) {
       for (const wire of this.reader.push(data)) {
         if (this.laneId === null) {
           const auth = JSON.parse(Buffer.from(wire.subarray(4)).toString());
-          const transcript = ['protocol', 'session_id', 'lane_id', 'operator_extension', 'timestamp_ms', 'nonce_hex']
+          let transcript = ['protocol', 'session_id', 'lane_id', 'operator_extension', 'timestamp_ms', 'nonce_hex']
             .map((key) => String(auth[key])).join('|');
-          const valid = auth.client_pubkey_hex === card.clientPubkeyHex
+          if (auth.resume_token) transcript += '|RESUME1|' + auth.resume_token;
+          const valid = (!auth.resume_token || auth.resume_token === gateway.script.resumeToken) && auth.client_pubkey_hex === card.clientPubkeyHex
             && verify(null, Buffer.from(transcript), publicKey, Buffer.from(auth.signature_hex, 'hex'));
           gateway.auths.push({ ...auth, valid });
           this.laneId = auth.lane_id;
           gateway.lanes.set(this.laneId, this);
           if (this.authMode === 'silent-auth' || gateway.script.silentFirstAuth?.delete(this.laneId)) continue;
+          const recovered = auth.resume_token && auth.lane_id === 0 ? {control_resumed: true, call_state: gateway.callState} : {};
           this.reply(frame('', valid && this.authMode !== 'reject-auth'
-            ? { type: 'AUTH_OK', session_id: auth.session_id, lane_id: auth.lane_id, server_b32: card.serverB32 }
+            ? { type: 'AUTH_OK', session_id: auth.session_id, lane_id: auth.lane_id, server_b32: card.serverB32, ...recovered }
             : { type: 'ERROR', reason: 'authentication failed' }));
         } else if (wire[4] === 1) {
           const message = parseControlFrame(wire);
@@ -197,11 +199,13 @@ function createGateway(card, script = {}) {
             if (gateway.script.registrationError) control('ERROR', { reason: gateway.script.registrationError });
             else if (gateway.lanes.size === 16) control('REGISTERED', {
               operator_extension: card.operatorExtension, lanes: 16, free_sms: true, trial: gateway.script.trial === true,
+              ...(gateway.script.resumeToken && message.control_resume_v1 ? {control_resume_v1: gateway.script.resumeToken} : {}),
             });
             else control('ERROR', { reason: 'REGISTER requires 16 authenticated lanes' });
           } else if (message.type === 'SMS_SEND') {
             control('SMS_RESULT', { accepted: false, detail: 'Out of quota' });
           } else if (message.type === 'INVITE') {
+            gateway.callState = {call_id: message.call_id, answered: gateway.script.autoAnswer, early_media: gateway.script.earlyMedia};
             gateway.redundant = message.redundant_lanes === true;
             gateway.echoed.clear();
             control('RINGING', { call_id: message.call_id, early_media: gateway.script.earlyMedia });
@@ -349,7 +353,7 @@ test('live worker signs 16 lanes, registers, dials with the verified Caller ID a
     assert.equal(auth.total_lanes, 16);
   }
   assert.equal(new Set(gateway.auths.map((auth) => auth.nonce_hex)).size, 16);
-  assert.deepEqual(gateway.controls, [{ laneId: 0, message: { type: 'REGISTER' } }]);
+  assert.deepEqual(gateway.controls, [{ laneId: 0, message: { type: 'REGISTER', control_resume_v1: true } }]);
   assert.equal(laneTelemetry(state).activeLanes, 16);
   assert.equal(laneTelemetry(state).transport, 'live');
   const progress = emitted.filter((entry) => entry.type === 'transport' && entry.payload.mode === 'connecting');
@@ -588,7 +592,7 @@ async function liveCall(t, script, sid) {
   processMessage(state, { type: 'invite', payload: invite }, emit);
   await until(() => of('call-progress').length >= (gateway.script.autoAnswer ? 2 : 1), 'call progress');
   const playedFrames = () => of('playback').flatMap((entry) => entry.payload.frames);
-  return { gateway, state, emit, of, playedFrames, callId: invite.call_id };
+  return { gateway, state, emit, emitted, of, playedFrames, callId: invite.call_id };
 }
 
 test('payload normalization honors typed array offsets and resolves blobs', async () => {
@@ -1393,4 +1397,154 @@ test('an isolated app origin keeps its configured transport when Ygg cannot reac
   assert.equal(setup.primary.configs[0].transport, 'ygg');
   assert.equal(setup.torStarts.length, 0);
   assert.equal(setup.reserve.starts, 0);
+});
+
+test('an answered call retains its engine, healthy media lanes and signed session on control FIN', async t => {
+  const call = await liveCall(t, {resumeToken: '15'.repeat(32)}, 'c');
+  if (!call) return;
+  const {gateway, state, callId} = call;
+  const transport = state.live, engine = transport.engine, sid = transport.sessionId;
+  const original = gateway.lanes.get(0), mediaLane = gateway.lanes.get(3);
+  state.live.retryBaseMs = 40;
+  gateway.drop(0);
+  await until(() => !transport.authenticated.has(0), 'detached control');
+  assert.equal(transport.authenticated.size, 15);
+  assert.equal(state.answered, true);
+  await until(() => transport.authenticated.size === 16, 'resumed control');
+  assert.notEqual(gateway.lanes.get(0), original);
+  assert.equal(gateway.lanes.get(3), mediaLane);
+  assert.equal(state.live, transport);
+  assert.equal(transport.engine, engine);
+  assert.equal(transport.sessionId, sid);
+  assert.equal(state.callId, callId);
+  const proof = gateway.auths.at(-1);
+  assert.ok(proof.valid);
+  assert.equal(proof.session_id, sid);
+  assert.equal(proof.resume_token, gateway.script.resumeToken);
+  assert.ok(!JSON.stringify(call.emitted).includes(gateway.script.resumeToken));
+  assert.notEqual(proof.nonce_hex, gateway.auths[0].nonce_hex);
+  assert.deepEqual(gateway.controls.map(x => x.message.type), ['REGISTER','INVITE']);
+  assert.equal(call.of('call-progress').filter(e => e.payload.state === 'answered').length, 1);
+});
+
+test('the client detects a silent control stream and expires a failed recovery within its bounded window', async t => {
+  const call = await liveCall(t, {resumeToken: '25'.repeat(32)}, 'd');
+  if (!call) return;
+  const {gateway, state} = call, live = state.live;
+  gateway.script.connectFails = true;
+  clearTimeout(live.controlTimer);
+  t.mock.timers.enable({apis:['setTimeout']});
+  live.watchControl();
+  t.mock.timers.tick(15_999);
+  assert.ok(live.authenticated.has(0));
+  t.mock.timers.tick(1);
+  assert.equal(live.authenticated.has(0), false);
+  assert.equal(live.closed, false);
+  assert.equal(state.answered, true);
+  t.mock.timers.tick(46_000);
+  assert.equal(live.closed, true);
+  assert.equal(state.callActive, false);
+  assert.equal(call.of('call-ended').length, 1);
+});
+
+test('control recovery keeps a slow I2P dial and retries a refused stream or an unanswered AUTH', async t => {
+  const call = await liveCall(t, {resumeToken: '56'.repeat(32)}, 'a');
+  if (!call) return;
+  const {gateway, state, callId} = call, live = state.live;
+  const network = gateway.networks[0], connect = network.connect.bind(network);
+  let attempts = 0, completeSlowDial;
+  network.connect = (...args) => {
+    attempts++;
+    if (attempts === 1) return Promise.reject('connect failed: EssentialTaskClosed');
+    if (attempts === 2) return new Promise(resolve => { completeSlowDial = () => resolve(connect(...args)); });
+    return connect(...args);
+  };
+  gateway.script.recoverySteps = ['silent-auth'];
+  clearTimeout(live.controlTimer);
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  t.mock.method(performance, 'now', () => Date.now());
+  gateway.drop(0);
+  await tick();
+  t.mock.timers.tick(2);
+  await tick();
+  assert.equal(attempts, 1);
+  t.mock.timers.tick(4);
+  await tick();
+  assert.equal(attempts, 2);
+  t.mock.timers.tick(18_000);
+  await tick();
+  assert.equal(live.closed, false);
+  completeSlowDial();
+  await tick();
+  await tick();
+  assert.equal(gateway.auths.length, 17, 'the same slow dial reaches signed AUTH');
+  t.mock.timers.tick(13_999);
+  assert.equal(gateway.lanes.get(0).closed, false);
+  t.mock.timers.tick(1);
+  assert.equal(gateway.lanes.get(0).closed, true, 'a silent AUTH expires after the stream opens');
+  t.mock.timers.tick(8);
+  await tick();
+  await tick();
+  await tick();
+  assert.equal(attempts, 3);
+  assert.ok(live.authenticated.has(0));
+  assert.equal(state.live, live);
+  assert.equal(state.callId, callId);
+  assert.deepEqual(gateway.controls.map(e => e.message.type), ['REGISTER', 'INVITE']);
+  assert.equal(gateway.auths.length, 18);
+});
+
+test('a control dial returning after the original recovery deadline is closed without sending AUTH', async t => {
+  const call = await liveCall(t, {resumeToken: '65'.repeat(32)}, 'b');
+  if (!call) return;
+  const {gateway, state} = call, live = state.live;
+  const network = gateway.networks[0], connect = network.connect.bind(network);
+  let completeDial;
+  network.connect = (...args) => new Promise(resolve => { completeDial = () => resolve(connect(...args)); });
+  clearTimeout(live.controlTimer);
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  t.mock.method(performance, 'now', () => Date.now());
+  gateway.drop(0);
+  await tick();
+  t.mock.timers.tick(2);
+  await tick();
+  t.mock.timers.tick(45_997);
+  assert.equal(live.closed, false);
+  t.mock.timers.tick(1);
+  assert.equal(live.closed, true);
+  completeDial();
+  await tick();
+  await tick();
+  assert.equal(gateway.streams.length, 17);
+  assert.equal(gateway.streams.at(-1).closed, true);
+  assert.equal(gateway.auths.length, 16);
+  assert.equal(call.of('call-ended').length, 1);
+});
+
+test('a hangup during control recovery is scoped to the confirmed remote call', async t => {
+  const call = await liveCall(t, {resumeToken: '35'.repeat(32)}, 'e');
+  if (!call) return;
+  const {gateway, state, callId} = call, live = state.live;
+  state.live.retryBaseMs = 40;
+  gateway.drop(0);
+  await until(() => !live.authenticated.has(0), 'disconnected control');
+  live.bye(callId);
+  assert.equal(gateway.controls.some(e => e.message.type === 'BYE'), false);
+  await until(() => gateway.controls.some(e => e.message.type === 'BYE'), 'deferred scoped hangup');
+  assert.deepEqual(gateway.controls.map(e => [e.message.type, e.message.call_id]), [
+    ['REGISTER', undefined], ['INVITE', callId], ['BYE', callId],
+  ]);
+});
+
+test('a remote hangup during control recovery ends the local call without replaying commands', async t => {
+  const call = await liveCall(t, {resumeToken: '45'.repeat(32)}, 'f');
+  if (!call) return;
+  const {gateway, state} = call;
+  state.live.retryBaseMs = 40;
+  gateway.drop(0);
+  await until(() => !state.live.authenticated.has(0), 'disconnected control');
+  gateway.callState = null;
+  await until(() => !state.callActive, 'reconciled remote hangup');
+  assert.equal(state.transport, 'live');
+  assert.deepEqual(gateway.controls.map(e => e.message.type), ['REGISTER', 'INVITE']);
 });

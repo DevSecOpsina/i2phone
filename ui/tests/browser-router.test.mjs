@@ -626,3 +626,164 @@ test('a cold Ygg deadline before the first router event retries Tor with the sam
     assert.deepEqual(configs, [{ transport: 'ygg', ...snapshot }, { transport: 'raw', ...snapshot }]);
   }
 });
+
+test('one hybrid router starts on Ygg while Tor warms and never falls through to native TCP', async t => {
+  const native = () => assert.fail('hybrid IPv4 escaped to the native socket');
+  Object.defineProperty(globalThis, 'gipnyRawSocket', { configurable: true, writable: true, value: native });
+  t.after(() => { delete globalThis.gipnyRawSocket; });
+  let ready, torStatus, starts = 0, yggStops = 0, torStops = 0;
+  const events = [];
+  const router = await BrowserI2PRouter.start({
+    publicBootstrap: meshBootstrap, hybridRoutes: true,
+    startCarrier: async () => meshCarrier(() => { yggStops++; }),
+    startTorClient: ({ onStatus }) => {
+      torStatus = onStatus;
+      return { ready: new Promise(resolve => { ready = resolve; }), close() { torStops++; } };
+    },
+    onBoot: event => events.push(event),
+    module: { start_phone_network(json) {
+      starts++;
+      assert.equal(JSON.parse(json).transport, 'hybrid');
+      assert.equal(globalThis.i2phoneHybridYggReady, true);
+      assert.equal(globalThis.i2phoneHybridTorReady, false);
+      assert.throws(() => globalThis.gipnyRawSocket('8.8.8.8:1024'), /Tor is unavailable/);
+      return { close() {} };
+    } },
+  });
+  try {
+    assert.equal(router.networkTransport, 'hybrid');
+    ready();
+    await tick();
+    assert.equal(globalThis.i2phoneHybridTorReady, true);
+    assert.throws(() => globalThis.gipnyRawSocket('127.0.0.1:9000'), /Invalid public NTCP2 endpoint/);
+    torStatus('failed');
+    assert.equal(globalThis.i2phoneHybridTorReady, false);
+    assert.throws(() => globalThis.gipnyRawSocket('8.8.8.8:1024'), /Tor is unavailable/);
+    assert.equal(router.closed, false);
+    assert.equal(starts, 1);
+    assert.equal(yggStops, 0);
+    assert.ok(events.some(e => e.stage === 'tor' && e.state === 'failed'));
+  } finally { await router.close(); }
+  assert.equal(yggStops, 1);
+  assert.equal(torStops, 1);
+  assert.equal(globalThis.i2phoneHybridTorReady, undefined);
+  assert.equal(globalThis.gipnyRawSocket, native);
+});
+
+test('a hybrid router can start over Tor and add a late Ygg carrier to the same destination', async () => {
+  let resumeYgg, starts = 0, stops = 0;
+  const controller = new AbortController();
+  const router = await BrowserI2PRouter.start({
+    publicBootstrap: meshBootstrap, hybridRoutes: true, signal: controller.signal,
+    startCarrier: () => new Promise(resolve => { resumeYgg = () => resolve(meshCarrier(() => { stops++; })); }),
+    startTorClient: () => ({ ready: Promise.resolve(), close() {} }),
+    module: { start_phone_network(json) {
+      starts++;
+      assert.equal(JSON.parse(json).transport, 'hybrid');
+      assert.equal(globalThis.i2phoneHybridTorReady, true);
+      assert.equal(globalThis.i2phoneHybridYggReady, false);
+      assert.equal(globalThis.gipnyYggSocket, undefined);
+      return { destination: () => 'same destination', close() {} };
+    } },
+  });
+  try {
+    resumeYgg();
+    await tick();
+    assert.equal(globalThis.i2phoneHybridYggReady, true);
+    assert.equal(typeof globalThis.gipnyYggSocket, 'function');
+    assert.equal(router.destination, 'same destination');
+    assert.equal(starts, 1);
+  } finally { controller.abort(); await router.close(); }
+  assert.equal(stops, 1);
+  assert.equal(globalThis.gipnyYggSocket, undefined);
+  assert.equal(globalThis.i2phoneHybridYggReady, undefined);
+});
+
+test('both failed hybrid carriers release their bindings before the deployment retry', async () => {
+  const native = globalThis.gipnyRawSocket;
+  await assert.rejects(BrowserI2PRouter.start({ hybridRoutes: true, publicBootstrap: wsOnlyBootstrap,
+    startCarrier: () => { throw Error('unreachable'); },
+    startTorClient: () => { throw Error('unreachable'); },
+    module: { start_phone_network: () => assert.fail('router started without either carrier') },
+  }), /Both Yggdrasil and Tor are unavailable/);
+  assert.equal(globalThis.gipnyRawSocket, native);
+  assert.equal(globalThis.i2phoneHybridTorReady, undefined);
+});
+
+test('an unavailable Tor carrier retries beside an already usable Ygg router', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let attempts = 0, starts = 0;
+  const router = await BrowserI2PRouter.start({
+    publicBootstrap: meshBootstrap, hybridRoutes: true, startCarrier: () => meshCarrier(() => {}),
+    startTorClient: () => ({ ready: ++attempts === 1 ? Promise.reject(Error('bridge down')) : Promise.resolve(), close() {} }),
+    module: { start_phone_network() { starts++; return { close() {} }; } },
+  });
+  try {
+    assert.equal(globalThis.i2phoneHybridTorReady, false);
+    t.mock.timers.tick(15_000);
+    await tick();
+    assert.equal(attempts, 2);
+    assert.equal(starts, 1);
+    assert.equal(globalThis.i2phoneHybridTorReady, true);
+    assert.equal(globalThis.i2phoneHybridYggReady, true);
+  } finally { await router.close(); }
+});
+
+test('a Ygg reconnect retains one peer poller until the hybrid router closes', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let attempts = 0, polls = 0, peers = 1;
+  globalThis.i2phoneYggPeerCount = () => { polls++; return peers; };
+  t.after(() => { delete globalThis.i2phoneYggPeerCount; });
+  const router = await BrowserI2PRouter.start({
+    publicBootstrap: meshBootstrap, hybridRoutes: true,
+    startCarrier: () => { if (++attempts === 1) throw Error('peer offline'); return meshCarrier(() => {}); },
+    startTorClient: () => ({ ready: Promise.resolve(), close() {} }),
+    module: { start_phone_network: () => ({ close() {} }) },
+  });
+  try {
+    t.mock.timers.tick(15_000);
+    await tick();
+    assert.equal(attempts, 2);
+    for (peers of [1, 0, 1]) {
+      const before = polls;
+      t.mock.timers.tick(3000);
+      await tick();
+      assert.equal(polls, before + 1);
+      assert.equal(globalThis.i2phoneHybridYggReady, peers > 0);
+    }
+  } finally { await router.close(); }
+  const before = polls;
+  t.mock.timers.tick(6000);
+  await tick();
+  assert.equal(polls, before);
+  assert.equal(globalThis.i2phoneHybridYggReady, undefined);
+});
+
+test('aborting hybrid keeps IPv4 off native TCP while Rust drains and discards a late Ygg carrier', async t => {
+  let finishRust, finishYgg, rustStarted, yggStops = 0, nativeDials = 0, lateClosed = 0;
+  const started = new Promise(resolve => { rustStarted = resolve; });
+  const native = () => { nativeDials++; };
+  Object.defineProperty(globalThis, 'gipnyRawSocket', { configurable: true, writable: true, value: native });
+  t.after(() => { delete globalThis.gipnyRawSocket; });
+  const controller = new AbortController();
+  const boot = BrowserI2PRouter.start({ publicBootstrap: meshBootstrap, hybridRoutes: true, signal: controller.signal,
+    startCarrier: () => new Promise(resolve => { finishYgg = () => resolve(meshCarrier(() => { yggStops++; })); }),
+    startTorClient: () => ({ ready: Promise.resolve(), close() {} }),
+    module: { async start_phone_network() {
+      rustStarted();
+      await new Promise(resolve => { finishRust = resolve; });
+      return { close() { lateClosed++; } };
+    } },
+  });
+  await started;
+  controller.abort();
+  await assert.rejects(boot, /aborted/i);
+  assert.throws(() => globalThis.gipnyRawSocket('8.8.8.8:1024'), /Tor is unavailable/);
+  finishYgg(); finishRust();
+  await tick();
+  assert.equal(nativeDials, 0);
+  assert.equal(lateClosed, 1);
+  assert.equal(yggStops, 1);
+  assert.equal(globalThis.gipnyRawSocket, native);
+  assert.equal(globalThis.gipnyYggSocket, undefined);
+});

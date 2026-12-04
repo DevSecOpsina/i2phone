@@ -153,3 +153,50 @@ test('loss of the last mesh peer or resuming offline wakes peering with a cooldo
   await poll(true);
   assert.equal(events.filter(type => type === 'peer-retry').length, 2);
 });
+
+test('hybrid paths require live carriers and authenticated NTCP2, with separate per-route counts', async t => {
+  const { createWorkerState, processMessage } = await import('../worker.js');
+  const state = createWorkerState(null, undefined, { hybridRoutes: true, publicBootstrap: { transport: 'ygg' } });
+  state.router = { networkTransport: 'hybrid' };
+  const gauges = { ntcp2_ygg_connection_count: 0, ntcp2_tor_connection_count: 0 };
+  state.networkMetrics = () => JSON.stringify({ gauges });
+  let neighbors = 2;
+  globalThis.i2phoneYggPeerCount = async () => neighbors;
+  globalThis.i2phoneHybridTorReady = true;
+  t.after(() => { delete globalThis.i2phoneYggPeerCount; delete globalThis.i2phoneHybridTorReady; });
+  const counts = [];
+  const leases = [];
+  const poll = () => processMessage(state, { type: 'peer-count' }, (type, data) => {
+    if (type === 'peer-count') {
+      counts.push([data.paths, data.count, data.yggLinks, data.torLinks, data.i2pLinks]);
+      leases.push([data.yggLeases, data.torLeases]);
+    }
+  });
+  await poll();
+  gauges.ntcp2_ygg_connection_count = 4;
+  await poll();
+  gauges.ntcp2_tor_connection_count = 9;
+  gauges.client_advertised_lease_ygg_count = 2;
+  await poll();
+  neighbors = 0; // The Rust Ygg gauge may outlive the last WSS connection.
+  gauges.client_advertised_lease_tor_count = 1;
+  await poll();
+  globalThis.i2phoneHybridTorReady = false;
+  await poll();
+  assert.deepEqual(counts, [[0,2,0,0,0], [1,2,4,0,4], [2,2,4,9,13], [1,0,0,9,9], [0,0,0,0,0]]);
+  assert.deepEqual(leases, [[0,0], [0,0], [2,0], [2,1], [2,1]]);
+});
+
+test('startup log records inbound lease changes independently of authenticated paths', () => {
+  const worker = new EventTarget();
+  const logs = [];
+  const stop = observeWorker(worker, { active: () => true, logger: { info: value => logs.push(value) } });
+  const event = { type: 'peer-count', transport: 'hybrid', paths: 2, count: 1, yggLinks: 2, torLinks: 3, yggLeases: 1 };
+  for (const torLeases of [0, 0, 1, 'private']) send(worker, { ...event, torLeases });
+  stop();
+  assert.deepEqual(logs.slice(1), [
+    '[i2phone startup] 2/2 paths, 1 Ygg peer, NTCP2 via Ygg/Tor: 2/3',
+    '[i2phone startup] Advertised inbound leases via Ygg/Tor: 1/0',
+    '[i2phone startup] Advertised inbound leases via Ygg/Tor: 1/1',
+  ]);
+});

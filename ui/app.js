@@ -7,7 +7,7 @@ import { attachLocalPeerSockets, usesLocalPeerSockets } from './local-peer-socke
 import { voiceChoice } from './voice-choice.js';
 import { scriptURL } from './script-url.js';
 import { observeWorker, startupNotice } from './worker-diagnostics.js';
-import { publicBootstrap } from './public-bootstrap.js';
+import * as deployment from './public-bootstrap.js';
 import { eligibleYggPeers, cardBootstrapError, fullTrialRequired, missingPublicBootstrap, mixedBootstrap, isStartupReason } from './router-bootstrap.js';
 import { connectionProgress } from './connection-progress.js';
 import { bytesToHex } from './encoding.js';
@@ -36,6 +36,7 @@ import {
   shutdownAudio, preloadAudioWorklet,
 } from './handset-audio.js';
 
+const { publicBootstrap } = deployment;
 const outgoingVoice = voiceChoice(element('voice-choice'), element('voice-setting'), () => {
   // Run in the actual click event while the browser grants audio activation.
   try { ensureAudioContext(); } catch { /* startAudio reports failures */ }
@@ -158,6 +159,7 @@ const startupLogger = {
 };
 const peerLink = element('peer-link');
 const peerCaption = element('peer-caption');
+const peerDetail = element('peer-detail');
 const rawDirect = publicBootstrap?.transport === 'raw';
 const tracksDirectPeers = rawDirect || publicBootstrap?.transport === 'ygg';
 function requestPeerCount(retryIfOffline = false) {
@@ -166,25 +168,33 @@ function requestPeerCount(retryIfOffline = false) {
 
 // Display the transport measurement from this handset’s worker.
 function trackDirectPeers(worker) {
-  let transport = publicBootstrap.transport;
+  const hybrid = deployment.hybridRoutes && publicBootstrap.transport === 'ygg' && location.protocol !== 'isolated-app:';
+  let transport = hybrid ? 'hybrid' : publicBootstrap.transport;
+  let paths = 0, yggLinks = 0, torLinks = 0;
   let searching = false;
   let wasConnected = false;
   let count = 0;
   let i2pLinks = 0;
   function render() {
-    const mode = count ? 'linked' : searching ? 'searching' : 'idle';
+    const mode = hybrid && paths === 1 ? 'partial' : (hybrid ? paths : count) ? 'linked' : searching ? 'searching' : 'idle';
     const name = transport === 'raw' ? 'I2P link' : 'direct peer';
     const status = wasConnected ? 'Reconnecting' : 'Searching';
     const direct = count ? `${count} ${name}${count === 1 ? '' : 's'} connected`
       : searching ? `0 ${name}s · ${status}` : `0 ${name}s connected`;
     let caption = direct;
-    if (transport === 'tor') {
+    if (hybrid) {
+      const active = paths === 2 ? 'Ygg + Tor' : yggLinks ? 'Ygg active' : torLinks ? 'Tor active' : 'Connecting';
+      caption = `${paths}/2 paths · ${active}`;
+      const detail = `${count} Ygg ${count === 1 ? 'peer' : 'peers'} · NTCP2 ${yggLinks} Ygg / ${torLinks} Tor`;
+      if (peerDetail.textContent !== detail) peerDetail.textContent = detail;
+    } else if (transport === 'tor') {
       caption = count ? `Tor · ${count} I2P ${count === 1 ? 'link' : 'links'}`
         : searching ? 'Tor · Finding I2P links' : 'Tor · 0 I2P links';
     } else if (transport === 'ygg' && count > 0 && i2pLinks > 0) {
       caption = `${count} Yggdrasil ${count === 1 ? 'peer' : 'peers'} · ${i2pLinks} I2P ${i2pLinks === 1 ? 'link' : 'links'}`;
     }
     peerLink.dataset.state = mode;
+    peerDetail.hidden = !hybrid;
     if (peerCaption.textContent !== caption) peerCaption.textContent = caption;
     peerLink.hidden = false;
   }
@@ -193,13 +203,15 @@ function trackDirectPeers(worker) {
     if (worker !== (state.worker ?? preparedWorker)) return;
     count = 0;
     i2pLinks = 0;
+    paths = yggLinks = torLinks = 0;
     searching = false;
     render();
   });
   worker.addEventListener('message', ({ data }) => {
     if (worker !== (state.worker ?? preparedWorker)) return;
+    if (data.type === 'path-status') { requestPeerCount(); return; }
     if (data.type === 'transport' && ['ygg', 'tor', 'ntcp2'].includes(data.boot?.stage)) {
-      const next = data.boot.stage === 'ntcp2' ? transport : data.boot.stage;
+      const next = hybrid || data.boot.stage === 'ntcp2' ? transport : data.boot.stage;
       if (next !== transport) { count = 0; i2pLinks = 0; }
       transport = next;
       searching = true;
@@ -207,6 +219,9 @@ function trackDirectPeers(worker) {
       requestPeerCount();
     } else if (data.type === 'peer-count' && Number.isSafeInteger(data.count) && data.count >= 0) {
       transport = data.transport ?? 'ygg';
+      paths = data.paths ?? 0;
+      yggLinks = data.yggLinks ?? 0;
+      torLinks = data.torLinks ?? 0;
       count = data.count;
       if (count > 0) wasConnected = true;
       i2pLinks = Number.isSafeInteger(data.i2pLinks) ? data.i2pLinks : 0;
@@ -214,6 +229,7 @@ function trackDirectPeers(worker) {
     } else if (data.type === 'transport' && ['offline', 'expired', 'loopback'].includes(data.mode)) {
       count = 0;
       i2pLinks = 0;
+      paths = yggLinks = torLinks = 0;
       searching = false;
       render();
     }

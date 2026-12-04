@@ -1,0 +1,352 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -140,6 +140,13 @@
+         use crate::socket::DirectRoute;
+         crate::socket::hybrid_mode() && !(DirectRoute::Raw.ready() && DirectRoute::Ygg.ready())
+     }
++    fn track_client_inbound(id: emissary_core::primitives::TunnelId, hop: Option<&emissary_core::primitives::RouterId>) {
++        crate::socket::track_inbound(id, hop);
++    }
++    fn inbound_carrier(id: emissary_core::primitives::TunnelId) -> Option<(bool, bool)> {
++        crate::socket::inbound_carrier(id)
++    }
++    fn advertised_inbound(ygg: usize, tor: usize) { crate::metrics::advertised_inbound(ygg, tor); }
+     fn track_client_outbound(id: emissary_core::primitives::TunnelId, hop: Option<&emissary_core::primitives::RouterId>) {
+         crate::socket::track_outbound(id, hop);
+     }
+--- a/src/metrics.rs
++++ b/src/metrics.rs
+@@ -40,6 +40,15 @@
+ 
+ pub fn metrics_snapshot() -> MetricsSnapshot {
+     CURRENT.with(|current| current.borrow().lock().unwrap().clone())
++}
++
++pub(crate) fn advertised_inbound(ygg: usize, tor: usize) {
++    CURRENT.with(|current| {
++        let state = current.borrow();
++        let mut snapshot = state.lock().unwrap();
++        snapshot.gauges.insert("client_advertised_lease_ygg_count", ygg as u64);
++        snapshot.gauges.insert("client_advertised_lease_tor_count", tor as u64);
++    });
+ }
+ 
+ pub(crate) fn client_event(name: &'static str, value: usize) {
+--- a/src/socket.rs
++++ b/src/socket.rs
+@@ -38,6 +38,8 @@
+     /// peer's NTCP2 address; no forwarder URL or capability is configured.
+     static RAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+     // Accepted sessions only. RouterInfos may advertise more than one family.
++    static INBOUND_CARRIERS: RefCell<std::collections::HashMap<emissary_core::primitives::TunnelId, (emissary_core::primitives::RouterId, DirectRoute)>> =
++        RefCell::new(std::collections::HashMap::new());
+     static OUTBOUND_CARRIERS: RefCell<std::collections::HashMap<emissary_core::primitives::TunnelId, (emissary_core::primitives::RouterId, DirectRoute)>> =
+         RefCell::new(std::collections::HashMap::new());
+     static ACTIVE_CARRIERS: RefCell<std::collections::HashMap<emissary_core::primitives::RouterId, DirectRoute>> =
+@@ -68,6 +70,28 @@
+         js_sys::Reflect::get(&js_sys::global(), &flag.into()).ok()
+             .and_then(|value| value.as_bool()).unwrap_or(true)
+     }
++}
++
++pub(crate) fn track_inbound(id: emissary_core::primitives::TunnelId, hop: Option<&emissary_core::primitives::RouterId>) {
++    if !hybrid_mode() { return; }
++    INBOUND_CARRIERS.with(|tunnels| {
++        let mut tunnels = tunnels.borrow_mut();
++        if let Some((hop, route)) = hop.and_then(|hop| active_carrier(hop).map(|route| (hop, route))) {
++            tunnels.insert(id, (hop.clone(), route));
++        } else {
++            tunnels.remove(&id);
++        }
++    });
++}
++
++pub(crate) fn inbound_carrier(id: emissary_core::primitives::TunnelId) -> Option<(bool, bool)> {
++    INBOUND_CARRIERS.with(|tunnels| {
++        let tunnels = tunnels.borrow();
++        let (hop, built) = tunnels.get(&id)?;
++        let live = active_carrier(hop);
++        let route = live.unwrap_or(*built);
++        Some((route == DirectRoute::Ygg, live.is_some() && route.ready()))
++    })
+ }
+ 
+ pub(crate) fn track_outbound(id: emissary_core::primitives::TunnelId, hop: Option<&emissary_core::primitives::RouterId>) {
+@@ -177,6 +201,7 @@
+ ) -> Result<(), &'static str> {
+     ACTIVE_CARRIERS.with(|peers| peers.borrow_mut().clear());
+     OUTBOUND_CARRIERS.with(|tunnels| tunnels.borrow_mut().clear());
++    INBOUND_CARRIERS.with(|tunnels| tunnels.borrow_mut().clear());
+     RAW.with(|value| value.set(false));
+     YGG.with(|value| value.set(false));
+     HYBRID.with(|value| value.set(false));
+--- a/upstream/emissary/emissary-core/src/destination/lease_set.rs
++++ b/upstream/emissary/emissary-core/src/destination/lease_set.rs
+@@ -170,6 +170,9 @@
+ 
+ /// Local lease set manager.
+ pub struct LeaseSetManager<R: Runtime> {
++    // Detect losses even when no new tunnel is built. Per-tunnel reachability
++    // comes from the accepted adjacent NTCP2 link, not its published address.
++    carrier_refresh: Option<(R::Timer, Vec<u32>, u64)>,
+     /// ID of the local destination.
+     destination_id: DestinationId,
+ 
+@@ -249,6 +252,9 @@
+         lease_set: Bytes,
+     ) -> Self {
+         let key = Bytes::from(destination_id.to_vec());
++        let carrier_refresh = R::diversify_one_hop().then(|| (
++            R::timer(Duration::from_secs(3)), Self::reachable_inbound(tunnels.iter()), R::time_since_epoch().as_secs()
++        ));
+         let state = if unpublished {
+             PublishState::Inactive
+         } else {
+@@ -266,6 +272,7 @@
+             expiring_tunnels: HashSet::new(),
+             floodfills: HashMap::new(),
+             key,
++            carrier_refresh,
+             lease_set,
+             netdb_handle,
+             noise_ctx,
+@@ -299,6 +306,19 @@
+ 
+     /// Register new lease set for the [`Destination`].
+     pub fn register_lease_set(&mut self, lease_set: Bytes) {
++        if let Some((_, advertised, last_signed)) = &mut self.carrier_refresh {
++            let ready = Self::reachable_inbound(self.tunnels.values());
++            let now = R::time_since_epoch().as_secs();
++            // Peers can ignore a replacement with the same published second.
++            // Leave an equal-timestamp change pending for the next timer tick.
++            if now > *last_signed {
++                if !self.unpublished && !ready.is_empty() && advertised.iter().any(|id| !ready.contains(id)) {
++                    self.state = PublishState::AwaitingLeaseSet;
++                }
++                *advertised = ready;
++                *last_signed = now;
++            }
++        }
+         self.lease_set = lease_set;
+ 
+         if self.unpublished {
+@@ -404,6 +424,27 @@
+                 }
+             }
+         }
++    }
++
++    fn reachable_inbound<'a>(leases: impl Iterator<Item = &'a Lease>) -> Vec<u32> {
++        let mut ready = leases.filter(|lease| matches!(R::inbound_carrier(lease.tunnel_id), Some((_, true))))
++            .map(|lease| u32::from(lease.tunnel_id)).collect::<Vec<_>>();
++        ready.sort_unstable();
++        ready
++    }
++
++    pub(super) fn poll_carrier_change(&mut self, cx: &mut Context<'_>) -> Option<Vec<Lease>> {
++        let (timer, advertised, last_signed) = self.carrier_refresh.as_mut()?;
++        if timer.poll_unpin(cx).is_pending() { return None; }
++        *timer = R::timer(Duration::from_secs(3));
++        let _ = timer.poll_unpin(cx);
++        let ready = Self::reachable_inbound(self.tunnels.values());
++        let now = R::time_since_epoch().as_secs();
++        if ready.is_empty() || ready == *advertised || now <= *last_signed { return None; }
++        *advertised = ready;
++        if !self.unpublished { self.state = PublishState::AwaitingLeaseSet; }
++        R::client_event("client_carrier_leaseset_refresh_count", 1);
++        Some(self.tunnels.values().cloned().collect())
+     }
+ 
+     /// Register [`Lease`] for a newly built inbound tunnel.
+@@ -1175,6 +1216,41 @@
+         }
+ 
+         assert!(std::matches!(manager.state, PublishState::Inactive));
++    }
++
++    #[tokio::test(start_paused = true)]
++    async fn carrier_loss_and_return_request_new_leases_without_another_tunnel_build() {
++        use crate::runtime::mock::INBOUND_CARRIER_MASK;
++        INBOUND_CARRIER_MASK.scope(std::cell::Cell::new(3), async {
++            let (tp, _tm, _tx, _rx) = TunnelPoolHandle::create();
++            let (netdb, _actions) = NetDbHandle::create();
++            let (ls, key) = LeaseSet2::random();
++            let now = MockRuntime::time_since_epoch();
++            let leases = [7, 8].map(|id| Lease { router_id: RouterId::random(),
++                tunnel_id: TunnelId::from(id), expires: now + Duration::from_secs(600) });
++            let mut manager = LeaseSetManager::<MockRuntime>::new(
++                leases.to_vec(), ls.header.destination.id(), tp.sender(), 2, netdb,
++                NoiseContext::new(StaticPrivateKey::random(MockRuntime::rng()), Bytes::from_static(b"fixture")),
++                ProfileStorage::new(&[], &[], None), true, Bytes::from(ls.serialize(&key)),
++            );
++            let poll = |mgr: &mut LeaseSetManager<MockRuntime>| {
++                let waker = futures::task::noop_waker();
++                mgr.poll_carrier_change(&mut Context::from_waker(&waker))
++            };
++            // A carrier disappeared after the current signed advertisement.
++            manager.carrier_refresh.as_mut().unwrap().2 = 0;
++            INBOUND_CARRIER_MASK.with(|mask| mask.set(1));
++            tokio::time::advance(Duration::from_secs(4)).await;
++            assert!(poll(&mut manager).is_some());
++            tokio::time::advance(Duration::from_secs(4)).await;
++            assert!(poll(&mut manager).is_none());
++            INBOUND_CARRIER_MASK.with(|mask| mask.set(0));
++            tokio::time::advance(Duration::from_secs(4)).await;
++            assert!(poll(&mut manager).is_none());
++            INBOUND_CARRIER_MASK.with(|mask| mask.set(3));
++            tokio::time::advance(Duration::from_secs(4)).await;
++            assert!(poll(&mut manager).is_some());
++        }).await;
+     }
+ 
+     #[tokio::test(start_paused = true)]
+--- a/upstream/emissary/emissary-core/src/destination/mod.rs
++++ b/upstream/emissary/emissary-core/src/destination/mod.rs
+@@ -815,6 +815,9 @@
+     type Item = DestinationEvent;
+ 
+     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
++        if let Some(leases) = self.lease_set_manager.poll_carrier_change(cx) {
++            return Poll::Ready(Some(DestinationEvent::CreateLeaseSet { leases }));
++        }
+         loop {
+             match self.tunnel_pool_handle.poll_next_unpin(cx) {
+                 Poll::Pending => break,
+--- a/upstream/emissary/emissary-core/src/runtime/mock.rs
++++ b/upstream/emissary/emissary-core/src/runtime/mock.rs
+@@ -371,9 +371,16 @@
+ 
+ tokio::task_local! {
+     pub(crate) static OFFLINE_OUTBOUND: crate::primitives::TunnelId;
++    pub(crate) static INBOUND_CARRIER_MASK: std::cell::Cell<u8>;
+ }
+ 
+ impl Runtime for MockRuntime {
++    fn diversify_one_hop() -> bool { INBOUND_CARRIER_MASK.try_with(|_| ()).is_ok() }
++    fn inbound_carrier(id: crate::primitives::TunnelId) -> Option<(bool, bool)> {
++        let ygg = u32::from(id) == 7;
++        INBOUND_CARRIER_MASK.try_with(|mask| (ygg, mask.get() & if ygg { 2 } else { 1 } != 0)).ok()
++    }
++
+     fn outbound_available(id: crate::primitives::TunnelId) -> bool {
+         OFFLINE_OUTBOUND.try_with(|down| id != *down).unwrap_or(true)
+     }
+--- a/upstream/emissary/emissary-core/src/runtime/mod.rs
++++ b/upstream/emissary/emissary-core/src/runtime/mod.rs
+@@ -181,6 +181,10 @@
+     fn reserve_carrier_slot() -> bool { false }
+     fn warm_carrier(_ipv6: bool) -> bool { false }
+     fn both_carriers_connected() -> bool { false }
++    fn track_client_inbound(_id: crate::primitives::TunnelId, _hop: Option<&crate::primitives::RouterId>) {}
++    /// Family and observed reachability of a local one-hop inbound tunnel.
++    fn inbound_carrier(_id: crate::primitives::TunnelId) -> Option<(bool, bool)> { None }
++    fn advertised_inbound(_ygg: usize, _tor: usize) {}
+     fn track_client_outbound(_id: crate::primitives::TunnelId, _hop: Option<&crate::primitives::RouterId>) {}
+     fn outbound_available(_id: crate::primitives::TunnelId) -> bool { true }
+     fn active_carrier_ipv6(_id: &crate::primitives::RouterId) -> Option<bool> { None }
+--- a/upstream/emissary/emissary-core/src/sam/session.rs
++++ b/upstream/emissary/emissary-core/src/sam/session.rs
+@@ -74,6 +74,40 @@
+     leases
+ }
+ 
++// A full LeaseSet must include a usable reverse path on each live carrier.
++// Prefer proven one-hop neighbours; if none are known keep the ordinary leases
++// so a temporary lack of carrier information cannot create an empty LeaseSet.
++fn local_leases<R: Runtime>(leases: Vec<Lease>) -> Vec<Lease> {
++    if !R::diversify_one_hop() { return advertised_leases(leases); }
++    let selected = select_carrier_leases(leases, |lease| R::inbound_carrier(lease.tunnel_id));
++    let (mut ygg, mut tor) = (0, 0);
++    for lease in &selected {
++        match R::inbound_carrier(lease.tunnel_id) {
++            Some((true, true)) => ygg += 1,
++            Some((false, true)) => tor += 1,
++            _ => {}
++        }
++    }
++    R::advertised_inbound(ygg, tor);
++    selected
++}
++
++fn select_carrier_leases(mut leases: Vec<Lease>, carrier: impl Fn(&Lease) -> Option<(bool, bool)>) -> Vec<Lease> {
++    if !leases.iter().any(|lease| matches!(carrier(lease), Some((_, true)))) {
++        return advertised_leases(leases);
++    }
++    leases.retain(|lease| matches!(carrier(lease), Some((_, true))));
++    leases.sort_unstable_by_key(|lease| (core::cmp::Reverse(lease.expires), u32::from(lease.tunnel_id)));
++    if leases.len() > 16 {
++        let first = carrier(&leases[0]);
++        if let Some(other) = leases.iter().position(|lease| carrier(lease) != first) {
++            if other >= 16 { leases.swap(15, other); }
++        }
++        leases.truncate(16);
++    }
++    leases
++}
++
+ /// Active SAMv3 session.
+ pub struct SamSession<R: Runtime> {
+     /// Address book.
+@@ -221,7 +255,7 @@
+                         published: R::time_since_epoch().as_secs() as u32,
+                     },
+                     public_keys: public_key_context.public_keys(),
+-                    leases: advertised_leases(inbound.values().cloned().collect()),
++                    leases: local_leases::<R>(inbound.values().cloned().collect()),
+                 }
+                 .serialize(&signing_key),
+             );
+@@ -1375,7 +1409,7 @@
+                                 published: R::time_since_epoch().as_secs() as u32,
+                             },
+                             public_keys: self.public_key_context.public_keys(),
+-                            leases: advertised_leases(leases),
++                            leases: local_leases::<R>(leases),
+                         }
+                         .serialize(&self.signing_key),
+                     );
+@@ -1443,6 +1477,26 @@
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn hybrid_lease_set_keeps_both_families_and_withdraws_a_lost_return_path() {
++        use crate::primitives::{RouterId, TunnelId};
++        let leases = (0..17).map(|i| Lease {
++            tunnel_id: TunnelId::from(i), router_id: RouterId::random(),
++            expires: Duration::from_secs(600 + i as u64),
++        }).collect::<Vec<_>>();
++        // The only Tor lease is also the oldest and would ordinarily be dropped.
++        let both = super::select_carrier_leases(leases.clone(), |lease| Some((u32::from(lease.tunnel_id) > 0, true)));
++        assert_eq!(both.len(), 16);
++        assert!(both.iter().any(|lease| u32::from(lease.tunnel_id) == 0));
++        let tor = super::select_carrier_leases(leases.clone(), |lease| {
++            let ygg = u32::from(lease.tunnel_id) > 0;
++            Some((ygg, !ygg))
++        });
++        assert_eq!(tor.len(), 1);
++        assert_eq!(tor[0].tunnel_id, TunnelId::from(0));
++        assert_eq!(super::select_carrier_leases(leases, |_| None).len(), 16);
++    }
++
+     #[test]
+     fn rollover_advertises_sixteen_longest_lived_leases() {
+         let leases = (0..18u32).map(|i| crate::primitives::Lease {
+--- a/upstream/emissary/emissary-core/src/tunnel/pool/selector.rs
++++ b/upstream/emissary/emissary-core/src/tunnel/pool/selector.rs
+@@ -773,6 +773,7 @@
+         router_id: RouterId,
+         hops: HashSet<RouterId>,
+     ) {
++        if hops.len() == 1 { R::track_client_inbound(tunnel_id, hops.iter().next()); }
+         self.exploratory.add_tunnel(&hops);
+         self.inbound.insert(tunnel_id, (router_id, hops));
+     }
+@@ -786,6 +787,7 @@
+ 
+     fn remove_inbound_tunnel(&mut self, tunnel_id: &TunnelId) {
+         if let Some((_, hops)) = self.inbound.remove(tunnel_id) {
++            if hops.len() == 1 { R::track_client_inbound(*tunnel_id, None); }
+             self.exploratory.remove_tunnel(&hops);
+         }
+     }

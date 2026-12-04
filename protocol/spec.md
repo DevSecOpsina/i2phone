@@ -114,6 +114,16 @@ The client opens exactly `N = 16` parallel I2P Streaming connections (`lane_id =
    }
    ```
 
+#### Resuming a call after the loss of lane 0
+
+The client can include `"control_resume_v1": true` in `REGISTER`. A supporting server returns a random, 64-character lowercase hexadecimal token in the `control_resume_v1` field of `REGISTERED`. The client holds it in memory for this session. Peers that omit this negotiation retain the original lane lifecycle.
+
+During a call the server can probe the control stream with `PING` carrying `purpose: "control_resume_v1"` and a fresh nonce. A matching `PONG` acknowledges the probe. When the control stream disconnects or times out, the server retains the call and its SIP dialog for up to 30 seconds. Available media lanes can continue carrying audio.
+
+The client opens a replacement stream and sends a fresh, signed `AUTH` for the same session and lane. It includes `resume_token` and appends the ASCII string `|RESUME1|` followed by that token to the original signing transcript. The gateway verifies the token, signature, timestamp, nonce and lane ownership. For a successful control-lane resume, lane 0 receives `AUTH_OK` with `control_resumed: true` and the current `call_state` (null, or the call ID and its answer and early-media flags). The client reconciles its state with this reply. The existing registration and SIP dialog stay in place. Commands such as `INVITE` and `DTMF` are never replayed automatically. When the grace period expires the gateway releases the session and ends the call.
+
+If the user hangs up while control is unavailable, an open tab can deliver the pending `BYE` when it recovers that exact call ID. Closing the tab discards the pending command. The gateway may then hold the SIP dialog until it detects the interruption and its grace period expires.
+
 ### 3.2 Call Signaling Messages (Control Frames on Lane 0)
 All frames are prefixed with `[u32_be length][u8 frame_kind]`:
 - `frame_kind = 0x01`: JSON Control Message (`REGISTER`, `REGISTERED`, `INVITE`, `RINGING`, `ANSWER`, `DTMF`, `BYE`, `PING`, `PONG`, `ERROR`).

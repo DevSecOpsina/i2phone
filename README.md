@@ -10,11 +10,10 @@ runners. No backroom, no cooked binaries.
 No big secret here. Your browser runs a real I2P router (Emissary compiled to
 WebAssembly) with a fresh, memory-only I2P identity on every start. The
 softphone opens 16 application streams to your card's I2P address through that
-router. On the public site an ordinary tab tries Yggdrasil first. When it
-cannot build the route, a dedicated worker starts Tor through Snowflake
-and connects the I2P router to public NTCP2 peers through Tor exits. The
-installed Chrome IWA can use Direct Sockets for those public I2P peers.
-The handset displays its current transport and number of active links.
+router. Ordinary tabs connect it to Yggdrasil over WebSockets and public IPv4
+NTCP2 peers over Tor simultaneously. The handset shows which paths have
+authenticated I2P links. One path can carry a call while the other connects.
+The installed Chrome IWA can use Direct Sockets to public I2P peers.
 Regular cards offer a local preview while offline. Trial calls require a live
 connection. A saved card connects on page load. The handset shows progress
 until the gateway confirms registration. Idle lines send no periodic phone messages.

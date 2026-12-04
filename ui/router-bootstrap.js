@@ -78,6 +78,7 @@ export const WASM_UNAVAILABLE = 'Calls require WebAssembly. Allow WebAssembly fo
 export const YGG_PEER_UNAVAILABLE = 'No Yggdrasil peer accepted the connection.';
 export const YGG_START_FAILED = 'The Yggdrasil network stack could not start.';
 export const TOR_BOOT_UNAVAILABLE = 'Tor could not start through a public bridge.';
+export const HYBRID_PATHS_UNAVAILABLE = 'Both Yggdrasil and Tor are unavailable.';
 export const TOR_PATH_TIMEOUT = 'Tor connected, but I2P paths did not become ready in time.';
 
 const snapshotInvalid = 'Public I2P snapshot verification failed';
@@ -85,7 +86,7 @@ const snapshotExpired = 'Public I2P snapshot verification failed: snapshot expir
 const snapshotUnavailable = 'Public I2P snapshot could not be downloaded.';
 const startupReasons = new Set([snapshotInvalid, snapshotExpired, snapshotUnavailable,
   WASM_UNAVAILABLE, YGG_PEER_UNAVAILABLE, YGG_START_FAILED, YGG_WSS_REQUIRED,
-  TOR_BOOT_UNAVAILABLE, TOR_PATH_TIMEOUT, 'I2P bootstrap unavailable', 'I2P router startup timed out']);
+  TOR_BOOT_UNAVAILABLE, TOR_PATH_TIMEOUT, HYBRID_PATHS_UNAVAILABLE, 'I2P bootstrap unavailable', 'I2P router startup timed out']);
 export const isStartupReason = reason => startupReasons.has(reason);
 
 export function cardBootstrapError(card, config) {

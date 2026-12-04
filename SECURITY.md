@@ -100,7 +100,7 @@ Card integrity has two layers:
 
 ## Browser router and NTCP2 bridge trust boundary
 
-The public handset opens its phone streams to the card's I2P Destination. An ordinary tab connects to public Yggdrasil peers. If the initial route fails, Arti starts in a separate worker, checks the Tor directory and uses a Tor exit to connect to public IPv4 NTCP2 peers. The Snowflake bridge sees the browser's IP. The exit sees the public I2P peer's address and the encrypted NTCP2 traffic. GitHub serves the app and the signed I2P bootstrap data over HTTPS. The local startup log records transport stages and connection counts.
+The public handset opens its phone streams to the card's I2P Destination. An ordinary tab on the public site starts Yggdrasil and a separate Arti worker concurrently. Arti checks the Tor directory and uses Tor exits to connect to public IPv4 NTCP2 peers. The two paths share one browser router identity and application Destination. I2P peers on different paths that exchange observations may correlate that router identity and its timing. The Snowflake bridge sees the browser's IP. The exit sees the public I2P peer's address and the encrypted NTCP2 traffic. GitHub serves the app and the signed I2P bootstrap data over HTTPS. The local startup log records transport stages and connection counts.
 
 Separate deployments can configure an NTCP2 bridge (`i2phone-forwarder`, behind nginx) to reach public peers. The following bridge-specific observations apply to those deployments.
 

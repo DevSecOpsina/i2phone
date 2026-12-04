@@ -1,0 +1,896 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -121,8 +121,51 @@
+ 
+ impl Runtime for BrowserRuntime {
+     const TCP_LISTENER_SUPPORTED: bool = false;
+-    fn tcp_listener_supported() -> bool { crate::socket::ygg_mode() }
++    fn tcp_listener_supported() -> bool {
++        crate::socket::ygg_mode() && (!crate::socket::hybrid_mode() || crate::unsupported::ygg_endpoint().is_some())
++    }
++    fn tcp_ipv4_listener_supported() -> bool { false }
++    fn diversify_one_hop() -> bool { crate::socket::hybrid_mode() }
++    fn warm_carrier(ipv6: bool) -> bool {
++        use crate::socket::{active_count, DirectRoute};
++        let route = if ipv6 { DirectRoute::Ygg } else { DirectRoute::Raw };
++        crate::socket::hybrid_mode() && route.ready() && active_count(route) < 2
++    }
++    fn both_carriers_connected() -> bool {
++        use crate::socket::{active_count, DirectRoute};
++        crate::socket::hybrid_mode() && [DirectRoute::Raw, DirectRoute::Ygg]
++            .iter().all(|route| route.ready() && active_count(*route) > 0)
++    }
++    fn reserve_carrier_slot() -> bool {
++        use crate::socket::DirectRoute;
++        crate::socket::hybrid_mode() && !(DirectRoute::Raw.ready() && DirectRoute::Ygg.ready())
++    }
++    fn track_client_outbound(id: emissary_core::primitives::TunnelId, hop: Option<&emissary_core::primitives::RouterId>) {
++        crate::socket::track_outbound(id, hop);
++    }
++    fn outbound_available(id: emissary_core::primitives::TunnelId) -> bool {
++        crate::socket::outbound_available(id)
++    }
++    fn active_carrier_ipv6(id: &emissary_core::primitives::RouterId) -> Option<bool> {
++        crate::socket::active_carrier(id).map(|route| route == crate::socket::DirectRoute::Ygg)
++    }
++    fn carrier_peer_priority(router: &emissary_core::primitives::RouterInfo, prefer_ipv6: bool) -> u8 {
++        crate::socket::carrier_priority(router, prefer_ipv6)
++    }
++    fn ntcp2_carrier_gauge(id: &emissary_core::primitives::RouterId, address: std::net::SocketAddr, opened: bool) -> Option<&'static str> {
++        use crate::socket::DirectRoute;
++        if !crate::socket::hybrid_mode() { return None; }
++        let route = DirectRoute::for_hybrid(address)?;
++        crate::socket::record_carrier(id, route, opened);
++        Some(match route {
++            DirectRoute::Raw => "ntcp2_tor_connection_count",
++            DirectRoute::Ygg => "ntcp2_ygg_connection_count",
++        })
++    }
+     fn can_dial_ntcp2_address(address: std::net::SocketAddr) -> bool {
++        if crate::socket::hybrid_mode() {
++            return crate::socket::DirectRoute::for_hybrid(address).is_some_and(|route| route.ready());
++        }
+         !crate::socket::ygg_mode() || crate::ntcp2::is_ygg_address(address)
+     }
+     fn can_select_tunnel_peer(router: &emissary_core::primitives::RouterInfo) -> bool {
+@@ -131,7 +174,7 @@
+             emissary_core::primitives::RouterAddress::Ntcp2 {
+                 static_key: emissary_core::crypto::StaticPublicKey::X25519(_),
+                 iv: Some(_), socket_address: Some(address), ..
+-            } if crate::ntcp2::is_ygg_address(*address)
++            } if Self::can_dial_ntcp2_address(*address)
+         ))
+     }
+     fn memory_stream_pair() -> Option<(Self::TcpStream, Self::TcpStream)> {
+--- a/src/network.rs
++++ b/src/network.rs
+@@ -67,7 +67,7 @@
+     let cfg: ConfigDto =
+         serde_json::from_str(config_json).map_err(|e| format!("invalid config JSON: {e}"))?;
+ 
+-    if !matches!(cfg.transport.as_str(), "wss" | "webrtc" | "raw" | "ygg") {
++    if !matches!(cfg.transport.as_str(), "wss" | "webrtc" | "raw" | "ygg" | "hybrid") {
+         return Err("unknown browser transport".into());
+     }
+ 
+@@ -92,7 +92,7 @@
+         return Err("snapshot SHA256 must contain 64 hex digits".into());
+     }
+ 
+-    if cfg.transport == "raw" || cfg.transport == "ygg" {
++    if matches!(cfg.transport.as_str(), "raw" | "ygg" | "hybrid") {
+         // Direct Sockets: the browser opens TCP itself, so a forwarder or
+         // capability would be silently ignored. Reject them explicitly.
+         if cfg.forwarder_url.is_some() || cfg.capability.is_some() {
+@@ -483,7 +483,12 @@
+                 "active",
+                 "Fetching NetDb bootstrap snapshot",
+             );
+-            let mut snapshot = if config.transport == "ygg" {
++            let hybrid = config.transport == "hybrid";
++            let mut snapshot = if hybrid {
++                // Both families come from the same digest-pinned archive. A local
++                // cache containing just one family must not hide the other.
++                bootstrap::fetch_snapshot(&config.snapshot_url, &config.snapshot_sha256).await
++            } else if config.transport == "ygg" {
+                 bootstrap::bootstrap_routers_ygg(&config.snapshot_url, &config.snapshot_sha256).await
+             } else {
+                 bootstrap::bootstrap_routers(&config.snapshot_url, &config.snapshot_sha256).await
+@@ -495,7 +500,7 @@
+                 // the router may learn additional network RIs over I2P later.
+                 snapshot.routers.retain(|bytes| crate::ntcp2::verified_ygg_peer(bytes).is_ok());
+                 if snapshot.routers.is_empty() { return Err("snapshot contains no verified Yggdrasil NTCP2 peer".to_string()); }
+-            } else {
++            } else if !hybrid {
+                 let ipv4_count = snapshot.routers.iter().filter(|bytes| crate::ntcp2::verified_peer(bytes).is_ok_and(|peer| bootstrap::is_public_ipv4(peer.address.ip()))).count();
+                 if ipv4_count < bootstrap::MIN_ROUTERS { return Err("snapshot has too few usable IPv4 routers".to_string()); }
+             }
+@@ -513,8 +518,9 @@
+             } else {
+                 None
+             };
+-            let mut router_config = client_config(snapshot.routers, ygg);
+-            if config.transport == "raw" {
++            let has_listener = ygg || (hybrid && crate::unsupported::ygg_endpoint().is_some());
++            let mut router_config = client_config(snapshot.routers, has_listener);
++            if config.transport == "raw" || hybrid {
+                 if let Some(pool) = &mut router_config.exploratory {
+                     pool.inbound_count = Some(8);
+                     pool.outbound_count = Some(8);
+@@ -527,7 +533,7 @@
+                     .await
+                     .map_err(|e| format!("RouterBuilder failed: {e:?}"))?;
+ 
+-            if ygg {
++            if has_listener {
+                 crate::router::verify_ygg_listener(router.protocol_address_info(), &local_info)
+                     .map_err(|e| format!("listener check: {e}"))?;
+             } else {
+@@ -1125,7 +1131,7 @@
+ // hops and netDb can learn additional peers while the destination is running.
+ fn phone_tunnel_quantity(transport: &str, seed_count: usize) -> Option<usize> {
+     match transport {
+-        "raw" | "ygg" if seed_count > 0 => Some(seed_count.clamp(3, 16)),
++        "raw" | "ygg" | "hybrid" if seed_count > 0 => Some(seed_count.clamp(3, 16)),
+         _ => None,
+     }
+ }
+--- a/src/router.rs
++++ b/src/router.rs
+@@ -19,9 +19,9 @@
+     Config {
+         ntcp2: Some(Ntcp2Config {
+             disable_pq: true,
+-            ipv4: !ygg,
++            ipv4: !ygg || crate::socket::hybrid_mode(),
+             ipv4_host: None,
+-            ipv6: ygg,
++            ipv6: ygg || crate::socket::hybrid_mode(),
+             ipv6_host: if ygg { crate::unsupported::ygg_endpoint().map(|a| match a.ip() { std::net::IpAddr::V6(ip) => ip, _ => unreachable!() }) } else { None },
+             iv: BrowserRuntime::rng().random(),
+             key: BrowserRuntime::rng().random(),
+@@ -257,6 +257,91 @@
+     }
+ 
+     #[wasm_bindgen_test]
++    async fn hybrid_dials_only_the_matching_ready_factory() {
++        use emissary_core::runtime::TcpStream;
++        use crate::BrowserTcpStream;
++        let _tasks = TaskScope::enter().unwrap();
++        let global = js_sys::global();
++        crate::socket::configure_transport("", "", "hybrid").unwrap();
++        for (name, tag) in [("gipnyYggSocket", "mesh"), ("gipnyRawSocket", "tor")] {
++            let callback = js_sys::Function::new_with_args("endpoint",
++                &format!("globalThis.hybridCalls.push('{tag}'); throw Error('local test socket')"));
++            js_sys::Reflect::set(&global, &name.into(), &callback).unwrap();
++        }
++        let calls = js_sys::Array::new();
++        js_sys::Reflect::set(&global, &"hybridCalls".into(), &calls).unwrap();
++        for endpoint in ["[200::1234]:12345", "8.8.8.8:12345", "10.0.0.1:12345", "[2001:db8::1]:12345"] {
++            assert!(BrowserTcpStream::connect(endpoint.parse().unwrap()).await.is_none());
++        }
++        assert_eq!(calls.join(",").as_string().unwrap(), "mesh,tor");
++        js_sys::Reflect::set(&global, &"i2phoneHybridTorReady".into(), &false.into()).unwrap();
++        assert!(BrowserTcpStream::connect("8.8.8.8:12345".parse().unwrap()).await.is_none());
++        assert_eq!(calls.length(), 2);
++        js_sys::Reflect::set(&global, &"i2phoneHybridTorReady".into(), &true.into()).unwrap();
++        assert!(BrowserTcpStream::connect("8.8.8.8:12345".parse().unwrap()).await.is_none());
++        assert_eq!(calls.join(",").as_string().unwrap(), "mesh,tor,tor");
++        for key in ["gipnyYggSocket", "gipnyRawSocket", "hybridCalls", "i2phoneHybridTorReady"] {
++            js_sys::Reflect::delete_property(&global, &key.into()).unwrap();
++        }
++        crate::socket::configure_transport("", "", "raw").unwrap();
++    }
++
++    #[wasm_bindgen_test]
++    async fn hybrid_outbound_ipv4_and_optional_ygg_listener() {
++        use crate::socket::{DirectRoute, configure_transport};
++        use crate::ntcp2::verified_ygg_peer;
++        use emissary_core::runtime::Runtime;
++        let _tasks = TaskScope::enter().unwrap();
++        let global = js_sys::global();
++        configure_transport("", "", "hybrid").unwrap();
++        js_sys::Reflect::delete_property(&global, &"gipnyYggEndpoint".into()).unwrap();
++        // Both families can dial even if the mesh listener is not ready.
++        let no_listener = client_config(Vec::new(), false);
++        assert!(no_listener.ntcp2.as_ref().unwrap().ipv4 && no_listener.ntcp2.as_ref().unwrap().ipv6);
++        let (router, _, bytes) = RouterBuilder::<BrowserRuntime>::new(no_listener).build().await.unwrap();
++        verify_no_listener(router.protocol_address_info(), &bytes).unwrap();
++        drop(router);
++        let denied = ["10.0.0.1:12345", "[2001:db8::1]:12345", "8.8.8.8:22", "[200::1]:22"];
++        for address in denied { assert!(DirectRoute::for_hybrid(address.parse().unwrap()).is_none()); }
++        assert_eq!(DirectRoute::for_hybrid("8.8.8.8:12345".parse().unwrap()), Some(DirectRoute::Raw));
++        assert_eq!(DirectRoute::for_hybrid("[200::1234]:12345".parse().unwrap()), Some(DirectRoute::Ygg));
++        js_sys::Reflect::set(&global, &"gipnyYggEndpoint".into(), &"[200::1234]:12345".into()).unwrap();
++        let listen = js_sys::Function::new_with_args("callback", "return () => {}");
++        js_sys::Reflect::set(&global, &"gipnyYggListen".into(), &listen).unwrap();
++        let cfg = client_config(Vec::new(), true);
++        let transport = cfg.ntcp2.as_ref().unwrap();
++        assert!(transport.ipv4 && transport.ipv6 && transport.publish_ipv6 && !transport.publish_ipv4);
++        let (router, _, bytes) = RouterBuilder::<BrowserRuntime>::new(cfg).build().await.unwrap();
++        verify_ygg_listener(router.protocol_address_info(), &bytes).unwrap();
++        assert!(verified_ygg_peer(&bytes).is_ok());
++        let ri = RouterInfo::parse::<BrowserRuntime>(&bytes).unwrap();
++        let id = ri.identity.id();
++        let peer = "8.8.8.8:12345".parse().unwrap();
++        assert_eq!(BrowserRuntime::carrier_peer_priority(&ri, true), 1);
++        assert_eq!(BrowserRuntime::ntcp2_carrier_gauge(&id, peer, true), Some("ntcp2_tor_connection_count"));
++        assert_eq!(BrowserRuntime::carrier_peer_priority(&ri, false), 2);
++        assert_eq!(BrowserRuntime::carrier_peer_priority(&ri, true), 0);
++        let tunnel = emissary_core::primitives::TunnelId::from(4);
++        BrowserRuntime::track_client_outbound(tunnel, Some(&id));
++        js_sys::Reflect::set(&global, &"i2phoneHybridTorReady".into(), &false.into()).unwrap();
++        assert!(!BrowserRuntime::outbound_available(tunnel));
++        js_sys::Reflect::delete_property(&global, &"i2phoneHybridTorReady".into()).unwrap();
++        assert!(BrowserRuntime::outbound_available(tunnel));
++        BrowserRuntime::track_client_outbound(tunnel, None);
++        BrowserRuntime::ntcp2_carrier_gauge(&id, peer, false);
++        assert_eq!(BrowserRuntime::carrier_peer_priority(&ri, true), 1);
++        js_sys::Reflect::set(&global, &"i2phoneHybridYggReady".into(), &false.into()).unwrap();
++        assert!(BrowserRuntime::reserve_carrier_slot());
++        assert_eq!(BrowserRuntime::carrier_peer_priority(&ri, true), 0);
++        js_sys::Reflect::delete_property(&global, &"i2phoneHybridYggReady".into()).unwrap();
++        drop(router);
++        configure_transport("", "", "raw").unwrap();
++        for key in ["gipnyYggEndpoint", "gipnyYggListen"] {
++            js_sys::Reflect::delete_property(&global, &key.into()).unwrap();
++        }
++    }
++
++    #[wasm_bindgen_test]
+     async fn ygg_listener_publishes_only_the_registered_endpoint() {
+         let _tasks = TaskScope::enter().unwrap();
+         crate::socket::configure_transport("", "", "ygg").unwrap();
+@@ -284,7 +369,15 @@
+         return Err("unexpected listening protocol".into());
+     }
+     let router = RouterInfo::parse::<BrowserRuntime>(bytes).map_err(|e| format!("local RI: {e:?}"))?;
+-    if router.addresses.len() != 1 || !matches!(&router.addresses[0], RouterAddress::Ntcp2 { socket_address: Some(addr), iv: Some(_), .. } if *addr == endpoint) {
++    let mut published = 0;
++    for address in &router.addresses {
++        match address {
++            RouterAddress::Ntcp2 { socket_address: Some(addr), iv: Some(_), .. } if *addr == endpoint => published += 1,
++            RouterAddress::Ntcp2 { socket_address: None, iv: None, .. } if crate::socket::hybrid_mode() => {},
++            _ => return Err("signed local RI contains an unexpected transport address".into()),
++        }
++    }
++    if published != 1 {
+         return Err("signed local RI does not match Ygg listener".into());
+     }
+     Ok(())
+--- a/src/socket.rs
++++ b/src/socket.rs
+@@ -37,10 +37,98 @@
+     /// `transport: "raw"` opens a Direct Sockets TCP connection straight to the
+     /// peer's NTCP2 address; no forwarder URL or capability is configured.
+     static RAW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    // Accepted sessions only. RouterInfos may advertise more than one family.
++    static OUTBOUND_CARRIERS: RefCell<std::collections::HashMap<emissary_core::primitives::TunnelId, (emissary_core::primitives::RouterId, DirectRoute)>> =
++        RefCell::new(std::collections::HashMap::new());
++    static ACTIVE_CARRIERS: RefCell<std::collections::HashMap<emissary_core::primitives::RouterId, DirectRoute>> =
++        RefCell::new(std::collections::HashMap::new());
++    static HYBRID: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+     static YGG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+ }
+ 
+ pub(crate) fn ygg_mode() -> bool { YGG.with(|v| v.get()) }
++
++pub(crate) fn hybrid_mode() -> bool { HYBRID.with(|value| value.get()) }
++
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++pub(crate) enum DirectRoute { Raw, Ygg }
++
++impl DirectRoute {
++    pub(crate) fn for_hybrid(address: SocketAddr) -> Option<Self> {
++        if crate::ntcp2::is_ygg_address(address) { return Some(Self::Ygg); }
++        (crate::bootstrap::is_public_ipv4(address.ip()) && crate::ntcp2::is_allowed_ntcp2_port(address.port()))
++            .then_some(Self::Raw)
++    }
++
++    pub(crate) fn ready(self) -> bool {
++        let flag = match self {
++            Self::Raw => "i2phoneHybridTorReady",
++            Self::Ygg => "i2phoneHybridYggReady",
++        };
++        js_sys::Reflect::get(&js_sys::global(), &flag.into()).ok()
++            .and_then(|value| value.as_bool()).unwrap_or(true)
++    }
++}
++
++pub(crate) fn track_outbound(id: emissary_core::primitives::TunnelId, hop: Option<&emissary_core::primitives::RouterId>) {
++    if !hybrid_mode() { return; }
++    OUTBOUND_CARRIERS.with(|tunnels| {
++        let mut tunnels = tunnels.borrow_mut();
++        if let Some((hop, route)) = hop.and_then(|hop| active_carrier(hop).map(|route| (hop, route))) {
++            tunnels.insert(id, (hop.clone(), route));
++        } else {
++            tunnels.remove(&id);
++        }
++    });
++}
++
++pub(crate) fn outbound_available(id: emissary_core::primitives::TunnelId) -> bool {
++    !hybrid_mode() || OUTBOUND_CARRIERS.with(|tunnels| {
++        tunnels.borrow().get(&id).is_none_or(|(hop, built)| active_carrier(hop).unwrap_or(*built).ready())
++    })
++}
++
++pub(crate) fn active_count(route: DirectRoute) -> usize {
++    ACTIVE_CARRIERS.with(|peers| peers.borrow().values().filter(|carrier| **carrier == route).count())
++}
++
++pub(crate) fn active_carrier(id: &emissary_core::primitives::RouterId) -> Option<DirectRoute> {
++    ACTIVE_CARRIERS.with(|peers| peers.borrow().get(id).copied())
++}
++
++pub(crate) fn record_carrier(id: &emissary_core::primitives::RouterId, route: DirectRoute, opened: bool) {
++    ACTIVE_CARRIERS.with(|peers| {
++        if opened { peers.borrow_mut().insert(id.clone(), route); }
++        else { peers.borrow_mut().remove(id); }
++    });
++}
++
++pub(crate) fn carrier_priority(router: &emissary_core::primitives::RouterInfo, ipv6: bool) -> u8 {
++    use emissary_core::{crypto::StaticPublicKey, primitives::RouterAddress};
++    use emissary_core::runtime::Runtime;
++    let now = crate::BrowserRuntime::time_since_epoch().as_millis() as u64;
++    let published = *router.published.date();
++    if router.net_id() != 2 || now.saturating_sub(published) > 36 * 60 * 60 * 1000
++        || published.saturating_sub(now) > 120_000 { return 0; }
++    let preferred = if ipv6 { DirectRoute::Ygg } else { DirectRoute::Raw };
++    if !preferred.ready() { return 0; }
++    if let Some(current) = active_carrier(&router.identity.id()) {
++        return if current == preferred { 2 } else { 0 };
++    }
++    // The NTCP2 initiator uses the first eligible address in the signed RI.
++    let first = router.addresses().find_map(|address| match address {
++        RouterAddress::Ntcp2 { static_key: StaticPublicKey::X25519(_), iv: Some(_), socket_address: Some(address), .. } =>
++            DirectRoute::for_hybrid(*address).filter(|route| route.ready()),
++        _ => None,
++    });
++    u8::from(first == Some(preferred))
++}
++
++fn direct_route(address: SocketAddr) -> Option<DirectRoute> {
++    if hybrid_mode() { return DirectRoute::for_hybrid(address).filter(|route| route.ready()); }
++    if ygg_mode() { return crate::ntcp2::is_ygg_address(address).then_some(DirectRoute::Ygg); }
++    crate::ntcp2::is_allowed_ntcp2_port(address.port()).then_some(DirectRoute::Raw)
++}
+ 
+ /// Authenticate through a WebSocket subprotocol, keeping the capability out of
+ /// URLs and access logs. The forwarder must echo the selected subprotocol.
+@@ -87,8 +175,11 @@
+     capability: &str,
+     transport: &str,
+ ) -> Result<(), &'static str> {
++    ACTIVE_CARRIERS.with(|peers| peers.borrow_mut().clear());
++    OUTBOUND_CARRIERS.with(|tunnels| tunnels.borrow_mut().clear());
+     RAW.with(|value| value.set(false));
+     YGG.with(|value| value.set(false));
++    HYBRID.with(|value| value.set(false));
+     match transport {
+         "wss" | "webrtc" => {
+             configure_forwarder_authenticated(endpoint, capability)?;
+@@ -103,7 +194,8 @@
+             // forwarder endpoint or capability to validate.
+             RAW.with(|value| value.set(true));
+         }
+-        "ygg" => {
++        "ygg" | "hybrid" => {
++            HYBRID.with(|value| value.set(transport == "hybrid"));
+             RAW.with(|value| value.set(true));
+             YGG.with(|value| value.set(true));
+         }
+@@ -348,18 +440,9 @@
+             // Direct Sockets: connect straight to the peer's NTCP2 address. The
+             // same port policy guards against a poisoned RouterInfo naming a
+             // service port.
+-            let allowed = if YGG.with(|v| v.get()) {
+-                crate::ntcp2::is_ygg_address(address)
+-            } else {
+-                crate::ntcp2::is_allowed_ntcp2_port(address.port())
+-            };
+-            if allowed {
++            if let Some(route) = direct_route(address) {
+                 crate::tasks::spawn_local(run_socket(
+-                    address.to_string(),
+-                    None,
+-                    false,
+-                    true,
+-                    reply,
++                    address.to_string(), None, false, Some(route), reply,
+                 ));
+             }
+         } else {
+@@ -379,7 +462,7 @@
+                     .query_pairs_mut()
+                     .extend_pairs(query)
+                     .append_pair("target", &address.to_string());
+-                crate::tasks::spawn_local(run_socket(endpoint.into(), protocol, rtc, false, reply));
++                crate::tasks::spawn_local(run_socket(endpoint.into(), protocol, rtc, None, reply));
+             }
+         }
+         async move { result.await.ok().flatten() }
+@@ -585,11 +668,14 @@
+     endpoint: String,
+     protocol: Option<String>,
+     rtc: bool,
+-    raw: bool,
++    direct: Option<DirectRoute>,
+     reply: oneshot::Sender<Option<BrowserTcpStream>>,
+ ) {
+-    let socket = if raw {
+-        if YGG.with(|v| v.get()) { create_ygg_socket(&endpoint) } else { create_raw_socket(&endpoint) }.map(TransportSocket::Raw)
++    let socket = if let Some(route) = direct {
++        match route {
++            DirectRoute::Ygg => create_ygg_socket(&endpoint),
++            DirectRoute::Raw => create_raw_socket(&endpoint),
++        }.map(TransportSocket::Raw)
+     } else {
+         match (rtc, protocol.as_deref()) {
+             (true, Some(protocol)) => {
+@@ -605,7 +691,7 @@
+     let Ok(ws) = socket else {
+         return;
+     };
+-    drive_socket(ws, protocol, rtc, raw, false, reply).await;
++    drive_socket(ws, protocol, rtc, direct.is_some(), false, reply).await;
+ }
+ 
+ pub(crate) async fn accepted_ygg_socket(socket: RawSocket, reply: oneshot::Sender<Option<BrowserTcpStream>>) {
+--- a/upstream/emissary/emissary-core/src/destination/routing_path.rs
++++ b/upstream/emissary/emissary-core/src/destination/routing_path.rs
+@@ -789,7 +789,7 @@
+             .tunnels
+             .iter()
+             .filter_map(|(tunnel_id, kind)| {
+-                core::matches!(kind, TunnelKind::Outbound { .. }).then_some(*tunnel_id)
++                (core::matches!(kind, TunnelKind::Outbound { .. }) && R::outbound_available(*tunnel_id)).then_some(*tunnel_id)
+             })
+             .collect::<Vec<_>>();
+ 
+@@ -811,8 +811,8 @@
+             .unzip();
+ 
+         // first attempt to select an expiring tunnel
+-        let expiring = expiring.into_iter().flatten().collect::<Vec<_>>();
+-        let failing = failing.into_iter().flatten().collect::<Vec<_>>();
++        let expiring = expiring.into_iter().flatten().filter(|id| R::outbound_available(*id)).collect::<Vec<_>>();
++        let failing = failing.into_iter().flatten().filter(|id| R::outbound_available(*id)).collect::<Vec<_>>();
+ 
+         tracing::trace!(
+             target: LOG_TARGET,
+@@ -976,6 +976,13 @@
+     /// While unlikely, `None` is returned if a routing path cannot be constructed if there are
+     /// either no inbound or outbound tunnels.
+     pub fn routing_path(&mut self) -> Option<RoutingPath> {
++        // A local carrier loss says nothing about the remote inbound lease.
++        // Move only our outbound path while retaining the Streaming connection.
++        if self.routing_path.as_ref().is_some_and(|path| !R::outbound_available(path.outbound)) {
++            if let Some(outbound) = self.select_outbound_tunnel() {
++                if let Some(path) = self.routing_path.as_mut() { path.outbound = outbound; }
++            }
++        }
+         match &self.routing_path {
+             Some(routing_path) => Some(routing_path.clone()),
+             None => self.make_routing_path(),
+@@ -1254,6 +1261,29 @@
+     use futures::StreamExt;
+ 
+     #[tokio::test(start_paused = true)]
++    async fn active_handle_moves_off_lost_local_carrier_with_unchanged_remote_lease() {
++        let remote = DestinationId::from([7; 32]);
++        let mut manager = RoutingPathManager::<MockRuntime>::new(
++            DestinationId::from([1; 32]), vec![TunnelId::from(20), TunnelId::from(21)],
++        );
++        manager.spread_streams_across_tunnels();
++        manager.register_leases(&remote, Ok(vec![Lease {
++            router_id: RouterId::from([9; 32]),
++            tunnel_id: TunnelId::from(30),
++            expires: MockRuntime::time_since_epoch() + Duration::from_secs(480),
++        }]));
++        let mut handle = manager.handle(remote);
++        let before = handle.routing_path().unwrap();
++        crate::runtime::mock::OFFLINE_OUTBOUND.scope(before.outbound, async {
++            let after = handle.routing_path().unwrap();
++            assert_ne!(after.outbound, before.outbound);
++            assert_eq!(after.inbound, before.inbound);
++            assert_eq!(after.destination_id, before.destination_id);
++            assert_eq!(handle.routing_path().unwrap().outbound, after.outbound);
++        }).await;
++    }
++
++    #[tokio::test(start_paused = true)]
+     async fn phone_streams_spread_over_each_healthy_outbound_tunnel_before_reuse() {
+         let remote = DestinationId::from([1; 32]);
+         let outbound: Vec<_> = (1..=16).map(TunnelId::from).collect();
+--- a/upstream/emissary/emissary-core/src/runtime/mock.rs
++++ b/upstream/emissary/emissary-core/src/runtime/mock.rs
+@@ -369,7 +369,15 @@
+     }
+ }
+ 
++tokio::task_local! {
++    pub(crate) static OFFLINE_OUTBOUND: crate::primitives::TunnelId;
++}
++
+ impl Runtime for MockRuntime {
++    fn outbound_available(id: crate::primitives::TunnelId) -> bool {
++        OFFLINE_OUTBOUND.try_with(|down| id != *down).unwrap_or(true)
++    }
++
+     type TcpStream = MockTcpStream;
+     type UdpSocket = MockUdpSocket;
+     type TcpListener = MockTcpListener;
+--- a/upstream/emissary/emissary-core/src/runtime/mod.rs
++++ b/upstream/emissary/emissary-core/src/runtime/mod.rs
+@@ -173,6 +173,19 @@
+     /// Whether TCP listeners are supported; outbound streams may still work.
+     const TCP_LISTENER_SUPPORTED: bool = true;
+     fn tcp_listener_supported() -> bool { Self::TCP_LISTENER_SUPPORTED }
++    /// An outbound-only IPv4 transport may coexist with a bound IPv6 listener.
++    fn tcp_ipv4_listener_supported() -> bool { Self::tcp_listener_supported() }
++    /// Optional runtime metric for accepted authenticated connections.
++    fn ntcp2_carrier_gauge(_id: &crate::primitives::RouterId, _address: SocketAddr, _opened: bool) -> Option<&'static str> { None }
++    fn diversify_one_hop() -> bool { false }
++    fn reserve_carrier_slot() -> bool { false }
++    fn warm_carrier(_ipv6: bool) -> bool { false }
++    fn both_carriers_connected() -> bool { false }
++    fn track_client_outbound(_id: crate::primitives::TunnelId, _hop: Option<&crate::primitives::RouterId>) {}
++    fn outbound_available(_id: crate::primitives::TunnelId) -> bool { true }
++    fn active_carrier_ipv6(_id: &crate::primitives::RouterId) -> Option<bool> { None }
++    /// 2: authenticated live link; 1: an eligible signed address; 0: unsuitable.
++    fn carrier_peer_priority(_router: &crate::primitives::RouterInfo, _prefer_ipv6: bool) -> u8 { 0 }
+ 
+     /// Optional bounded byte pipe for clients embedded in the router process.
+     /// Neither endpoint is a listening network socket.
+--- a/upstream/emissary/emissary-core/src/transport/mod.rs
++++ b/upstream/emissary/emissary-core/src/transport/mod.rs
+@@ -21,9 +21,10 @@
+     error::{DialError, QueryError},
+     events::EventHandle,
+     netdb::NetDbHandle,
++    profile::Bucket,
+     primitives::{Date, Mapping, RouterAddress, RouterId, RouterInfo, Str, TransportKind},
+     router::context::RouterContext,
+-    runtime::{Counter, Gauge, JoinSet, MetricType, MetricsHandle, Runtime},
++    runtime::{Counter, Gauge, Instant as _, JoinSet, MetricType, MetricsHandle, Runtime},
+     subsystem::{
+         bandwidth::{Congestion, CongestionLevel},
+         SubsystemEvent,
+@@ -192,6 +193,10 @@
+     /// Build into [`TransportManager`].
+     pub fn build(self) -> TransportManager<R> {
+         TransportManager {
++            carrier_warmup: R::diversify_one_hop().then(|| CarrierWarmup {
++                timer: R::timer(Duration::from_secs(1)),
++                recent: Vec::new(),
++            }),
+             caps: self.caps,
+             congestion: self.congestion,
+             dial_rx: self.dial_rx,
+@@ -281,6 +286,8 @@
+ /// together with enabled, lower-level transports and polling for polling those
+ /// transports so that they can make progress.
+ pub struct TransportManager<R: Runtime> {
++    /// Only hybrid browser routers maintain a small independent set of peers.
++    carrier_warmup: Option<CarrierWarmup<R>>,
+     /// Router capability override.
+     caps: Option<Str>,
+ 
+@@ -356,7 +363,46 @@
+     terminated_transports: HashSet<usize>,
+ }
+ 
++struct CarrierWarmup<R: Runtime> {
++    timer: R::Timer,
++    recent: Vec<(RouterId, bool, R::Instant)>,
++}
++
+ impl<R: Runtime> TransportManager<R> {
++    fn poll_carrier_warmup(&mut self, cx: &mut Context<'_>) {
++        let Some(state) = self.carrier_warmup.as_mut() else { return };
++        if state.timer.poll_unpin(cx).is_pending() { return; }
++        state.timer = R::timer(Duration::from_secs(4));
++        let _ = state.timer.poll_unpin(cx);
++        state.recent.retain(|(id, _, at)| at.elapsed() < Duration::from_secs(60)
++            || self.pending_connections.contains_key(id));
++        let mut dial = Vec::new();
++        for ipv6 in [false, true] {
++            if !R::warm_carrier(ipv6) || state.recent.iter()
++                .filter(|(id, family, _)| *family == ipv6 && self.pending_connections.contains_key(id)).count() >= 2 {
++                continue;
++            }
++            // One dial per family per tick. Fairly sample fresh, verified profiles
++            // while avoiding live neighbours, ongoing dials, and recently tried IDs.
++            let mut candidates = self.router_ctx.profile_storage().get_router_ids(Bucket::Any, |id, info, profile| {
++                id != self.router_ctx.router_id() && !self.pending_connections.contains_key(id)
++                    && !self.routers.contains_key(id) && !state.recent.iter().any(|(recent, ..)| recent == id)
++                    && !profile.is_failing::<R>() && info.is_reachable() && info.is_usable()
++                    && R::carrier_peer_priority(info, ipv6) == 1
++            });
++            crate::util::shuffle(&mut candidates, &mut R::rng());
++            if let Some(id) = candidates.pop() {
++                state.recent.push((id.clone(), ipv6, R::now()));
++                dial.push((id, ipv6));
++            }
++        }
++        for (id, ipv6) in dial {
++            let metric = if ipv6 { "ntcp2_ygg_warm_dial_count" } else { "ntcp2_tor_warm_dial_count" };
++            self.router_ctx.metrics_handle().counter(metric).increment(1);
++            self.on_dial_router(id, Vec::new());
++        }
++    }
++
+     /// Collect `TransportManager`-related metric counters, gauges and histograms.
+     pub fn metrics(metrics: Vec<MetricType>) -> Vec<MetricType> {
+         let metrics = register_metrics(metrics);
+@@ -1172,6 +1218,7 @@
+             return Poll::Ready(());
+         }
+ 
++        this.poll_carrier_warmup(cx);
+         let start_index = this.poll_index;
+ 
+         loop {
+--- a/upstream/emissary/emissary-core/src/transport/ntcp2/mod.rs
++++ b/upstream/emissary/emissary-core/src/transport/ntcp2/mod.rs
+@@ -129,7 +129,7 @@
+     num_connections: usize,
+ 
+     /// Open connections.
+-    open_connections: R::JoinSet<(RouterId, TerminationReason)>,
++    open_connections: R::JoinSet<(RouterId, TerminationReason, SocketAddr)>,
+ 
+     /// Pending connections.
+     ///
+@@ -289,7 +289,10 @@
+         }
+ 
+         // create ipv4 listener if it was enabled
+-        let (ipv4_listener, ipv4_socket_address, ipv4_address) = if config.ipv4 {
++        let (ipv4_listener, ipv4_socket_address, ipv4_address) = if config.ipv4 && !R::tcp_ipv4_listener_supported() {
++            if config.publish_ipv4 { return Err(Error::NotSupported); }
++            (None, None, Some(RouterAddress::new_outbound_ntcp2(config.key)))
++        } else if config.ipv4 {
+             let listener = R::TcpListener::bind(
+                 format!("0.0.0.0:{}", config.port).parse().expect("to succeed"),
+             )
+@@ -438,7 +441,13 @@
+                 self.router_ctx.metrics_handle().gauge(NUM_CONNECTIONS).increment(1);
+                 self.router_ctx.metrics_handle().counter(CONNECTIONS_OPENED).increment(1);
+ 
+-                self.open_connections.push(session.run());
++                let address = session.address();
++                let gauge = R::ntcp2_carrier_gauge(router_id, address, true);
++                if let Some(name) = gauge { self.router_ctx.metrics_handle().gauge(name).increment(1); }
++                self.open_connections.push(async move {
++                    let (router, reason) = session.run().await;
++                    (router, reason, address)
++                });
+                 self.num_connections += 1;
+ 
+                 if let Some(waker) = self.waker.take() {
+@@ -487,7 +496,8 @@
+         match this.open_connections.poll_next_unpin(cx) {
+             Poll::Pending => {}
+             Poll::Ready(None) => return Poll::Ready(None),
+-            Poll::Ready(Some((router_id, reason))) => {
++            Poll::Ready(Some((router_id, reason, address))) => {
++                if let Some(name) = R::ntcp2_carrier_gauge(&router_id, address, false) { this.router_ctx.metrics_handle().gauge(name).decrement(1); }
+                 this.router_ctx.metrics_handle().gauge(NUM_CONNECTIONS).decrement(1);
+                 this.router_ctx
+                     .metrics_handle()
+--- a/upstream/emissary/emissary-core/src/tunnel/pool/mod.rs
++++ b/upstream/emissary/emissary-core/src/tunnel/pool/mod.rs
+@@ -173,6 +173,9 @@
+ ///
+ /// Tunnel pool manages a set of inbound and outbound tunnels for a particular destination.
+ pub struct TunnelPool<R: Runtime, S: TunnelSelector + HopSelector> {
++    /// Each direction gets its own carrier rotation in this pool.
++    next_ipv6_inbound: bool,
++    next_ipv6_outbound: bool,
+     /// Tunnel pool configuration.
+     config: TunnelPoolConfig,
+ 
+@@ -267,6 +270,8 @@
+ 
+         (
+             Self {
++                next_ipv6_inbound: true,
++                next_ipv6_outbound: true,
+                 config,
+                 context,
+                 event_handle: router_ctx.event_handle().clone(),
+@@ -300,7 +305,11 @@
+ 
+     /// Calculate the number of outbound tunnels that need to be built.
+     fn calculate_outbound_build_count(&self) -> usize {
+-        let max_tunnels = self.config.num_outbound + self.expiring_outbound.len();
++        // Leave one slot for a slower carrier to join a full one-hop pool
++        // without waiting for a healthy tunnel to expire or displacing a lease.
++        let quantity = self.config.num_outbound;
++        let reserve = quantity >= 3 && self.config.num_outbound_hops == 1 && R::reserve_carrier_slot();
++        let max_tunnels = quantity - usize::from(reserve) + self.expiring_outbound.len();
+ 
+         // fewer than requested amount of tunnels
+         if self.outbound.len() + self.pending_outbound.len() < max_tunnels {
+@@ -312,7 +321,11 @@
+ 
+     /// Calculate the number of inbound tunnels that need to be built.
+     fn calculate_inbound_build_count(&self) -> usize {
+-        let max_tunnels = self.config.num_inbound + self.expiring_inbound.len();
++        // Leave one slot for a slower carrier to join a full one-hop pool
++        // without waiting for a healthy tunnel to expire or displacing a lease.
++        let quantity = self.config.num_inbound;
++        let reserve = quantity >= 3 && self.config.num_inbound_hops == 1 && R::reserve_carrier_slot();
++        let max_tunnels = quantity - usize::from(reserve) + self.expiring_inbound.len();
+ 
+         // fewer than requested amount of tunnels
+         if self.inbound.len() + self.pending_inbound.len() < max_tunnels {
+@@ -340,11 +353,29 @@
+             "maintain tunnel pool",
+         );
+ 
+-        for _ in 0..self.calculate_outbound_build_count() {
++        let regular = self.calculate_outbound_build_count();
++        // If a second carrier appears after all slots have filled, make one
++        // replacement before allowing the old, still healthy tunnels to expire.
++        let replacement = (regular == 0 && self.config.num_outbound_hops == 1
++            && self.outbound.len() == self.config.num_outbound && self.pending_outbound.len() == 0
++            && R::both_carriers_connected()).then(|| self.selector.missing_carrier(false)).flatten();
++        for _ in 0..regular + usize::from(replacement.is_some()) {
+             // attempt to select hops for the outbound tunnel
+             //
+             // if there aren't enough available hops, the tunnel build is skipped
+-            let Some(hops) = self.selector.select_hops(self.config.num_outbound_hops) else {
++            let count = self.config.num_outbound_hops;
++            let preferred = if count == 1 && R::diversify_one_hop() {
++                // Aim the last available slot at the missing carrier when
++                // the other warmed up and filled this pool first.
++                let missing = (self.outbound.len() + 1 >= self.config.num_outbound)
++                    .then(|| self.selector.missing_carrier(false)).flatten();
++                let ipv6 = replacement.or(missing).unwrap_or(self.next_ipv6_outbound);
++                self.next_ipv6_outbound = !ipv6;
++                self.selector.select_carrier_hop(ipv6)
++            } else { None };
++            let Some(hops) = preferred.or_else(|| {
++                if replacement.is_some() { None } else { self.selector.select_hops(count) }
++            }) else {
+                 tracing::warn!(
+                     target: LOG_TARGET,
+                     name = %self.config.name,
+@@ -567,14 +598,32 @@
+         }
+ 
+         // build one or more inbound tunnels
+-        for _ in 0..self.calculate_inbound_build_count() {
++        let regular = self.calculate_inbound_build_count();
++        // If a second carrier appears after all slots have filled, make one
++        // replacement before allowing the old, still healthy tunnels to expire.
++        let replacement = (regular == 0 && self.config.num_inbound_hops == 1
++            && self.inbound.len() == self.config.num_inbound && self.pending_inbound.len() == 0
++            && R::both_carriers_connected()).then(|| self.selector.missing_carrier(true)).flatten();
++        for _ in 0..regular + usize::from(replacement.is_some()) {
+             // tunnel that's used to deliver the tunnel build request message
+             //
+             // if it's `None`, a fake 0-hop outbound tunnel is used
+             let send_tunnel_id = self.selector.select_outbound_tunnel();
+ 
+             // select hops for the tunnel
+-            let Some(hops) = self.selector.select_hops(self.config.num_inbound_hops) else {
++            let count = self.config.num_inbound_hops;
++            let preferred = if count == 1 && R::diversify_one_hop() {
++                // Aim the last available slot at the missing carrier when
++                // the other warmed up and filled this pool first.
++                let missing = (self.inbound.len() + 1 >= self.config.num_inbound)
++                    .then(|| self.selector.missing_carrier(true)).flatten();
++                let ipv6 = replacement.or(missing).unwrap_or(self.next_ipv6_inbound);
++                self.next_ipv6_inbound = !ipv6;
++                self.selector.select_carrier_hop(ipv6)
++            } else { None };
++            let Some(hops) = preferred.or_else(|| {
++                if replacement.is_some() { None } else { self.selector.select_hops(count) }
++            }) else {
+                 tracing::warn!(
+                     target: LOG_TARGET,
+                     name = %self.config.name,
+--- a/upstream/emissary/emissary-core/src/tunnel/pool/selector.rs
++++ b/upstream/emissary/emissary-core/src/tunnel/pool/selector.rs
+@@ -120,7 +120,19 @@
+ /// This trait has two implementations: [`ExploratorySelector`] for exploratory tunnel pools and
+ /// [`ClientSelector`] for client tunnel pools.
+ pub trait HopSelector: Send + Unpin {
++    /// Family missing from an otherwise single-carrier one-hop pool.
++    fn missing_carrier(&self, _inbound: bool) -> Option<bool> { None }
++    /// The directly adjacent hop of a one-hop tunnel can use a second carrier.
++    fn select_carrier_hop(&self, _ipv6: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> { None }
+     fn select_hops(&self, num_hops: usize) -> Option<Vec<(Bytes, StaticPublicKey)>>;
++}
++
++fn missing_family<'a, R: Runtime>(hops: impl Iterator<Item = &'a HashSet<RouterId>>) -> Option<bool> {
++    let mut active = hops.filter_map(|hops| {
++        (hops.len() == 1).then(|| hops.iter().next().and_then(R::active_carrier_ipv6)).flatten()
++    });
++    let first = active.next()?;
++    active.all(|family| family == first).then_some(!first)
+ }
+ 
+ /// Tunnel/hop selector for the exploratory tunnel pool.
+@@ -173,6 +185,30 @@
+         }
+     }
+ 
++    fn carrier_hop(&self, ipv6: bool, client: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> {
++        // Preserve profile, participation and subnet selection. An established
++        // neighbour carries more weight than an address that has never connected.
++        for priority in [2, 1] {
++            let buckets = if client { [Bucket::Fast, Bucket::Standard, Bucket::Untracked] }
++                else { [Bucket::Standard, Bucket::Fast, Bucket::Untracked] };
++            for bucket in buckets {
++                let ids = self.profile_storage.get_router_ids(bucket, |id, router, profile| {
++                    !profile.is_failing::<R>() && router.is_reachable() && router.is_usable()
++                        && self.can_participate(id) && R::carrier_peer_priority(router, ipv6) == priority
++                });
++                let groups = self.group_by_subnet(ids);
++                if groups.is_empty() { continue; }
++                let index = R::rng().next_u32() as usize % groups.len();
++                let group = groups.values().nth(index)?;
++                let id = &group[R::rng().next_u32() as usize % group.len()];
++                let reader = self.profile_storage.reader();
++                let router = reader.router_info(id)?;
++                return Some(Vec::from([(router.identity.hash().clone(), router.identity.static_key().clone())]));
++            }
++        }
++        None
++    }
++
+     /// Group router addresses of `router_ids` by /16 and /48 subnets.
+     fn group_by_subnet(&self, router_ids: Vec<RouterId>) -> HashMap<Subnet, Vec<RouterId>> {
+         // fetch addresses of all routers
+@@ -403,6 +439,14 @@
+ }
+ 
+ impl<R: Runtime> HopSelector for ExploratorySelector<R> {
++    fn missing_carrier(&self, inbound: bool) -> Option<bool> {
++        if inbound { missing_family::<R>(self.inbound.read().values().map(|(_, hops)| hops)) }
++        else { missing_family::<R>(self.outbound.read().values()) }
++    }
++    fn select_carrier_hop(&self, ipv6: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> {
++        self.carrier_hop(ipv6, false)
++    }
++
+     // TODO: refactor
+     fn select_hops(&self, num_hops: usize) -> Option<Vec<(Bytes, StaticPublicKey)>> {
+         let mut router_ids = self.profile_storage.get_router_ids(
+@@ -718,6 +762,7 @@
+     }
+ 
+     fn add_outbound_tunnel(&mut self, tunnel_id: TunnelId, hops: HashSet<RouterId>) {
++        if hops.len() == 1 { R::track_client_outbound(tunnel_id, hops.iter().next()); }
+         self.exploratory.add_tunnel(&hops);
+         self.outbound.insert(tunnel_id, hops);
+     }
+@@ -734,6 +779,7 @@
+ 
+     fn remove_outbound_tunnel(&mut self, tunnel_id: &TunnelId) {
+         if let Some(hops) = self.outbound.remove(tunnel_id) {
++            if hops.len() == 1 { R::track_client_outbound(*tunnel_id, None); }
+             self.exploratory.remove_tunnel(&hops);
+         }
+     }
+@@ -806,6 +852,14 @@
+ }
+ 
+ impl<R: Runtime> HopSelector for ClientSelector<R> {
++    fn missing_carrier(&self, inbound: bool) -> Option<bool> {
++        if inbound { missing_family::<R>(self.inbound.values().map(|(_, hops)| hops)) }
++        else { missing_family::<R>(self.outbound.values()) }
++    }
++    fn select_carrier_hop(&self, ipv6: bool) -> Option<Vec<(Bytes, StaticPublicKey)>> {
++        self.exploratory.carrier_hop(ipv6, true)
++    }
++
+     fn select_hops(&self, num_hops: usize) -> Option<Vec<(Bytes, StaticPublicKey)>> {
+         let mut router_ids = self.exploratory.profile_storage.get_router_ids(
+             Bucket::Fast,

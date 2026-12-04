@@ -12,7 +12,7 @@
 // so the lane the transport sees is exactly the I2PHONE/1 byte stream.
 
 import { eligibleYggPeers, YGG_WSS_REQUIRED, publicRouterConfig, renewedSnapshotDigest,
-  YGG_PEER_UNAVAILABLE, YGG_START_FAILED, TOR_BOOT_UNAVAILABLE, TOR_PATH_TIMEOUT } from './router-bootstrap.js';
+  YGG_PEER_UNAVAILABLE, YGG_START_FAILED, TOR_BOOT_UNAVAILABLE, TOR_PATH_TIMEOUT, HYBRID_PATHS_UNAVAILABLE } from './router-bootstrap.js';
 import { readU32be } from './encoding.js';
 import { createTorSockets } from './raw-socket.js';
 import { createTorClient } from './tor-client.js';
@@ -247,6 +247,116 @@ async function openTorLink(startClient, signal, timeoutMs, onBoot) {
   }
 }
 
+// A single Emissary router owns both bindings. Its first usable carrier
+// can start the network while the other bootstraps or recovers independently.
+async function openHybridLink(peers, loadCarrier, startClient, signal, timeoutMs, onBoot) {
+  const life = new AbortController();
+  const retries = new Map();
+  let ygg, tor, closingYgg;
+  let markReady;
+  const firstReady = new Promise(resolve => { markReady = resolve; });
+  const raw = reserveRawLink({
+    socket(endpoint) {
+      if (!globalThis.i2phoneHybridTorReady || !tor) throw new Error('Tor is unavailable');
+      return tor.socket(endpoint);
+    },
+    close() {},
+  });
+  globalThis.i2phoneHybridYggReady = false;
+  globalThis.i2phoneHybridTorReady = false;
+  const peerTimer = setInterval(async () => {
+    if (!ygg || typeof globalThis.i2phoneYggPeerCount !== 'function') return;
+    const count = await Promise.resolve().then(() => globalThis.i2phoneYggPeerCount()).catch(() => 0);
+    if (!life.signal.aborted) globalThis.i2phoneHybridYggReady = count > 0;
+  }, 3000);
+  peerTimer.unref?.();
+
+  function stop() {
+    if (life.signal.aborted) return;
+    life.abort();
+    clearInterval(peerTimer);
+    for (const timer of retries.values()) clearTimeout(timer);
+    retries.clear();
+    globalThis.i2phoneHybridYggReady = false;
+    globalThis.i2phoneHybridTorReady = false;
+    tor?.close();
+    closingYgg = ygg?.close();
+  }
+  function close() {
+    stop();
+    signal?.removeEventListener('abort', stop);
+    if (rawOwner === raw) {
+      delete globalThis.i2phoneHybridYggReady;
+      delete globalThis.i2phoneHybridTorReady;
+      raw.close();
+    }
+    return closingYgg;
+  }
+
+  function retry(stage, connect) {
+    if (life.signal.aborted || retries.has(stage)) return;
+    const timer = setTimeout(() => {
+      retries.delete(stage);
+      attempt(stage, connect).catch(() => {});
+    }, 15_000);
+    timer.unref?.();
+    retries.set(stage, timer);
+  }
+  async function attempt(stage, connect) {
+    try {
+      await connect();
+      life.signal.throwIfAborted();
+      markReady();
+    } catch (error) {
+      if (!life.signal.aborted) {
+        onBoot({ stage, state: 'failed', detail: '' });
+        if (error?.message !== YGG_WSS_REQUIRED) retry(stage, connect);
+      }
+      throw error;
+    }
+  }
+  async function connectYgg() {
+    const link = await openYggLink(peers, life.signal, loadCarrier, onBoot);
+    if (life.signal.aborted) { await link.close(); life.signal.throwIfAborted(); }
+    ygg = link;
+    globalThis.i2phoneHybridYggReady = true;
+  }
+  async function connectTor() {
+    onBoot({ stage: 'tor', state: 'active', detail: '' });
+    let sockets;
+    const client = startClient({ onStatus(status) {
+      if (status === 'failed' && !life.signal.aborted && tor === sockets && globalThis.i2phoneHybridTorReady) {
+        globalThis.i2phoneHybridTorReady = false;
+        sockets.close();
+        onBoot({ stage: 'tor', state: 'failed', detail: '' });
+        retry('tor', connectTor);
+      }
+    } });
+    tor = sockets = createTorSockets(client);
+    try {
+      await withTimeout(client.ready, timeoutMs, TOR_BOOT_UNAVAILABLE, undefined, life.signal);
+      life.signal.throwIfAborted();
+      globalThis.i2phoneHybridTorReady = true;
+      onBoot({ stage: 'tor', state: 'done', detail: '' });
+    } catch (error) {
+      sockets.close();
+      throw error;
+    }
+  }
+
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    signal?.throwIfAborted();
+    const starts = [attempt('ygg', connectYgg), attempt('tor', connectTor)];
+    const initial = Promise.any(starts).catch(() => { throw new Error(HYBRID_PATHS_UNAVAILABLE); });
+    await withTimeout(Promise.race([firstReady, initial]), timeoutMs, ROUTER_TIMEOUT, undefined, life.signal);
+    return { stop, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
 async function bootNetwork(module, config, link, onEvent, signal, timeoutMs, retryYgg) {
   let cancel, starting;
   const cancelled = link && new Promise(resolve => { cancel = resolve; });
@@ -351,7 +461,7 @@ export class BrowserI2PRouter {
   // Boots the router and builds the application tunnels. Takes minutes on a
   // cold start; onBoot receives the router's {stage, state, detail} events.
   static async start({ module, card, publicBootstrap, fetcher, onBoot = () => {}, timeoutMs = ROUTER_START_TIMEOUT_MS,
-    signal, startCarrier = loadYggCarrier, torFallback = false, retryGatewayViaTor = false, startTorClient = createTorClient }) {
+    signal, startCarrier = loadYggCarrier, torFallback = false, hybridRoutes = false, retryGatewayViaTor = false, startTorClient = createTorClient }) {
     const config = publicBootstrap ? await publicRouterConfig(publicBootstrap, fetcher,
       counts => onBoot({ stage: 'netdb', state: 'done', ...counts })) : routerConfigFromCard(card);
     if (!publicBootstrap) config.snapshot_sha256 = await renewedSnapshotDigest(card, fetcher);
@@ -369,7 +479,10 @@ export class BrowserI2PRouter {
     signal?.throwIfAborted();
     let transport = config.transport, link, network;
     const retryYgg = !!publicBootstrap && transport === 'ygg' && torFallback === true;
-    if (retryGatewayViaTor && retryYgg) {
+    if (hybridRoutes && publicBootstrap && transport === 'ygg' && globalThis.location?.protocol !== 'isolated-app:') {
+      transport = config.transport = 'hybrid';
+      link = await openHybridLink(publicBootstrap.ygg_peers, startCarrier, startTorClient, signal, timeoutMs, onBoot);
+    } else if (retryGatewayViaTor && retryYgg) {
       transport = 'tor';
       config.transport = 'raw';
     }
@@ -398,7 +511,7 @@ export class BrowserI2PRouter {
         return link?.close();
       }, transport);
       const abort = () => router.close();
-      if (transport === 'tor') signal?.addEventListener('abort', abort, { once: true });
+      if (transport === 'tor' || transport === 'hybrid') signal?.addEventListener('abort', abort, { once: true });
       if (signal?.aborted) { router.close(); signal.throwIfAborted(); }
       return router;
     } catch (error) {

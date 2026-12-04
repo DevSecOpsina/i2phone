@@ -47,6 +47,7 @@ export function createWorkerState(card, sessionId = '0'.repeat(32), options = {}
     deps: options.deps ?? {},
     publicBootstrap: options.publicBootstrap ?? deployment.publicBootstrap,
     torFallback: options.torFallback ?? deployment.torFallback ?? false,
+    hybridRoutes: (options.hybridRoutes ?? deployment.hybridRoutes ?? false) && globalThis.location?.protocol !== 'isolated-app:',
     bootTransport: null,
     // The browser I2P router outlives the lane transport that uses it.
     router: null,
@@ -301,7 +302,8 @@ function ensureRouter(state, wasm, emit, retryGatewayViaTor = false) {
   if (state.routerStarting) return state.routerStarting;
   const controller = state.publicBootstrap?.transport === 'ygg' ? new AbortController() : null;
   state.routerAbort = controller;
-  state.bootTransport = retryGatewayViaTor ? 'tor' : state.publicBootstrap?.transport;
+  const hybrid = state.hybridRoutes && state.publicBootstrap?.transport === 'ygg';
+  state.bootTransport = hybrid ? 'hybrid' : retryGatewayViaTor ? 'tor' : state.publicBootstrap?.transport;
   const card = state.card;
   const generation = state.connectGeneration;
   emit('transport', { mode: 'connecting', label: 'loading I2P router', phase: 'router-module' });
@@ -316,6 +318,7 @@ function ensureRouter(state, wasm, emit, retryGatewayViaTor = false) {
       card,
       publicBootstrap: state.publicBootstrap,
       torFallback: state.torFallback && state.publicBootstrap?.transport === 'ygg',
+      hybridRoutes: hybrid,
       retryGatewayViaTor,
       startTorClient: state.deps.startTorClient,
       fetcher: state.deps.fetcher,
@@ -323,9 +326,14 @@ function ensureRouter(state, wasm, emit, retryGatewayViaTor = false) {
       signal: controller?.signal,
       timeoutMs: state.deps.routerTimeoutMs,
       onBoot: (boot) => {
-        if (state.routerStarting !== starting) return;
-        if (boot.stage === 'tor') state.bootTransport = 'tor';
-        emit('transport', { mode: 'connecting', label: 'starting the I2P router', ready: 0, total: state.lanes, boot });
+        if (state.routerStarting !== starting) {
+          if (hybrid && state.router?.networkTransport === 'hybrid' && state.routerAbort === controller && !controller.signal.aborted) {
+            emit('path-status', { stage: boot.stage, state: boot.state });
+          }
+          return;
+        }
+        if (!hybrid && boot.stage === 'tor') state.bootTransport = 'tor';
+        emit('transport', { mode: 'connecting', label: 'starting the I2P router', ready: 0, total: state.lanes, boot, networkTransport: state.bootTransport });
       },
     });
   })().then((router) => {
@@ -575,19 +583,31 @@ export function processMessage(state, message, emit) {
       }
       return;
     case 'peer-count': {
-      const transport = state.router?.networkTransport ?? state.bootTransport ?? state.publicBootstrap?.transport;
-      if (!['raw', 'ygg', 'tor'].includes(transport)) return;
+      const configured = state.hybridRoutes && state.publicBootstrap?.transport === 'ygg' ? 'hybrid' : state.publicBootstrap?.transport;
+      const route = () => state.router?.networkTransport ?? state.bootTransport ?? configured;
+      const transport = route();
+      if (!['raw', 'ygg', 'tor', 'hybrid'].includes(transport)) return;
       const running = state.routerStarting || (state.router && !state.router.closed && !state.router.failure);
-      const i2pLinks = running && state.networkMetrics
-        ? JSON.parse(state.networkMetrics()).gauges.ntcp2_connection_count ?? 0 : 0;
+      const gauges = running && state.networkMetrics ? JSON.parse(state.networkMetrics()).gauges : {};
+      const i2pLinks = gauges.ntcp2_connection_count ?? 0;
       if (transport === 'raw' || transport === 'tor') {
         emit('peer-count', { count: i2pLinks, transport });
-      } else if (typeof globalThis.i2phoneYggPeerCount === 'function') {
-        return globalThis.i2phoneYggPeerCount().then(async count => {
-          if ((state.router?.networkTransport ?? state.bootTransport ?? state.publicBootstrap?.transport) !== 'ygg') return;
+      } else {
+        const owner = state.routerAbort;
+        const peers = Promise.resolve().then(() => globalThis.i2phoneYggPeerCount?.() ?? 0);
+        return peers.catch(() => 0).then(async count => {
+          if (route() !== transport || state.routerAbort !== owner) return;
           const lostPeers = state.lastYggPeerCount > 0 && count === 0;
           state.lastYggPeerCount = count;
-          emit('peer-count', { count, i2pLinks });
+          if (transport === 'hybrid') {
+            if (count === 0 && globalThis.i2phoneHybridYggReady) globalThis.i2phoneHybridYggReady = false;
+            const yggLinks = count > 0 ? gauges.ntcp2_ygg_connection_count ?? 0 : 0;
+            const torLinks = globalThis.i2phoneHybridTorReady ? gauges.ntcp2_tor_connection_count ?? 0 : 0;
+            const paths = Number(yggLinks > 0) + Number(torLinks > 0);
+            const yggLeases = gauges.client_advertised_lease_ygg_count ?? 0;
+            const torLeases = gauges.client_advertised_lease_tor_count ?? 0;
+            emit('peer-count', { transport, paths, count, i2pLinks: yggLinks + torLinks, yggLinks, torLinks, yggLeases, torLeases });
+          } else emit('peer-count', { count, i2pLinks });
           const now = performance.now();
           if (count === 0 && (lostPeers || message.retryIfOffline === true) && running
             && now - state.lastYggRetryAt >= 15000 && typeof globalThis.i2phoneYggRetryPeers === 'function') {

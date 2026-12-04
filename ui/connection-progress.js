@@ -17,7 +17,7 @@ const phaseText = {
 export function connectionProgress(bar, label, value, routerOnly = false) {
   const completed = new Set();
   let lanes = 0;
-  function render({ mode, phase, boot, trial, reason, reconnecting, retryInMs, total = 16, ready = 0 }) {
+  function render({ mode, phase, boot, trial, reason, reconnecting, retryInMs, total = 16, ready = 0, networkTransport }) {
     let text = label.textContent;
     if (phase === 'engine-timeout') {
       text = 'Phone engine did not respond · Reload to retry';
@@ -32,10 +32,12 @@ export function connectionProgress(bar, label, value, routerOnly = false) {
     } else if (phase === 'bootstrap') {
       text = 'Checking I2P bootstrap data';
     } else if (boot) {
-      if (boot.stage === 'tor' && boot.state === 'active') completed.clear();
+      if (networkTransport === 'hybrid' && completed.size && ['tor', 'ygg'].includes(boot.stage)) return;
+      if (networkTransport !== 'hybrid' && boot.stage === 'tor' && boot.state === 'active') completed.clear();
       if (boot.state === 'done' && milestones.includes(boot.stage)) completed.add(boot.stage);
       text = Object.hasOwn(phaseText, boot.stage) ? phaseText[boot.stage] : 'Connecting to I2P';
       if (boot.stage === 'ygg' && boot.state === 'failed') text = 'Yggdrasil route unavailable';
+      if (boot.stage === 'tor' && boot.state === 'failed') text = 'Tor route unavailable';
       if (boot.state === 'done') {
         text = { tor: 'Tor connected · Finding I2P links', ygg: 'Connected to Yggdrasil', ntcp2: 'I2P peer authenticated', router: 'I2P router ready', session: 'I2P identity ready', inbound: 'Inbound tunnel ready',
           outbound: 'Outbound tunnel ready', tunnels: 'Opening I2P streams' }[boot.stage] ?? text;

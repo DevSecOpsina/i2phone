@@ -27,6 +27,9 @@ else:
 
 LANES, MAX_FRAME = 16, 16 * 1024
 REGISTRATION_PROBE_TIMEOUT = 15
+CONTROL_GRACE = 30
+CONTROL_PING_INTERVAL = 4
+CONTROL_PONG_TIMEOUT = 10
 AUDIO = struct.Struct("!BBIIB")
 
 
@@ -39,8 +42,11 @@ def message(data, kind=b"\x01"):
 
 
 def auth_bytes(auth):
-    return "|".join(str(auth[k]) for k in ("protocol", "session_id", "lane_id", "operator_extension",
-                                          "timestamp_ms", "nonce_hex")).encode("ascii")
+    transcript = "|".join(str(auth[k]) for k in ("protocol", "session_id", "lane_id", "operator_extension",
+                                                 "timestamp_ms", "nonce_hex"))
+    if "resume_token" in auth:
+        transcript += "|RESUME1|" + auth["resume_token"]
+    return transcript.encode("ascii")
 
 
 class Reorder:
@@ -154,10 +160,14 @@ class Lane:
 
     def __init__(self, transport):
         self.transport = transport
+        self.challenge = None
+        self.answered = None
         self.control_queue = deque()
         self.audio_queue = deque()
         self.dropped_audio = 0
         self.stopped = False
+        self.replaceable = False
+        self.resume_deadline = None
         self.wake = asyncio.Event()
 
     def put(self, data):
@@ -302,6 +312,9 @@ class Session:
         self.gateway, self.identity, self.ext, self.record = gateway, identity, extension, record
         self.lanes = {}
         self.registration_probe = None
+        self.resume_token = None
+        self.control_grace = None
+        self.expiring = False
         self.registered = False
         self.sip = self.call = None
         self.closed = False
@@ -315,6 +328,53 @@ class Session:
     def control(self, kind, **fields):
         if 0 in self.lanes:
             self.lanes[0].put(message(dict(type=kind, **fields)))
+
+    def call_state(self):
+        if not self.call:
+            return None
+        return dict(call_id=self.call.cid, answered=self.call.answered, early_media=self.call.early_media)
+
+    async def watch_control(self, lane):
+        # A half-open stream may report neither EOF nor backpressure. Only an
+        # active call on a negotiated connection needs a heartbeat.
+        while True:
+            await asyncio.sleep(CONTROL_PING_INTERVAL)
+            if not self.resume_token or not self.call:
+                continue
+            lane.challenge = secrets.token_hex(16)
+            lane.answered = asyncio.Event()
+            lane.put(message(dict(type="PING", purpose="control_resume_v1", nonce=lane.challenge)))
+            try:
+                await asyncio.wait_for(lane.answered.wait(), CONTROL_PONG_TIMEOUT)
+            except asyncio.TimeoutError:
+                return
+            finally:
+                lane.challenge = None
+
+    def expire_control(self):
+        if self.control_grace is not None:
+            # Mark this session ineligible for late AUTH before scheduling SIP cleanup.
+            self.expiring = True
+            self.control_grace = None
+            asyncio.create_task(self.close())
+
+    async def detached(self, index, lane):
+        if self.lanes.get(index) is not lane:
+            return
+        del self.lanes[index]
+        if self.closed or self.expiring or self.control_grace is not None:
+            return
+        if index == 0 and lane.resume_deadline is not None:
+            # Failed ACKs must not buy more time, even if the caller keeps trying.
+            loop = asyncio.get_running_loop()
+            if loop.time() >= lane.resume_deadline:
+                await self.close()
+            else:
+                self.control_grace = loop.call_at(lane.resume_deadline, self.expire_control)
+        elif index == 0 and self.resume_token and self.registered and self.call:
+            self.control_grace = asyncio.get_running_loop().call_later(CONTROL_GRACE, self.expire_control)
+        elif (index == 0 or not self.lanes) and self.control_grace is None:
+            await self.close()
 
     def audio(self, seq, timestamp, codec, payload):
         if not self.lanes:
@@ -344,13 +404,15 @@ class Session:
         if call and call.dialog is dialog:
             call.end("FreeSWITCH hung up")
 
-    async def register(self):
+    async def register(self, resume=False):
         if len(self.lanes) != LANES:
             raise ValueError("REGISTER requires 16 authenticated lanes")
         if self.record.get("trial"):
             self.gateway.trials.check(self.ext)
         capabilities = {"trial": True} if self.record.get("trial") else {}
         if self.registered:
+            if self.resume_token:
+                capabilities["control_resume_v1"] = self.resume_token
             self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True, **capabilities)
             return
         if self.ext in self.gateway.registering:
@@ -371,6 +433,9 @@ class Session:
                                self.sip_bye, self.sip_audio)
                 await self.sip.register()
             self.registered = True
+            if resume:
+                self.resume_token = secrets.token_hex(32)
+                capabilities["control_resume_v1"] = self.resume_token
             self.deadline.cancel()
             self.control("REGISTERED", operator_extension=self.ext, lanes=LANES, free_sms=True, **capabilities)
         except BaseException:
@@ -434,7 +499,7 @@ class Session:
                 if msg.get("nonce") == nonce and not answered.done():
                     answered.set_result(True)
         elif kind == "REGISTER":
-            await self.register()
+            await self.register(msg.get("control_resume_v1") is True)
         elif not self.registered:
             raise ValueError("REGISTER required")
         elif kind == "SMS_SEND":
@@ -461,7 +526,7 @@ class Session:
             if not isinstance(redundant, bool):
                 raise ValueError("unsupported media parameters")
             peer = self.gateway.operators.get(target)
-            if peer and (peer is self or peer.call or not peer.registered):
+            if peer and (peer is self or peer.call or not peer.registered or 0 not in peer.lanes):
                 raise ValueError("operator busy")
             if not peer and target not in ("9196", "9197") and not self.sip:
                 raise ValueError("target unavailable")
@@ -520,9 +585,13 @@ class Session:
         if self.closed:
             return
         self.closed = True
+        self.resume_token = None
         if self.registration_probe and not self.registration_probe[1].done():
             self.registration_probe[1].set_result(False)
         self.deadline.cancel()
+        if self.control_grace is not None:
+            self.control_grace.cancel()
+            self.control_grace = None
         if self.call:
             self.call.end("operator disconnected")
         if self.gateway.operators.get(self.ext) is self:
@@ -557,6 +626,9 @@ class Gateway:
         record = json.loads(self.registry.read_text())[ext]
         if record["client_pubkey_hex"] != auth["client_pubkey_hex"]:
             raise ValueError("unknown key")
+        token = auth.get("resume_token")
+        if "resume_token" in auth and (not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token)):
+            raise ValueError("invalid resume credential")
         key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(record["client_pubkey_hex"]))
         key.verify(bytes.fromhex(auth["signature_hex"]), auth_bytes(auth))
         if now - self.last_prune >= 1000:
@@ -567,10 +639,29 @@ class Gateway:
             raise ValueError("replayed authentication")
         self.nonces[nonce] = auth["timestamp_ms"] + 60000
         session = self.sessions.get(sid)
+        if token is not None:
+            if (session is None or session.closed or session.expiring or not session.registered or not session.resume_token
+                    or not secrets.compare_digest(session.resume_token, token)
+                    or (index == 0 and (session.control_grace is None or
+                                        asyncio.get_running_loop().time() >= session.control_grace.when()))):
+                raise ValueError("session unavailable for resume")
+        elif session and session.resume_token:
+            raise ValueError("session requires a resume credential")
         if session is None:
             session = self.sessions[sid] = Session(self, sid, ext, record)
-        if session.ext != ext or index in session.lanes or session.record != record:
-            raise ValueError("lane or session already in use")
+        if session.ext != ext or session.closed or session.expiring or session.record != record:
+            raise ValueError("session no longer matches the credential")
+        prior = session.lanes.get(index)
+        if prior is not None:
+            if index == 0 or not token or not prior.replaceable:
+                raise ValueError("lane or session already in use")
+            prior.stop()
+        if token is not None and index == 0:
+            # Claim before any await: once the signed AUTH has arrived on time,
+            # its ACK cannot race a timer closing that same call.
+            lane.resume_deadline = session.control_grace.when()
+            session.control_grace.cancel()
+            session.control_grace = None
         session.lanes[index] = lane
         return session, index
 
@@ -582,21 +673,36 @@ class Gateway:
             first = await asyncio.wait_for(transport.read(), 30)
             prefix = b"\x01" if first.startswith(b"\x01") else b""
             try:
-                session, index = self.authenticate(json.loads(first[len(prefix):]), lane)
+                auth = json.loads(first[len(prefix):])
+                session, index = self.authenticate(auth, lane)
             except (InvalidSignature, KeyError, TypeError, ValueError):
                 await transport.write(message(dict(type="ERROR", reason="authentication failed"), prefix))
                 return
-            await transport.write(message(dict(type="AUTH_OK", session_id=session.identity,
-                                               lane_id=index, server_b32=self.b32), prefix))
+            ack = dict(type="AUTH_OK", session_id=session.identity, lane_id=index, server_b32=self.b32)
+            if index == 0 and "resume_token" in auth:
+                ack.update(control_resumed=True, call_state=session.call_state())
+            await asyncio.wait_for(transport.write(message(ack, prefix)), 10)
+            if index == 0 and "resume_token" in auth:
+                if session.closed:
+                    return
+                lane.resume_deadline = None
+                for data_index, existing in session.lanes.items():
+                    if data_index != 0:
+                        existing.replaceable = True
 
             async def consume():
                 while True:
                     body = await transport.read()
+                    if session.closed or session.lanes.get(index) is not lane:
+                        return
                     if body[0] == 1 and index == 0:
                         try:
                             msg = json.loads(body[1:])
                             if not isinstance(msg, dict):
                                 raise ValueError("control must be an object")
+                            if (msg.get("type") == "PONG" and msg.get("purpose") == "control_resume_v1"
+                                    and lane.challenge is not None and msg.get("nonce") == lane.challenge):
+                                lane.answered.set()
                             await session.handle(msg)
                         except (ValueError, TypeError, KeyError, asyncio.TimeoutError, OSError) as exc:
                             session.control("ERROR", reason=str(exc))
@@ -618,6 +724,8 @@ class Gateway:
                     else:
                         raise ValueError("unexpected frame on lane")
             tasks = [asyncio.create_task(consume()), asyncio.create_task(lane.send())]
+            if index == 0:
+                tasks.append(asyncio.create_task(session.watch_control(lane)))
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         except (asyncio.TimeoutError, OSError, ValueError, asyncio.IncompleteReadError):
             pass
@@ -627,9 +735,7 @@ class Gateway:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
             if session:
-                session.lanes.pop(index, None)
-                if index == 0 or not session.lanes:
-                    await session.close()
+                await session.detached(index, lane)
             await transport.close()
 
     async def tcp(self, reader, writer):

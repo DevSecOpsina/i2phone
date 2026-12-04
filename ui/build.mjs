@@ -254,7 +254,7 @@ export async function build() {
     const source = autoDirect
       ? `import { selectDirectBootstrap } from './router-bootstrap.js';\nexport const publicBootstrap = selectDirectBootstrap(${config});\n`
       : `export const publicBootstrap = ${config};\n`;
-    await writeFile(join(DIST, 'public-bootstrap.js'), source + `export const torFallback = ${autoDirect};\n`);
+    await writeFile(join(DIST, 'public-bootstrap.js'), source + `export const torFallback = ${autoDirect};\nexport const hybridRoutes = ${autoDirect};\n`);
   }
 
   if (publicConfig?.transport === 'ygg' && !(await exists(join(YGG_PKG, 'ygg.wasm')))) {

@@ -80,6 +80,28 @@ export function startRingback() {
     // Audio playback disabled in headless/restricted environment.
   }
 }
+
+// WaveShaper's lookup input is limited to ±1. Give it room for the 200%
+// speaker boost and restore unity gain on the linear part of the curve.
+export function createSpeakerOutput(context, input) {
+  const headroom = context.createGain();
+  headroom.gain.value = 0.5;
+  const output = context.createWaveShaper();
+  const knee = 0.9;
+  const curve = new Float32Array(4097);
+  for (let i = 0; i < curve.length; i++) {
+    const sample = 4 * i / (curve.length - 1) - 2;
+    const excess = Math.abs(sample) - knee;
+    curve[i] = excess <= 0 ? sample
+      : Math.sign(sample) * (knee - (1 - knee) * Math.expm1(-excess / (1 - knee)));
+  }
+  output.curve = curve;
+  output.oversample = 'none';
+  input.connect(headroom);
+  headroom.connect(output);
+  return output;
+}
+
 export function ensureAudioContext() {
   if (!state.audioContext || state.audioContext.state === 'closed') {
     const AudioContextClass = globalThis.AudioContext ?? globalThis.webkitAudioContext;
@@ -92,13 +114,14 @@ export function ensureAudioContext() {
     state.compressorNode.threshold.value = -10;
     state.compressorNode.ratio.value = 6;
     state.gainNode.connect(state.compressorNode);
-    state.compressorNode.connect(state.audioContext.destination);
+    const output = createSpeakerOutput(state.audioContext, state.compressorNode);
+    output.connect(state.audioContext.destination);
     // Recording tap: remote audio + local mic mixed into a MediaStream.
     state.recordMix = state.audioContext.createGain();
     state.recordMix.gain.value = 1;
     state.recordDest = state.audioContext.createMediaStreamDestination();
     state.recordMix.connect(state.recordDest);
-    state.compressorNode.connect(state.recordMix);
+    output.connect(state.recordMix);
     if (state.selectedSpeakerId && typeof state.audioContext.setSinkId === 'function') {
       state.audioContext.setSinkId(state.selectedSpeakerId).catch(() => {});
     }
